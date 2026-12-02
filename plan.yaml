@@ -15976,3 +15976,517 @@ phases:
       and docs/PI.md) and F1-UI-SIBLING (src/index.ts prepareUiCleanup propagates
       maintenanceWireOutputCap to both nunc:ui-cleanup-usage and validateExtractionResponseCapacity).
       Verified 104/104 targeted tests and check.mjs ci (936 passed, 0 failed, 2 skipped).
+- id: nunc-ninth-substrate-debloat-closure
+  name: Ninth Substrate De-Bloat & Native Pi 1.7 Closure
+  status: pending
+  gate: All 5 implementation steps merged cleanly; git diff --shortstat 4e129be..HEAD
+    -- src/ shows >= 900 net lines deleted with all docs/NINTH-SUBSTRATE-DEBLOAT-CLOSURE.md
+    [Π↓-1]..[Π↓-7] contractions closed and §1.5 protected substrates intact; node
+    scripts/check.mjs ci passes (including unpacked npm pack tarball smoke and missing-policies/default.md
+    negative control); NUNC_LARVA_EXTENSION=/Users/tefx/Projects/larva/dist/pi-extension.js
+    node --test dist/tests/pi/larva.integration.js passes with 0 skipped and 0 failed;
+    full host suite node scripts/check.mjs all passes on tefx-mbp-personal.
+  context: 'Authoritative converged ledger: docs/NINTH-SUBSTRATE-DEBLOAT-CLOSURE.md
+    (baseline commit 4e129bed899c1cec008b58c83a7124b593e955c8, pi-nunc@0.3.6, @earendil-works/pi-*@1.7.0,
+    larva@0.9.0). Orchestrator and engineers MUST consume docs/NINTH-SUBSTRATE-DEBLOAT-CLOSURE.md
+    directly without repeating Stage 1 discovery.
+
+
+    Maximum-parallelism zero-overlap DAG:
+
+    - Wave 1 (4 parallel tracks, depends_on: [], 0 pairwise file overlap): w1a-engine-cleanup-and-substrate
+    (software-engineer), w1b-projection-history-and-fastpath (software-engineer),
+    w1c-host-settings-seam (software-engineer), w1d-consumer-context-ui-and-index
+    (frontend-engineer).
+
+    - Wave 2 (1 track, depends_on: [w1d] ONLY, 0 file overlap with w1a/w1b/w1c so
+    it unlocks immediately once w1d lands): w2-payload-admission-and-larva-debloat
+    (software-engineer).
+
+    - Terminal Gate (depends_on: [w1a, w1b, w1c, w2]): ninth-debloat-gate (gate-reviewer,
+    read-only FULL verification).
+
+
+    Inner-loop economy: Implementation steps run fast targeted checks (npm run build
+    && node --test <affected dist/tests/...>); heavy full-workspace node scripts/check.mjs
+    ci, node scripts/check.mjs all, NUNC_LARVA_EXTENSION larva.integration.js, and
+    unpacked npm pack smoke verification run at post-convergence consolidation and
+    ninth-debloat-gate. Protected core substrates in §1.5 MUST NOT be deleted or weakened.'
+  depends_on:
+  - nunc-pi-1-7-and-eighth-closure
+  steps:
+  - id: nunc-ninth-substrate-debloat-closure.w1a-engine-cleanup-and-substrate
+    name: 'Wave 1a: Engine Mechanical Cleanup & Cooperative Substrate De-Bloat ([Π↓-2],
+      [Π↓-7a])'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ contract-and-simplicity]\n\nConsume the converged audit ledger at docs/NINTH-SUBSTRATE-DEBLOAT-CLOSURE.md\
+      \ (§1.3 `[Π↓-2]` and §1.4.3 `[Π↓-7a]`) directly without repeating Stage 1 discovery.\n\
+      \nDeliver:\n- `[Π↓-2]` `src/engine/cleanup.ts`, `src/engine/index.ts`: Delete\
+      \ `compactInvarDocToc`, `decodeInvarDocToc`, `InvarDocSection`, `InvarDocTocPayload`,\
+      \ `formatTocMarker`, `KNOWN_LAUNCH_BOILERPLATES`, `matchKnownBoilerplate`, `formatBoilerplateMarker`,\
+      \ and active mechanical emission of `\"compact_toc\"` / `\"strip_boilerplate\"\
+      `. Active mechanical cleanup emits only domain-agnostic transforms (`deduplicate`,\
+      \ `losslessCompactJson`, `cleanTerminalText`). Keep `\"compact_toc\"` and `\"\
+      strip_boilerplate\"` accepted as persisted action literals (do NOT modify `src/engine/types.ts`\
+      \ or `src/pi/projection.ts`) so pre-0.3.7 session history loads cleanly.\n-\
+      \ `[Π↓-7a]` `src/engine/engine.ts`, `src/engine/validation.ts`, `src/engine/memory.ts`:\
+      \ Remove cooperative `S_int` full-transcript `JSON.stringify` and recursive\
+      \ `freezeCopy` deep-cloning/freezing over `MaintenanceInput` and `Context` (including\
+      \ base64 `ImageContent` buffers); retain `Object.freeze` only on constant schema/policy\
+      \ literals (e.g., `PATCH_RESPONSE_JSON_SCHEMA`).\n- `[Π↓-7a]` `src/engine/pi-model.ts`:\
+      \ Simplify `transientTransportError` to inspect structured `status`/`statusCode`\
+      \ fields plus concise canonical HTTP/socket transient codes/patterns, removing\
+      \ prose unit/port/decimal lookbehind regexes.\n- Tests & Docs: Prune synthetic\
+      \ `invar_doc_toc`, launch-boilerplate, and prose-regex tests in `tests/engine/{cleanup,runner,pi-model,source}.test.ts`;\
+      \ retain real coverage for `deduplicate`, `losslessCompactJson`, `cleanTerminalText`,\
+      \ persisted action acceptance, and structured transient error classification;\
+      \ update `docs/ENGINE.md` and `docs/TOOL-RESULT-CLEANUP.md`.\n\nImplementation\
+      \ Notes (Non-Binding):\n- Verify no internal caller in `src/engine/memory.ts`\
+      \ or `src/engine/engine.ts` mutates caller-owned `MaintenanceInput` or `Context`\
+      \ structures in place after removing recursive `freezeCopy`.\n- Keep `validateExtractionResponseCapacity`,\
+      \ `PATCH_RESPONSE_JSON_SCHEMA`, `fallbackCandidate`, and `withCancellation`\
+      \ intact (§1.5).\n\nBoundary:\n- owner: software-engineer\n- authority: repository\
+      \ code, tests, and docs within `scope.allowed_paths`\n- material_effects: modifies\
+      \ tracked engine source, engine tests, and engine docs\n- protected_state: persisted\
+      \ JSONL `\"compact_toc\"` / `\"strip_boilerplate\"` load compatibility in `src/engine/types.ts`\
+      \ (untouched); `policies/default.md`\n- target: local isolated worktree\n- rollback_class:\
+      \ git-revertable\n- scope:\n  allowed_paths:\n    - src/engine/cleanup.ts\n\
+      \    - src/engine/index.ts\n    - src/engine/engine.ts\n    - src/engine/validation.ts\n\
+      \    - src/engine/memory.ts\n    - src/engine/pi-model.ts\n    - tests/engine/cleanup.test.ts\n\
+      \    - tests/engine/runner.test.ts\n    - tests/engine/pi-model.test.ts\n  \
+      \  - tests/engine/source.test.ts\n    - docs/ENGINE.md\n    - docs/TOOL-RESULT-CLEANUP.md\n\
+      \  blocked_paths:\n    - plan.yaml\n    - package.json\n    - package-lock.json\n\
+      \    - tsconfig.json\n    - policies/default.md\n\nAdmit:\n- `npm run build`\
+      \ compiles cleanly with zero TypeScript errors across the workspace.\n- Targeted\
+      \ engine test cone passes with 0 failures.\n- No deleted `[Π↓-2]` symbols remain\
+      \ exported or referenced anywhere in `src/` or `tests/`.\n\nRecovery:\n- If\
+      \ an external caller outside `allowed_paths` fails to compile due to a removed\
+      \ export, stop and report the exact file:line seam without editing outside `allowed_paths`."
+    verification: npm run build && node --test dist/tests/engine/cleanup.test.js dist/tests/engine/runner.test.js
+      dist/tests/engine/pi-model.test.js dist/tests/engine/source.test.js
+    evidence_template: '## Summary
+
+      - [Π↓-2] Removed invar_doc_toc codec & KNOWN_LAUNCH_BOILERPLATES emission while
+      preserving persisted action compatibility
+
+      - [Π↓-7a] Removed S_int recursive freezeCopy over MaintenanceInput/Context &
+      simplified pi-model transientTransportError
+
+
+      ## Verification
+
+      - Command: `npm run build && node --test dist/tests/engine/cleanup.test.js dist/tests/engine/runner.test.js
+      dist/tests/engine/pi-model.test.js dist/tests/engine/source.test.js`
+
+      - Output: <paste summary & pass counts>
+
+      - `git diff --shortstat -- src/engine/`: <paste>'
+    refs:
+    - docs/NINTH-SUBSTRATE-DEBLOAT-CLOSURE.md
+    - src/engine/cleanup.ts
+    - src/engine/index.ts
+    - src/engine/engine.ts
+    - src/engine/validation.ts
+    - src/engine/memory.ts
+    - src/engine/pi-model.ts
+    - docs/ENGINE.md
+    - docs/TOOL-RESULT-CLEANUP.md
+    agent: software-engineer
+  - id: nunc-ninth-substrate-debloat-closure.w1b-projection-history-and-fastpath
+    name: 'Wave 1b: Projection Branch-History Snippet & Fast-Path De-Bloat ([Π↓-6],
+      [Π↓-7c])'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ contract-and-simplicity]\n\nConsume the converged audit ledger at docs/NINTH-SUBSTRATE-DEBLOAT-CLOSURE.md\
+      \ (§1.4.2 `[Π↓-6]` and §1.4.3 `[Π↓-7c]`) directly without repeating Stage 1\
+      \ discovery.\n\nDeliver:\n- `[Π↓-6]` `src/pi/projection.ts`: Delete the sliding-window\
+      \ monotonic-deque passage-clustering and dual-window interval-merging IR sub-engine\
+      \ (`historyClusters`, `historyWindow`, `exactTerms`). Replace `searchBranchHistory`\
+      \ matching/snippet extraction with case-insensitive deduplicated query-word\
+      \ substring counting (ranking by distinct matching words, then newest first)\
+      \ and a single UTF-16 surrogate-safe bounded snippet (`<= 1200` code units)\
+      \ centered around the earliest match.\n- `[Π↓-7c]` `src/pi/projection.ts`: Eliminate\
+      \ double full-transcript `JSON.parse(JSON.stringify(...))` canonicalization\
+      \ in `withEffectiveMemory` (`mappedBoundaries`) via an `O(N)` unmutated-reference\
+      \ / single-pass key fast path, falling back only when boundaries or carrier\
+      \ messages are actually rewritten.\n- Protected invariants (§1.5): Preserve\
+      \ process-local `carriers` `WeakSet`, `(sessionManager, sessionId)` stable memory\
+      \ anchors, `sealDecisions` SHA-256 source/dependency/argument digests, persisted\
+      \ `\"compact_toc\"` / `\"strip_boilerplate\"` checkpoint reader compatibility,\
+      \ and `deriveSlotProvenance`.\n- Tests: Update `tests/pi/{branch-history,projection,projection-binding,projection-matching,stable-memory,stable-memory-path}.test.ts`\
+      \ to cover simplified substring ranking, UTF-16 surrogate-safe `<= 1200`-char\
+      \ snippet bounds, and unmutated-reference `withEffectiveMemory` parity.\n\n\
+      Implementation Notes (Non-Binding):\n- Keep UTF-16 surrogate-pair boundary clamping\
+      \ (avoiding lone leading/trailing surrogates at snippet start/end) and preserve\
+      \ empty-query / limit-cap (`<= 10`) guards.\n- Ensure `withEffectiveMemory`\
+      \ still rejects/handles mutated carrier copies without aliasing caller arrays\
+      \ or breaking `carrierIndexIn` / `isNuncCarrier`.\n\nBoundary:\n- owner: software-engineer\n\
+      - authority: `src/pi/projection.ts` and its paired projection/branch-history/stable-memory\
+      \ tests\n- material_effects: modifies tracked projection source and tests\n\
+      - protected_state: `carriers` `WeakSet`, stable memory anchors, `sealDecisions`\
+      \ SHA-256 integrity, persisted checkpoint schema compatibility\n- target: local\
+      \ isolated worktree\n- rollback_class: git-revertable\n- scope:\n  allowed_paths:\n\
+      \    - src/pi/projection.ts\n    - tests/pi/branch-history.test.ts\n    - tests/pi/projection.test.ts\n\
+      \    - tests/pi/projection-binding.test.ts\n    - tests/pi/projection-matching.test.ts\n\
+      \    - tests/pi/stable-memory.test.ts\n    - tests/pi/stable-memory-path.test.ts\n\
+      \  blocked_paths:\n    - plan.yaml\n    - package.json\n    - package-lock.json\n\
+      \    - tsconfig.json\n    - policies/default.md\n\nAdmit:\n- `npm run build`\
+      \ compiles cleanly with zero TypeScript errors.\n- Targeted projection test\
+      \ cone passes with 0 failures.\n- `historyClusters`, `historyWindow`, and `exactTerms`\
+      \ are removed from `src/pi/projection.ts`.\n\nRecovery:\n- If an unmutated fast-path\
+      \ edge case diverges on a sibling projection test, fix within `src/pi/projection.ts`\
+      \ without modifying files outside `allowed_paths`."
+    verification: npm run build && node --test dist/tests/pi/branch-history.test.js
+      dist/tests/pi/projection.test.js dist/tests/pi/projection-binding.test.js dist/tests/pi/projection-matching.test.js
+      dist/tests/pi/stable-memory.test.js dist/tests/pi/stable-memory-path.test.js
+    evidence_template: '## Summary
+
+      - [Π↓-6] Replaced historyClusters/historyWindow/exactTerms IR sub-engine with
+      case-insensitive deduplicated substring counting + UTF-16 surrogate-safe <=
+      1200-char snippet
+
+      - [Π↓-7c] Replaced double full-transcript JSON.parse(JSON.stringify(...)) in
+      withEffectiveMemory with O(N) unmutated-reference/single-pass fast path
+
+
+      ## Verification
+
+      - Command: `npm run build && node --test dist/tests/pi/branch-history.test.js
+      dist/tests/pi/projection.test.js dist/tests/pi/projection-binding.test.js dist/tests/pi/projection-matching.test.js
+      dist/tests/pi/stable-memory.test.js dist/tests/pi/stable-memory-path.test.js`
+
+      - Output: <paste summary & pass counts>
+
+      - `git diff --shortstat -- src/pi/projection.ts`: <paste>'
+    refs:
+    - docs/NINTH-SUBSTRATE-DEBLOAT-CLOSURE.md
+    - src/pi/projection.ts
+    agent: software-engineer
+  - id: nunc-ninth-substrate-debloat-closure.w1c-host-settings-seam
+    name: 'Wave 1c: Stateless Host Settings Seam Contraction ([Π↓-5])'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ contract-and-simplicity]\n\nConsume the converged audit ledger at docs/NINTH-SUBSTRATE-DEBLOAT-CLOSURE.md\
+      \ (§1.4.1 `[Π↓-5]`) directly without repeating Stage 1 discovery.\n\nDeliver:\n\
+      - `[Π↓-5]` `src/pi/index.ts`: Delete the test-only `failedSettings`, `activeReload`,\
+      \ and `reloading` `WeakMap` state machines, `replaceFailures`, `drainHostSettingsErrors`,\
+      \ `checkHostSettingsErrors`, and `reloadHostSettings` from shipped `src/pi/index.ts`.\n\
+      - Keep `bindHostSettings(bus, manager, options)` as a minimal stateless event-bus\
+      \ binding (`~20` lines) with unchanged call signature and single-owner bus enforcement\
+      \ (`matches.length !== 1` throws `EngineError(\"CONFIG\", ...)`), reading settings\
+      \ directly from `manager` (respecting `manager.isProjectTrusted()`). Preserve\
+      \ all other public re-exports in `src/pi/index.ts`.\n- Tests & Docs: Relocate\
+      \ stateful mutable `SettingsManager` reload-error simulation helpers into `tests/pi/fixtures.ts`\
+      \ / `tests/pi/settings-memory-tools.test.ts` (pruning tests that only exercised\
+      \ deleted `reloadHostSettings` concurrency state machines), and update `docs/PI.md`\
+      \ to document the stateless `bindHostSettings` seam.\n\nImplementation Notes\
+      \ (Non-Binding):\n- Verify via `grep` across `src/` and `tests/` that no other\
+      \ file imports `checkHostSettingsErrors` or `reloadHostSettings` (currently\
+      \ only `tests/pi/settings-memory-tools.test.ts` imports `reloadHostSettings`).\n\
+      - Keep `HostSettingsSource`, `HostSettingsBinding`, and `MaintenanceEvent` interfaces\
+      \ unchanged so `src/index.ts` and `tests/pi/fixtures.ts` consumers remain unaffected\
+      \ (`δs|_∂ = 0`).\n\nBoundary:\n- owner: software-engineer\n- authority: `src/pi/index.ts`,\
+      \ `tests/pi/{fixtures.ts,settings-memory-tools.test.ts}`, and `docs/PI.md`\n\
+      - material_effects: modifies tracked `src/pi/index.ts`, test fixtures/settings\
+      \ tests, and `docs/PI.md`\n- protected_state: `bindHostSettings` public signature\
+      \ and all `pi-nunc/pi` barrel exports\n- target: local isolated worktree\n-\
+      \ rollback_class: git-revertable\n- scope:\n  allowed_paths:\n    - src/pi/index.ts\n\
+      \    - tests/pi/fixtures.ts\n    - tests/pi/settings-memory-tools.test.ts\n\
+      \    - docs/PI.md\n  blocked_paths:\n    - plan.yaml\n    - package.json\n \
+      \   - package-lock.json\n    - tsconfig.json\n    - policies/default.md\n\n\
+      Admit:\n- `npm run build` compiles cleanly with zero TypeScript errors across\
+      \ the workspace.\n- `node --test dist/tests/pi/settings-memory-tools.test.js`\
+      \ passes with 0 failures.\n- `failedSettings`, `activeReload`, `reloading`,\
+      \ `checkHostSettingsErrors`, and `reloadHostSettings` are absent from `src/pi/index.ts`.\n\
+      \nRecovery:\n- If another test outside `allowed_paths` fails due to `tests/pi/fixtures.ts`\
+      \ changes, preserve the existing fixture helper signatures in `tests/pi/fixtures.ts`\
+      \ so sibling suites remain unaffected."
+    verification: npm run build && node --test dist/tests/pi/settings-memory-tools.test.js
+    evidence_template: '## Summary
+
+      - [Π↓-5] Removed failedSettings/activeReload/reloading WeakMap state machines,
+      checkHostSettingsErrors, and reloadHostSettings from src/pi/index.ts; kept stateless
+      bindHostSettings seam and updated tests + docs/PI.md
+
+
+      ## Verification
+
+      - Command: `npm run build && node --test dist/tests/pi/settings-memory-tools.test.js`
+
+      - Output: <paste summary & pass counts>
+
+      - `git diff --shortstat -- src/pi/index.ts`: <paste>'
+    refs:
+    - docs/NINTH-SUBSTRATE-DEBLOAT-CLOSURE.md
+    - src/pi/index.ts
+    - docs/PI.md
+    agent: software-engineer
+  - id: nunc-ninth-substrate-debloat-closure.w1d-consumer-context-ui-and-index
+    name: 'Wave 1d: Consumer Context, UI & Index Contraction ([Π↓-7b] + Wave-2 Unblock)'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ contract-and-simplicity]\n\nConsume the converged audit ledger at docs/NINTH-SUBSTRATE-DEBLOAT-CLOSURE.md\
+      \ (§1.1, §1.2.1, and §1.4.3 `[Π↓-7b]`) directly without repeating Stage 1 discovery.\n\
+      \nDeliver:\n- Consumer-first removal (`src/index.ts`, `src/pi/context.ts`, `src/ui/status.ts`,\
+      \ `src/ui/context-tree.ts`): Remove all runtime reads, population, and UI display\
+      \ lines for `resolution`, `resolutionDetail`, `hostPromptMatchesRequest`, and\
+      \ `last-user-text-append` `transform` / `addedText` / `addedTokens` / `unmappedIncrement`.\
+      \ Simplify `payloadView` in `src/pi/context.ts` to report substrate-native `mode`,\
+      \ `categories`, and positive `chargedGrowthTokens` / `unallocatedOverheadTokens`\
+      \ without append/unmapped AST branches.\n- Wave-1 -> Wave-2 compile bridge (`δs|_∂\
+      \ = 0` on `src/pi/context.ts`): Because `tsconfig.json` compiles all `tests/**/*.ts`\
+      \ in one unit and Wave 2 (`w2-payload-admission-and-larva-debloat`, `depends_on:\
+      \ [w1d]`) deletes `tests/pi/larva-prompt.test.ts` and updates `tests/pi/{context-view,payload-instructions}.test.ts`,\
+      \ decouple `LastMainContext` from `AdmissionObservation[\"resolution\"]`/`resolutionDetail`\
+      \ (temporarily keeping the deprecated optional type properties on `LastMainContext`\
+      \ / `LastMainPayload` unused at runtime so Wave 1 compiles cleanly standalone;\
+      \ `w2` will delete those 6 optional type lines along with the producer types\
+      \ and Wave-2 tests).\n- `[Π↓-7b]` `src/index.ts`: Remove the redundant post-await\
+      \ `isDeepStrictEqual` comparison over full `projected.active` in `session_before_compact`\
+      \ (already guarded by `revisionApplies` and `context_edit` checks).\n- Tests\
+      \ & Docs: Remove deprecated `transform`/`addedTokens`/`addedText` fixture properties\
+      \ in `tests/pi/overlay-contract.test.ts`, update `tests/pi/{reporting,ui-panel}.test.ts`\
+      \ and `docs/UI.md`, and keep F7 / `/nunc details` TUI surfaces intact (§1.5).\n\
+      \nImplementation Notes (Non-Binding):\n- In `src/index.ts`, check lines ~405-406\
+      \ (`event.observation.resolution` / `resolutionDetail`) and lines ~683-686 (`isDeepStrictEqual(currentProjection.active.slice(...),\
+      \ projected.active)`).\n- In `src/ui/status.ts`, remove line ~181 (`Resolution:\
+      \ ...`). In `src/ui/context-tree.ts`, remove `addedText`/`addedTokens` child\
+      \ node construction (~lines 74-78) and `transform`/`addedTokens`/`unmappedIncrement`\
+      \ detail lines (~lines 322-327).\n\nBoundary:\n- owner: frontend-engineer\n\
+      - authority: consumer entrypoint, context surface, UI status/context-tree panels,\
+      \ paired UI/reporting/overlay-contract tests, and `docs/UI.md`\n- material_effects:\
+      \ modifies tracked consumer/UI source, tests, and `docs/UI.md`\n- protected_state:\
+      \ F7 overlay and `/nunc details` TUI commands/keybindings (§1.5); standalone\
+      \ `tsc` build health prior to Wave 2\n- target: local isolated worktree\n- rollback_class:\
+      \ git-revertable\n- scope:\n  allowed_paths:\n    - src/index.ts\n    - src/pi/context.ts\n\
+      \    - src/ui/status.ts\n    - src/ui/context-tree.ts\n    - tests/pi/reporting.test.ts\n\
+      \    - tests/pi/ui-panel.test.ts\n    - tests/pi/overlay-contract.test.ts\n\
+      \    - docs/UI.md\n  blocked_paths:\n    - plan.yaml\n    - package.json\n \
+      \   - package-lock.json\n    - tsconfig.json\n    - policies/default.md\n\n\
+      Admit:\n- `npm run build` compiles cleanly standalone against unchanged Wave-1\
+      \ `src/pi/{admission,payload}.ts` and all Wave-1 test files.\n- Targeted UI/reporting/overlay-contract\
+      \ test cone passes with 0 failures.\n- Zero runtime reads or rendered UI strings\
+      \ remain for `resolution`, `resolutionDetail`, `hostPromptMatchesRequest`, `transform`,\
+      \ `addedText`, `addedTokens`, or `unmappedIncrement`.\n\nRecovery:\n- If `tsc`\
+      \ fails on a Wave-2 test file (`tests/pi/{larva-prompt,context-view,payload-instructions}.test.ts`),\
+      \ retain only the minimal decoupled optional type property in `src/pi/context.ts`\
+      \ for Wave 2 to remove—never edit Wave-2 test files in `w1d`."
+    verification: npm run build && node --test dist/tests/pi/reporting.test.js dist/tests/pi/ui-panel.test.js
+      dist/tests/pi/overlay-contract.test.js
+    evidence_template: '## Summary
+
+      - Removed consumer reads & UI rendering of resolution/resolutionDetail/hostPromptMatchesRequest/transform/addedText/addedTokens/unmappedIncrement
+      across src/index.ts, src/pi/context.ts, src/ui/{status,context-tree}.ts
+
+      - [Π↓-7b] Removed redundant post-await isDeepStrictEqual over full projected.active
+      in src/index.ts session_before_compact
+
+      - Updated tests/pi/{reporting,ui-panel,overlay-contract}.test.ts and docs/UI.md;
+      verified standalone build compiles before Wave 2
+
+
+      ## Verification
+
+      - Command: `npm run build && node --test dist/tests/pi/reporting.test.js dist/tests/pi/ui-panel.test.js
+      dist/tests/pi/overlay-contract.test.js`
+
+      - Output: <paste summary & pass counts>
+
+      - `git diff --shortstat -- src/index.ts src/pi/context.ts src/ui/`: <paste>'
+    refs:
+    - docs/NINTH-SUBSTRATE-DEBLOAT-CLOSURE.md
+    - src/index.ts
+    - src/pi/context.ts
+    - src/ui/status.ts
+    - src/ui/context-tree.ts
+    - docs/UI.md
+    agent: frontend-engineer
+  - id: nunc-ninth-substrate-debloat-closure.w2-payload-admission-and-larva-debloat
+    name: 'Wave 2: Payload Firewall, Native Pi 1.7 Admission & Header De-Bloat ([Π↓-1],
+      [Π↓-3], [Π↓-4])'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ contract-and-simplicity]\n\nConsume the converged audit ledger at docs/NINTH-SUBSTRATE-DEBLOAT-CLOSURE.md\
+      \ (§1.1 `[Π↓-1]`, §1.2.1 `[Π↓-3]`, §1.2.2 `[Π↓-4]`) directly without repeating\
+      \ Stage 1 discovery. Unlocks immediately once `w1d` lands (zero file overlap\
+      \ with `w1a`/`w1b`/`w1c`).\n\nDeliver:\n- `[Π↓-1]` `src/pi/payload.ts`: Delete\
+      \ the 10-vendor main-request wire-AST diff/alignment & field-whitelist firewall\
+      \ (`METADATA_KEYS`, `UNVALIDATED`, `NESTED_CONFIG_PATHS`, `lastUserTextAppend`,\
+      \ `addedLastUserText`, `alignToolNarrowing`, `alignInputToolCarriers`, `alignMessagesToolCarriers`,\
+      \ `isGoogleToolsSubset`, `isAnthropicSystemToolSubset`, `systemInstructionRewrite`,\
+      \ `responseInstructionSlots`, `PayloadObservation.transform`). Contract `main`\
+      \ payload authorization to `O(1)` substrate-native invariants: (a) preserve\
+      \ `stream`/`model` when present on baseline; (b) enforce `authorizedOutput`\
+      \ cap and coupled thinking-budget bounds (`thinking.budget_tokens`, `thinkingConfig.thinkingBudget`)\
+      \ on cap reduction; (c) charge positive serialized JSON token growth `max(0,\
+      \ textTokens(afterJson) - textTokens(beforeJson))` against `inputLimit` (when\
+      \ enforced) and `clampInput` safety headroom; (d) reject unsupported image media\
+      \ (`!model.input.includes(\"image\")`) on image growth; (e) set `snapshot.payloadBound\
+      \ = false` on non-output mutations. Preserve strict schema/cap invariance on\
+      \ Nunc-owned `maintenance` requests (including Google `PATCH_RESPONSE_JSON_SCHEMA`\
+      \ + `responseMimeType: \"application/json\"`).\n- `[Π↓-3]` `src/pi/compat.ts`,\
+      \ `src/pi/admission.ts`, `src/pi/context.ts`: Raise `SUPPORTED_PI_RANGE` / `isSupportedPiVersion`\
+      \ to `\"^1.7.0\"` (`major === 1 && minor >= 7`). Delete `LARVA_RESOLVE_SYSTEM_PROMPT_EVENT`,\
+      \ `resolveSystemPrompt`, `SystemPromptResolutionStatus`, `SystemPromptResolutionDetail`,\
+      \ `ResolveSystemPromptRequest`, `ResolveSystemPromptResult`, `hostPromptMatchesRequest`,\
+      \ `append` payloadGrowth fields, and mid-transcript `SystemMessage` flattening\
+      \ from `src/pi/admission.ts`, plus the temporary deprecated optional type fields\
+      \ left on `LastMainContext`/`LastMainPayload` in `src/pi/context.ts`.\n- `[Π↓-4]`\
+      \ `src/pi/admission.ts`: Replace `declarativeHeaders` shadow `ModelRuntime.create`\
+      \ + `InMemoryCredentialStore` with a compact direct literal/`process.env` header\
+      \ resolver.\n- Callers, Benchmarks, Scripts, Tests & Docs: Mark `docs/LARVA-PROMPT.md`\
+      \ as a retired historical reference (preserving historical `plan.yaml` ref existence);\
+      \ delete `tests/pi/larva-prompt.test.ts`; update `bench/live/worker.ts`, `tests/live/stable-memory-native.test.ts`,\
+      \ and `scripts/observe-{capacity-recurrence,grok-budget,payload}.mjs` to stop\
+      \ requiring deleted `resolution`/`transform` fields; prune synthetic adversarial-firewall\
+      \ assertions in `tests/pi/{payload,payload-append,payload-google,payload-instructions,external-dasein-append,context-view,admission,request-receipts,compat}.*`\
+      \ and `tests/live/payload-append.test.ts`; verify real `larva@0.9.0` + Pi `1.7.0`\
+      \ `context -> context_with_system -> Admission -> provider` composition in `tests/pi/larva.integration.ts`;\
+      \ update `docs/{CAPACITY,ADMISSION-RETENTION-HARDENING}.md`.\n\nImplementation\
+      \ Notes (Non-Binding):\n- Preserve thin `Admission` provider wrapping (`MainReceipt`,\
+      \ explicit `budget.inputLimit` pre-send `CAPACITY` rejection, `cloneWithOutputCap`,\
+      \ `cleanupAnchor`, `cache_warming_decision` stop) per §1.5.\n- Note `tests/pi/context-view.test.ts`\
+      \ and `tests/pi/payload-instructions.test.ts` assert on `LastMainPayload`; update\
+      \ them together with removing the temporary optional type fields in `src/pi/context.ts`.\n\
+      - Verify `tests/pi/larva.integration.ts` compiles and passes with `NUNC_LARVA_EXTENSION=/Users/tefx/Projects/larva/dist/pi-extension.js`\
+      \ when that path exists on the host.\n\nBoundary:\n- owner: software-engineer\n\
+      - authority: `src/pi/{payload,admission,compat,context}.ts`, listed bench/scripts/tests/docs\
+      \ in `scope.allowed_paths`\n- material_effects: modifies tracked payload/admission/compat/context\
+      \ source, scripts, tests, and docs; removes `tests/pi/larva-prompt.test.ts`\n\
+      - protected_state: `docs/LARVA-PROMPT.md` file path MUST remain (retired notice\
+      \ only) for historical `plan.yaml` ref integrity; Nunc `maintenance` payload\
+      \ invariance (§1.1.2) and `Admission` protected substrates (§1.5)\n- target:\
+      \ local isolated worktree\n- rollback_class: git-revertable\n- scope:\n  allowed_paths:\n\
+      \    - src/pi/payload.ts\n    - src/pi/admission.ts\n    - src/pi/compat.ts\n\
+      \    - src/pi/context.ts\n    - bench/live/worker.ts\n    - scripts/observe-capacity-recurrence.mjs\n\
+      \    - scripts/observe-grok-budget.mjs\n    - scripts/observe-payload.mjs\n\
+      \    - tests/pi/payload.test.ts\n    - tests/pi/payload-append.test.ts\n   \
+      \ - tests/pi/payload-google.test.ts\n    - tests/pi/payload-instructions.test.ts\n\
+      \    - tests/pi/external-dasein-append.test.ts\n    - tests/pi/context-view.test.ts\n\
+      \    - tests/pi/admission.test.ts\n    - tests/pi/larva-prompt.test.ts\n   \
+      \ - tests/pi/larva.integration.ts\n    - tests/pi/request-receipts.test.ts\n\
+      \    - tests/pi/compat.test.ts\n    - tests/live/payload-append.test.ts\n  \
+      \  - tests/live/stable-memory-native.test.ts\n    - docs/CAPACITY.md\n    -\
+      \ docs/LARVA-PROMPT.md\n    - docs/ADMISSION-RETENTION-HARDENING.md\n  blocked_paths:\n\
+      \    - plan.yaml\n    - package.json\n    - package-lock.json\n    - tsconfig.json\n\
+      \    - policies/default.md\n\nAdmit:\n- `npm run build` compiles cleanly with\
+      \ zero TypeScript errors across `src/`, `bench/`, and `tests/`.\n- Targeted\
+      \ payload/admission/compat/context/live test cone passes with 0 failures.\n\
+      - All deleted `[Π↓-1]`, `[Π↓-3]`, `[Π↓-4]` symbols and `tests/pi/larva-prompt.test.ts`\
+      \ are removed; `docs/LARVA-PROMPT.md` remains present with retired notice.\n\
+      \nRecovery:\n- If a caller outside `allowed_paths` references a deleted type/symbol,\
+      \ stop and report the exact `file:line` without modifying files owned by concurrent\
+      \ Wave-1 tracks (`w1a`/`w1b`/`w1c`)."
+    verification: npm run build && node --test dist/tests/pi/payload.test.js dist/tests/pi/payload-append.test.js
+      dist/tests/pi/payload-google.test.js dist/tests/pi/payload-instructions.test.js
+      dist/tests/pi/external-dasein-append.test.js dist/tests/pi/context-view.test.js
+      dist/tests/pi/admission.test.js dist/tests/pi/request-receipts.test.js dist/tests/pi/compat.test.js
+      dist/tests/live/payload-append.test.js
+    evidence_template: '## Summary
+
+      - [Π↓-1] Contracted src/pi/payload.ts main checks to O(1) serialized token growth,
+      stream/model, output-cap/thinking, image-capability, and payloadBound invariants
+      while preserving maintenance invariance
+
+      - [Π↓-3] Raised SUPPORTED_PI_RANGE to ^1.7.0; deleted legacy larva:resolve-system-prompt:v1
+      RPC, hostPromptMatchesRequest, and mid-transcript SystemMessage flattening;
+      retired docs/LARVA-PROMPT.md; deleted tests/pi/larva-prompt.test.ts
+
+      - [Π↓-4] Replaced declarativeHeaders shadow ModelRuntime.create + InMemoryCredentialStore
+      with direct literal/process.env resolver
+
+
+      ## Verification
+
+      - Command: `npm run build && node --test dist/tests/pi/payload.test.js dist/tests/pi/payload-append.test.js
+      dist/tests/pi/payload-google.test.js dist/tests/pi/payload-instructions.test.js
+      dist/tests/pi/external-dasein-append.test.js dist/tests/pi/context-view.test.js
+      dist/tests/pi/admission.test.js dist/tests/pi/request-receipts.test.js dist/tests/pi/compat.test.js
+      dist/tests/live/payload-append.test.js`
+
+      - Output: <paste summary & pass counts>
+
+      - Real Larva integration (if host path present): <paste>
+
+      - `git diff --shortstat -- src/pi/`: <paste>'
+    refs:
+    - docs/NINTH-SUBSTRATE-DEBLOAT-CLOSURE.md
+    - src/pi/payload.ts
+    - src/pi/admission.ts
+    - src/pi/compat.ts
+    - src/pi/context.ts
+    - bench/live/worker.ts
+    - docs/CAPACITY.md
+    - docs/LARVA-PROMPT.md
+    - docs/ADMISSION-RETENTION-HARDENING.md
+    depends_on:
+    - nunc-ninth-substrate-debloat-closure.w1d-consumer-context-ui-and-index
+    agent: software-engineer
+  - id: nunc-ninth-substrate-debloat-closure.ninth-debloat-gate
+    name: 'Terminal Gate: Ninth Substrate De-Bloat & Native Pi 1.7 Acceptance'
+    status: pending
+    description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nTerminal\
+      \ read-only FULL acceptance gate for phase `nunc-ninth-substrate-debloat-closure`\
+      \ against `docs/NINTH-SUBSTRATE-DEBLOAT-CLOSURE.md` (baseline `4e129bed899c1cec008b58c83a7124b593e955c8`).\n\
+      \nDeliver:\n- Verify all 5 implementation steps (`w1a`, `w1b`, `w1c`, `w1d`,\
+      \ `w2`) closed `[Π↓-1]..[Π↓-7]` completely with zero regressions across `git\
+      \ diff 4e129be..HEAD` and all §1.5 protected core substrates intact.\n- Verify\
+      \ net `src/` LOC contraction: `git diff --shortstat 4e129be..HEAD -- src/` shows\
+      \ `>= 900` net lines deleted.\n- Verify `node scripts/check.mjs ci` passes (including\
+      \ clean unpacked `npm pack` tarball smoke and missing-`policies/default.md`\
+      \ negative control).\n- Verify real Larva + Pi 1.7 integration: `NUNC_LARVA_EXTENSION=/Users/tefx/Projects/larva/dist/pi-extension.js\
+      \ node --test dist/tests/pi/larva.integration.js` passes with `0` skipped and\
+      \ `0` failed.\n- Verify full host suite `node scripts/check.mjs all` passes\
+      \ on `tefx-mbp-personal` (or record exact verified execution receipt on that\
+      \ host).\n- Verify closed-loop `Consumer(Producer(x))` seam integrity across\
+      \ `src/pi/{payload,admission,context,projection,index}.ts`, `src/index.ts`,\
+      \ `src/ui/{status,context-tree}.ts`, and `src/engine/*`, plus persisted `\"\
+      compact_toc\"` / `\"strip_boilerplate\"` backward-load compatibility.\n\nImplementation\
+      \ Notes (Non-Binding):\n- Audit strictly read-only (`no_repo_change`); do NOT\
+      \ edit files or re-run Stage 1 full-repo discovery outside the converged spec\
+      \ and `4e129be..HEAD` diff + 1-hop consumers.\n- Emit `gate.report.v2` with\
+      \ exact command outputs and `git diff --shortstat` evidence.\n\nBoundary:\n\
+      - owner: gate-reviewer\n- authority: read-only verification and gate adjudication\n\
+      - material_effects: none (`no_repo_change`)\n- protected_state: repository working\
+      \ tree and git history must remain clean\n- target: merged main branch checkout\
+      \ (plus `tefx-mbp-personal` host receipt for `node scripts/check.mjs all`)\n\
+      - rollback_class: read-only\n- scope:\n  allowed_paths: []\n  blocked_paths:\n\
+      \    - plan.yaml\n    - src/**\n    - tests/**\n    - docs/**\n\nAdmit:\n- `git\
+      \ diff --shortstat 4e129be..HEAD -- src/` shows `>= 900` net lines deleted.\n\
+      - `node scripts/check.mjs ci` exits 0 (including unpacked `npm pack` tarball\
+      \ smoke + missing-`policies/default.md` negative control).\n- `NUNC_LARVA_EXTENSION=/Users/tefx/Projects/larva/dist/pi-extension.js\
+      \ node --test dist/tests/pi/larva.integration.js` exits 0 with `0` skipped and\
+      \ `0` failed.\n- `node scripts/check.mjs all` exits 0 on `tefx-mbp-personal`.\n\
+      \nRecovery:\n- On any blocking failure, return `FAIL` with exact file:line counterexample\
+      \ and failing command output so the orchestrator can dispatch a bounded repair\
+      \ step before DELTA re-verification."
+    verification: git diff --shortstat 4e129be..HEAD -- src/ && node scripts/check.mjs
+      ci && NUNC_LARVA_EXTENSION=/Users/tefx/Projects/larva/dist/pi-extension.js node
+      --test dist/tests/pi/larva.integration.js && node scripts/check.mjs all
+    evidence_template: '## Gate Report (gate.report.v2)
+
+      - Verdict: PASS | FAIL
+
+      - Net `src/` LOC delta (`git diff --shortstat 4e129be..HEAD -- src/`): <paste>
+      (net deleted >= 900)
+
+      - `node scripts/check.mjs ci` (incl. unpacked `npm pack` smoke + missing-`policies/default.md`
+      negative control): <paste>
+
+      - `NUNC_LARVA_EXTENSION=/Users/tefx/Projects/larva/dist/pi-extension.js node
+      --test dist/tests/pi/larva.integration.js`: <paste> (0 skipped, 0 failed)
+
+      - `node scripts/check.mjs all` (`tefx-mbp-personal`): <paste>
+
+      - Protected §1.5 substrates & diff/seam audit summary: <concise findings or
+      NONE>'
+    refs:
+    - docs/NINTH-SUBSTRATE-DEBLOAT-CLOSURE.md
+    - scripts/check.mjs
+    depends_on:
+    - nunc-ninth-substrate-debloat-closure.w1a-engine-cleanup-and-substrate
+    - nunc-ninth-substrate-debloat-closure.w1b-projection-history-and-fastpath
+    - nunc-ninth-substrate-debloat-closure.w1c-host-settings-seam
+    - nunc-ninth-substrate-debloat-closure.w2-payload-admission-and-larva-debloat
+    agent: gate-reviewer
