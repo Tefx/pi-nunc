@@ -86,7 +86,9 @@ function checkTarball() {
   const dir = mkdtempSync(join(realpathSync(tmpdir()), "nunc-pack-"));
   try {
     if (dir.startsWith(`${realpathSync(root)}${sep}`)) throw new Error("Tarball smoke requires a system temporary directory outside the checkout");
-    const [packed] = JSON.parse(run([...npmArgs, "pack", "--ignore-scripts", "--json", "--pack-destination", dir], { command: npmCommand, capture: true, timeout: 60_000, childEnv: npmEnv }));
+    const rawPacked = JSON.parse(run([...npmArgs, "pack", "--ignore-scripts", "--json", "--pack-destination", dir], { command: npmCommand, capture: true, timeout: 60_000, childEnv: npmEnv }));
+    const packed = Array.isArray(rawPacked) ? rawPacked[0] : (rawPacked?.[pkg.name] ?? rawPacked);
+    if (!packed || typeof packed.filename !== "string" || !Array.isArray(packed.files)) throw new Error("Unexpected npm pack --json shape");
     const paths = packed.files.map(file => file.path);
     if (paths.some(path => path.endsWith(".js.map"))) throw new Error("Packed runtime contains JavaScript source maps");
     run(["-xf", join(dir, packed.filename), "-C", dir], { command: "tar", timeout: 30_000 });
