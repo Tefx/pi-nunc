@@ -10,7 +10,6 @@ import {
   currentMemoryIndex,
   peekMemoryAnchor,
   project,
-  setObserverMemoryLayout,
   withEffectiveMemory,
 } from "../../src/pi/projection.js";
 import { contextSurface, memorySurface, type MemorySurface } from "pi-nunc/pi";
@@ -82,20 +81,32 @@ test("withEffectiveMemory: content change rebuilds at the new request tail", () 
   clearMemoryAnchors();
 });
 
-test("withEffectiveMemory: empty M drops the carrier; observer moving layout always uses the tail", () => {
+test("withEffectiveMemory: empty M drops the carrier", () => {
   clearMemoryAnchors();
   const session = sourceSession("s-empty", "one");
   withEffectiveMemory([user("one")], memory([{ id: "s1", text: "note" }]), session);
   const emptied = withEffectiveMemory([user("one"), assistant("ok")], emptyMemory(), session);
   assert.equal(clonedCarrierIndex(emptied), undefined);
   assert.equal(peekMemoryAnchor("s-empty"), undefined);
-  setObserverMemoryLayout("moving");
-  const moving = withEffectiveMemory([user("one")], memory([{ id: "s1", text: "note" }]), { sessionId: "s-move" });
-  const moved = withEffectiveMemory([user("one"), assistant("ok"), user("two", 3)], memory([{ id: "s1", text: "note" }]), { sessionId: "s-move" });
-  assert.equal(clonedCarrierIndex(moving), moving.length - 1);
-  assert.equal(clonedCarrierIndex(moved), moved.length - 1);
-  setObserverMemoryLayout("stable");
-  clearMemoryAnchors();
+});
+
+test("withEffectiveMemory: clearing the moving baseline anchor rebuilds only that session at the tail", t => {
+  const moving = sourceSession("s-move", "one");
+  const stable = sourceSession("s-stay", "one");
+  t.after(() => {
+    clearMemoryAnchors(moving.sessionId);
+    clearMemoryAnchors(stable.sessionId);
+  });
+  const note = memory([{ id: "s1", text: "note" }]);
+  for (const session of [moving, stable]) {
+    assert.equal(clonedCarrierIndex(withEffectiveMemory([user("one")], note, session)), 1);
+    assert.deepEqual(peekMemoryAnchor(session.sessionId)?.prefixEntryIds, ["a"]);
+  }
+  const history = [user("one"), assistant("ok"), user("two", 3)];
+  clearMemoryAnchors(moving.sessionId);
+  const moved = withEffectiveMemory(history, note, moving);
+  assert.equal(clonedCarrierIndex(moved), history.length);
+  assert.equal(clonedCarrierIndex(withEffectiveMemory(history, note, stable)), 1);
 });
 
 test("withEffectiveMemory: reused M stays before a later complete parallel tool group", () => {

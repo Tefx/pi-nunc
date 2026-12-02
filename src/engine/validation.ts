@@ -1,8 +1,20 @@
+import { types } from "node:util";
 import type { Message } from "@earendil-works/pi-ai";
 import type { ActiveEntry, EngineConfig, FailureCode, Memory } from "./types.js";
 
+export type EngineErrorCode = FailureCode;
+
 export class EngineError extends Error {
-  constructor(readonly code: FailureCode, message: string, options?: ErrorOptions) { super(message, options); }
+  override name = "EngineError";
+  constructor(readonly code: EngineErrorCode, message: string, options?: ErrorOptions) { super(message, options); }
+}
+
+const engineErrorCodes = ["CONFIG", "INPUT", "UNSUPPORTED_INPUT", "CAPACITY", "RESPONSE", "MODEL", "CANCELLED"] as const satisfies readonly EngineErrorCode[];
+export function engineErrorCode(error: unknown): EngineErrorCode | undefined {
+  if (error instanceof EngineError) return error.code;
+  if (!types.isNativeError(error) || error.name !== "EngineError" || !("code" in error)) return;
+  const code = error.code;
+  return engineErrorCodes.find(candidate => candidate === code);
 }
 export function requireThat(condition: unknown, code: FailureCode, message: string): asserts condition {
   if (!condition) throw new EngineError(code, message);
@@ -66,7 +78,7 @@ function validateJson(value: unknown, seen = new Set<object>()): void {
 }
 
 function validateMessage(value: unknown, where: string): asserts value is Message {
-  requireThat(record(value) && ["user", "assistant", "toolResult"].includes(String(value.role)), "UNSUPPORTED_INPUT", `${where}: expected Pi's effective Message projection`);
+  requireThat(record(value) && (value.role === "user" || value.role === "assistant" || value.role === "toolResult"), "UNSUPPORTED_INPUT", `${where}: expected Pi's effective Message projection`);
   requireThat(typeof value.timestamp === "number" && Number.isFinite(value.timestamp), "INPUT", `${where}: invalid timestamp`);
   if (value.role === "user" && typeof value.content === "string") return;
   requireThat(Array.isArray(value.content), "INPUT", `${where}: invalid content`);
@@ -85,12 +97,44 @@ function validateMessage(value: unknown, where: string): asserts value is Messag
         requireThat(value.role === "assistant" && typeof block.thinking === "string", "INPUT", `${where}: invalid thinking`); break;
       case "toolCall":
         requireThat(value.role === "assistant" && nonempty(block.id) && nonempty(block.name) && record(block.arguments), "INPUT", `${where}: invalid tool call`);
+        requireThat(block.argumentsError === undefined || typeof block.argumentsError === "string", "INPUT", `${where}: invalid tool arguments error`);
         validateJson(block.arguments); break;
       case "image":
         requireThat(value.role !== "assistant" && nonempty(block.data) && nonempty(block.mimeType), "INPUT", `${where}: invalid native image`); break;
-      default: throw new EngineError("UNSUPPORTED_INPUT", `${where}: unsupported content block ${String(block.type)}; no textual media substitute`);
+      default: throw new EngineError("UNSUPPORTED_INPUT", `${where}: unsupported content block ${typeof block.type === "string" ? block.type : "(unknown)"}; no textual media substitute`);
     }
   }
+}
+
+function trackToolAssociation(message: Message, pending: Map<string, string>): void {
+  if (message.role === "assistant") {
+    for (const block of message.content) if (block.type === "toolCall") {
+      requireThat(!pending.has(block.id), "INPUT", `Duplicate tool call ${block.id}`);
+      pending.set(block.id, block.name);
+    }
+  } else if (message.role === "toolResult") {
+    requireThat(pending.get(message.toolCallId) === message.toolName, "INPUT", `Orphan/duplicate/mismatched result ${message.toolCallId}`);
+    pending.delete(message.toolCallId);
+  }
+}
+
+function requireResolvedToolBatch(pending: ReadonlyMap<string, string>): void {
+  if (pending.size > 0) throw new EngineError("INPUT", `Unresolved tool calls: ${[...pending.keys()].join(", ")}`);
+}
+
+/** Reject a native request that Pi would repair by inserting synthetic results.
+ * Unlike maintenance's archival cut scan, a new user/assistant message ends the batch. */
+export function validateInterruptedToolBatch(messages: readonly Message[]): void {
+  const pending = new Map<string, string>();
+  for (const [index, message] of messages.entries()) {
+    if (message.role === "system") continue; // Transparent to Pi's batch accounting.
+    validateMessage(message, `Message ${index}`);
+    if (message.role === "user" || message.role === "assistant") requireResolvedToolBatch(pending);
+    // Pi skips incomplete assistant messages. Calls in those messages cannot have replayable results.
+    if (message.role === "assistant" && (message.stopReason === "error" || message.stopReason === "aborted")) continue;
+    trackToolAssociation(message, pending);
+  }
+  requireResolvedToolBatch(pending);
 }
 
 /** Validate all associations, then expose entry boundaries with no crossing calls. */
@@ -107,18 +151,10 @@ export function legalCuts(active: ActiveEntry[]): number[] {
     if (index > 0 && pending.size === 0) cuts.push(index);
     for (const message of entry.messages) {
       validateMessage(message, entry.entryId);
-      if (message.role === "assistant") {
-        for (const block of message.content) if (block.type === "toolCall") {
-          requireThat(!pending.has(block.id), "INPUT", `Duplicate tool call ${block.id}`);
-          pending.set(block.id, block.name);
-        }
-      } else if (message.role === "toolResult") {
-        requireThat(pending.get(message.toolCallId) === message.toolName, "INPUT", `Orphan/duplicate/mismatched result ${message.toolCallId}`);
-        pending.delete(message.toolCallId);
-      }
+      trackToolAssociation(message, pending);
     }
   }
-  requireThat(pending.size === 0, "INPUT", `Unresolved tool calls: ${[...pending.keys()].join(", ")}`);
+  requireResolvedToolBatch(pending);
   return cuts;
 }
 

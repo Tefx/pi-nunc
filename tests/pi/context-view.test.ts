@@ -3,16 +3,18 @@ import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { fauxAssistantMessage, fauxProvider, InMemoryCredentialStore, normalizeContext, type Model, type Provider } from "@earendil-works/pi-ai";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
-import { ModelRegistry, ModelRuntime, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { createEventBus, ModelRegistry, ModelRuntime, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { estimateTextAndImageContentTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { bindHostSettings, contextSurface } from "pi-nunc/pi";
-import { emptyMemory, renderMemoryWithFallback } from "../../src/engine/index.js";
+import { emptyMemory, renderMemoryWithFallback, loadPolicy, type MaintenanceResult, type ToolResultCleanupResult } from "../../src/engine/index.js";
+import { maintenanceLines, lastMainLines } from "../../src/ui/status.js";
+import { join } from "node:path";
 import { historyPlanningEstimate, mainContext, memoryTokens, messageTokens, requestTokens, textTokens } from "../../src/engine/accounting.js";
 import { Admission, type AdmissionObservation } from "../../src/pi/admission.js";
 import { createContextSurface } from "../../src/pi/context.js";
 import { engineConfig } from "../../src/pi/config.js";
-import { applyLastUserTextAppend, createAppendExtension, SYNTHETIC_LAST_USER_APPEND, SYNTHETIC_LAST_USER_APPEND_B } from "../../src/pi/payload.js";
+import { applyLastUserTextAppend, createAppendExtension, SYNTHETIC_LAST_USER_APPEND, SYNTHETIC_LAST_USER_APPEND_B } from "./append-fixture.js";
 import { project } from "../../src/pi/projection.js";
 import { buildContextNodes } from "../../src/ui/context-tree.js";
 import { answer } from "../engine/fixtures.js";
@@ -59,7 +61,7 @@ test("current memory position becomes unknown after native edits lose the sent b
   manager.appendContextEdit(boundary.id, { content: "Native replacement of the boundary body" });
   const changed = context().read(ctx());
   assert.equal(changed.current.layout.memoryIndex, undefined);
-  assert.match(buildContextNodes(changed).get("current:M")!.preview, /position unknown/);
+  assert.match(buildContextNodes(changed).get("current:M")!.preview, /R projection insertion point, zero-based\): unknown/);
   assert(changed.current.layout.messages.some(row => row.preview.includes("Native replacement")));
   manager.appendContextEdit(boundary.id, { content: boundary.message.content });
   assert.equal(context().read(ctx()).current.layout.memoryIndex, 1, "restored correspondence recovers the index without a new send");
@@ -92,7 +94,8 @@ test("maintenance cut ignores system-policy JSON examples and records only user 
   const model = h.f.faux.getModel();
   const surface = createContextSurface({ pi: h.pi(), memory: h.memory(), fixed: () => ({ systemPrompt: "", tools: [] }),
     config: () => engineConfig({}, model, { reserveTokens: 36000, keepRecentTokens: 1 }) });
-  surface.beginMaintenance({ ctx: h.ctx(), model, fixed: { systemPrompt: "", tools: [] }, memory: emptyMemory(), active, reason: "manual" });
+  const source = { ctx: h.ctx(), model, fixed: { systemPrompt: "", tools: [] }, memory: emptyMemory(), active, reason: "manual" };
+  surface.beginMaintenance(source);
   const kept = result.candidate.kept.map(entry => entry.entryId);
   const sources = [...result.candidate.retiredEntryIds.map(entryId => ({ region: "B", entryId })), ...kept.map(entryId => ({ region: "K", entryId }))];
   const context = normalizeContext({ messages: [
@@ -105,13 +108,50 @@ test("maintenance cut ignores system-policy JSON examples and records only user 
     { role: "user", content: JSON.stringify({ region: "K", entryId: "ui-cleanup-only" }), timestamp: 1 },
   ] }), observation: { kind: "maintenance", outcome: "delegate" } });
   assert.equal(surface.read(h.ctx()).lastMaintenance?.cut, undefined);
+  surface.observeAdmission({ ctx: h.ctx(), model, context, observation: { kind: "maintenance", outcome: "reject", code: "CAPACITY" } });
+  assert.equal(surface.read(h.ctx()).lastMaintenance?.cut, undefined, "a rejected request did not send a cut");
   surface.observeAdmission({ ctx: h.ctx(), model, context, observation: { kind: "maintenance", outcome: "delegate" } });
-  surface.noteEngine(result); surface.noteNative("saved");
+  const cleanup: ToolResultCleanupResult = {
+    applied: [], skipped: [],
+    persisted: [{ entryId: "tool-entry", messageIndex: 0, toolCallId: "tool-call", toolName: "read", kind: "semantic", action: "omit", text: "omitted", originalLength: 100, cleanedLength: 7, netSavings: 93 }],
+    unavailable: [{ ref: { entryId: "tool-entry", messageIndex: 0 }, reason: "disabled" }],
+  };
+  const withCleanup: MaintenanceResult = { ...result, candidate: { ...result.candidate, toolResultCleanup: cleanup },
+    observations: { ...result.observations, accounting: { ...result.observations.accounting!, organizingTarget: 8_193 } } };
+  surface.noteEngine(withCleanup);
+  const pending = maintenanceLines(surface.read(h.ctx()).lastMaintenance).join("\n");
+  assert.match(pending, /Memory organizing target: 8,193/);
+  assert.match(pending, /Memory planning limit:/);
+  assert.match(pending, /Candidate M \(not saved\)/);
+  assert.match(pending, /candidate; not saved\): 1 persisted \/ 0 applied · 1 unavailable/);
+  assert.match(pending, /Cleanup unavailable: disabled \(1\)/);
+  assert.doesNotMatch(pending, /Saved checkpoint M/);
+  surface.noteNative("saved");
   const view = surface.read(h.ctx()).lastMaintenance!;
   assert.deepEqual(view.cut?.keptEntryIds, kept);
   assert.equal(view.cut?.firstKeptEntryId, kept[0]);
   assert.deepEqual(view.after?.keptEntryIds, kept);
   assert(!JSON.stringify(view.cut).includes("policy-example"));
+  assert.match(maintenanceLines(view).join("\n"), /saved checkpoint\): 1 persisted \/ 0 applied · 1 unavailable/);
+
+  const manager = h.f.runtime.session.sessionManager;
+  const failureLeaf = manager.appendMessage({ role: "user", content: "Next attempt", timestamp: 90 });
+  const policyFile = join(h.f.dir, "missing-test-policy.md");
+  surface.beginMaintenance({ ...source, entry: { sessionId: manager.getSessionId(), leafId: failureLeaf } });
+  await assert.rejects(loadPolicy({ policyFile }), error => {
+    surface.noteInvalidated(error);
+    return true;
+  });
+  surface.noteNative("failed");
+  const failure = surface.read(h.ctx()).lastMaintenance!;
+  assert.equal(failure.leafId, failureLeaf);
+  assert.equal(failure.native, "failed");
+  assert.equal(failure.engine, "not run");
+  assert.equal(failure.code, "CONFIG");
+  assert(failure.message?.includes(policyFile));
+  assert.equal(failure.after, undefined);
+  manager.branch(view.leafId!);
+  assert.equal(surface.read(h.ctx()).lastMaintenance, undefined);
 });
 
 
@@ -218,7 +258,7 @@ test("context layout links each occurrence of repeated tool call IDs to its own 
 });
 
 test("terminal Context tree retains known partial totals and every parallel tool association", async t => {
-  const { f, context, ctx } = await prepared(t);
+  const { f, context, ctx, memory, pi } = await prepared(t);
   const manager = f.runtime.session.sessionManager;
   manager.appendMessage({ role: "user", content: "Known history ".repeat(100), timestamp: 1 });
   manager.appendMessage({ ...answer({}, f.faux.getModel()), stopReason: "toolUse", content: [
@@ -233,9 +273,93 @@ test("terminal Context tree retains known partial totals and every parallel tool
   const nodes = buildContextNodes(view);
   assert(nodes.get("scope:current")!.preview.includes(`${knownSum.toLocaleString("en-US")} + unknown`));
   const call = view.current.layout.messages.find(row => row.blocks.some(b => b.type === "toolCall"))!;
-  const preview = nodes.get(`current:R:${call.order}`)!.preview;
+  const preview = nodes.get(`current:R:${call.sourceId}`)!.preview;
   assert.match(preview, /tool read alpha call@/);
   assert.match(preview, /tool read beta call@/);
+  const model = f.faux.getModel(), fixed = { systemPrompt: "", tools: [] };
+  const surface = createContextSurface({ pi: pi(), memory: memory(), fixed: () => fixed,
+    config: () => engineConfig({}, model, { reserveTokens: 36000, keepRecentTokens: 1 }) });
+  surface.beginMaintenance({ ctx: ctx(), model, fixed, memory: emptyMemory(),
+    active: project(manager.buildContextEntries()).active, reason: "manual" });
+  const before = buildContextNodes(surface.read(ctx()));
+  assert.match(before.get(`maint:before:R:${call.sourceId}`)!.preview, /tool read alpha call@[^\n]*\ntool read beta call@/);
+  const beta = view.current.layout.messages.find(row => row.role === "toolResult" && row.toolCallId === "beta")!;
+  assert.match(before.get(`maint:before:R:${beta.sourceId}`)!.preview, /tool read beta call@/);
+});
+
+test("Last main keeps a genuine M carrier after hook appends and reconciles transcript deltas", async t => {
+  let append = false;
+  const { f, context, ctx, memory } = await prepared(t, { extras: [{ name: "last-main-deltas", factory(pi) {
+    pi.on("context", event => append ? { messages: [...event.messages,
+      { role: "system", content: "", sections: { temporary: "temporary system context ".repeat(70) },
+        toolsAdded: [{ name: "retired_tool", description: "Temporary tool declaration", parameters: Type.Object({}) }], timestamp: 95 },
+      { role: "system", content: "", sections: { temporary: null }, toolsRemoved: [{ name: "retired_tool" }], timestamp: 96 },
+      { role: "user", content: "Foreign hook append", timestamp: 97 },
+    ] } : undefined);
+  } }] });
+  const initial = memory().read(ctx());
+  const saved = memory().patch(ctx(), { expectedRevision: initial.revision, add: [{ key: "constraint", text: "Retained constraint" }] });
+  assert(saved.ok);
+  append = true;
+  await f.runtime.session.prompt("Observe complete normalized transcript");
+  const last = context().read(ctx()).lastMain!;
+  const sent = { messages: f.calls.at(-1)!.messages };
+  assert.equal(last.outcome, "delegate");
+  assert(last.layout.messages.some(message => message.preview === "Foreign hook append"));
+  assert(!last.layout.messages.some(message => message.preview.includes("Retained constraint")));
+  assert.deepEqual(last.layout.memory?.slots, saved.memory.slots);
+  const index = sent.messages.findIndex(message => message.role === "user" && message.timestamp === 0);
+  assert(index > 0 && sent.messages[0]?.role === "system");
+  assert.equal(last.layout.memoryIndex, index);
+  assert(!last.layout.tools.names.includes("retired_tool"));
+  assert(!last.layout.system.text.includes("temporary system context"));
+  assert((last.layout.systemToolDeltaTokens ?? 0) > 0);
+  assert.equal(last.layout.heuristic.tokens, requestTokens(sent) + last.layout.extraInputTokens);
+});
+
+test("non-payload provider stream failure is not reported as a local reject", async t => {
+  const { f, context, ctx } = await prepared(t);
+  f.respond(() => fauxAssistantMessage("", { stopReason: "error", errorMessage: "Controlled failed stream" }));
+  await f.runtime.session.prompt("Invoke the faux provider");
+  assert.equal(f.calls.length, 1, "provider really received the Context");
+  const last = context().read(ctx()).lastMain!;
+  const report = lastMainLines(last).join("\n");
+  assert.equal(last.outcome, "delegate");
+  assert.doesNotMatch(report, /Local reject is not a send/);
+});
+
+for (const closeFirst of [true, false]) test(`shared-bus context binding resolves live owners (close first: ${closeFirst})`, async t => {
+  const bus = createEventBus();
+  const bind = async () => {
+    let scope: ReturnType<typeof createContextSurface> | undefined;
+    let api: ExtensionAPI | undefined;
+    let owner: ExtensionContext | undefined;
+    const captured = port();
+    const f = await fixture({ extras: [...captured.extras, { name: "shared-bus-owner", factory(pi) {
+      api = { ...pi, events: { ...bus } };
+      const memory = captured.memory();
+      scope = createContextSurface({ pi: api, memory,
+        fixed: () => ({ systemPrompt: "", tools: [] }), config: (_ctx, model) => engineConfig({}, model, { reserveTokens: 36000, keepRecentTokens: 1 }) });
+      pi.on("session_start", (_event, ctx) => { owner = ctx; });
+    } }] });
+    let closed = false;
+    const close = async () => { if (!closed) { closed = true; await f.close(); } };
+    t.after(close);
+    return { scope: scope!, api: api!, owner: owner!, close };
+  };
+  const first = await bind(), second = await bind();
+  assert.equal(contextSurface({ events: bus }), undefined);
+  assert.equal(contextSurface(first.api), first.scope);
+  assert.equal(contextSurface(second.api), second.scope);
+  assert.equal(contextSurface({ events: bus }, first.owner), first.scope);
+  assert.equal(contextSurface({ events: bus }, second.owner), second.scope);
+  const [retired, survivor] = closeFirst ? [first, second] : [second, first];
+  await retired.close();
+  assert.equal(contextSurface({ events: bus }, retired.owner), undefined);
+  assert.equal(contextSurface({ events: bus }), survivor.scope);
+  assert.equal(contextSurface({ events: bus }, survivor.owner), survivor.scope);
+  await survivor.close();
+  assert.equal(contextSurface({ events: bus }), undefined);
 });
 
 test("manual M revision matches the memory surface; model change keeps last-main labels", async t => {

@@ -8,6 +8,13 @@
 
 已实施范围见 [ACTIVE-MEMORY.md](ACTIVE-MEMORY.md) 与 [STABLE-MEMORY.md](STABLE-MEMORY.md)：模型 CRUD（`--nunc-memory-tools`）与现有人工操作共享提交；主请求在内容不变时保持稳定 M 位置，Context 显示实际插入位置（未知则标明 unknown，不猜测尾部）。F/R/M 分类不是发送顺序。Current/Last main/Last maintenance 的观察范围、只读所有权与保守 receipt 公式不变。D 仍表示尚未交付的队列输入，不改为 M 后的历史。
 
+### Pi 1.7 overlay and reporting
+
+- The footer and open overlay share one saved-memory snapshot per refresh. F7 preserves supported source SGR styling but renders other source terminal controls inert; this does not change stored text. Short viewports reserve a selectable row even when an error is visible. Context message and block focus follow stable `entryId:messageIndex` source coordinates as history changes.
+- Shutdown closes the overlay and settles its Pi `custom()` call, including when a save is still preparing. An occupied maintenance commit and an unconfirmed write require different recovery actions; budget rejection shows the candidate and limit token counts without discarding the draft.
+- `contextSurface(pi, ctx)` selects the owner on a shared bus. Without a context, an unambiguous bus reply is required. Current `memoryIndex` is a zero-based insertion point in projected R; Last main uses a zero-based index in the normalized request transcript, including system messages. F shows the effective system prompt and active tools, with a separate system/tool transcript adjustment to reconcile the heuristic. A stream failure after Context delegation does not establish a local refusal or HTTP delivery.
+- Last maintenance separates the organizing target, planning limit and native save. Its cleanup report distinguishes persisted decisions, applied decisions and unavailable decisions by reason, and labels unconfirmed candidates separately from the saved checkpoint.
+
 ## 1. 用户能力与命令
 
 交付一个 footer 状态项和一个仅含 Slots、Context 两个 tab 的 overlay。浏览、搜索和只读报告不调用模型。确认编辑或删除后的保存可按 §5.4 对合格工具结果进行一次当前模型清理判断；不触发 compaction、不发送用户消息。`/nunc status` 及旧的三行短报告已被完整文字报告取代，不再是兼容别名。
@@ -105,7 +112,7 @@ Context 与 Slots 使用一致的带版本 view。默认显示当前投影的 F/
 
 消息数与内容块数分别统计，例如 `26 messages / 41 blocks`，不将 slot、消息、工具定义混成一个 block 数。工具调用和结果按实际关联展示，不移动、复制或隐藏真实请求中的关联单元。用户可查看长正文；不为浏览打开已退役历史或外部日志附件。
 
-图片块显示与请求预算一致的规划估算：显式 `budget.imageTokens` 优先，否则使用 Pi 图片启发值（Pi 1.4.0 当前为每张 1372 tokens），另计内容块开销。缺少配置不再显示未知；有数值仅代表可估算，不代表精确计费或 token 上界。未知内容类型仍保留未知标记。
+图片块显示与请求预算一致的规划估算：显式 `budget.imageTokens` 优先，否则使用 Pi 图片启发值（Pi 1.7 development baseline: 1372 tokens per image），另计内容块开销。缺少配置不再显示未知；有数值仅代表可估算，不代表精确计费或 token 上界。未知内容类型仍保留未知标记。
 
 ### 4.2 三种观察范围
 

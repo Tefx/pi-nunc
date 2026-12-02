@@ -280,6 +280,7 @@ test("payload non-output change does not authorize that request or destroy an ea
   const reuse = mains(env.observations).at(-1);
   assert.equal(reuse?.estimator, "pi-usage-backed");
   assert.equal(reuse?.estimateReason, "matching-receipt");
+  assert.equal(reuse.anchorTrailingMessages, 3, "the mutated send must not mint a newer receipt (which would leave just the last user message)");
 });
 
 test("public context rewrite of returned usage cannot reuse that receipt", async t => {

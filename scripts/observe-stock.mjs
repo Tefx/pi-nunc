@@ -6,7 +6,8 @@ import assert from 'node:assert/strict';
 import { estimateTextTokens } from '@earendil-works/pi-ai/utils/estimate';
 import { StockFixture, text, records } from './stock-driver.mjs';
 const mode = process.argv[2]; assert(['rpc', 'tui'].includes(mode), 'Select rpc or tui');
-const IMAGE = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aBMsAAAAASUVORK5CYII=';
+// RGBA PNG: Pi 1.7 decodes it on the resize path and keeps the original bytes.
+const IMAGE = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 // Threshold runs after A's response, so retain the complete recent turn rather than only its assistant suffix.
 const f = await new StockFixture().setup({ config: { rolling: { keepRecentFraction: 0.9 }, budget: { imageTokens: 1000 } }, ...(process.argv[3] ? { artifactParent: process.argv[3] } : {}) });
 let outcome = { status: 'FAIL', mode };

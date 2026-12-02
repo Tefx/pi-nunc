@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { StockFixture, text } from './stock-driver.mjs';
 import { estimateTextTokens } from '@earendil-works/pi-ai/utils/estimate';
 import { canonical } from '../dist/src/engine/validation.js';
-import { SYNTHETIC_LAST_USER_APPEND } from '../dist/src/pi/payload.js';
+import { SYNTHETIC_LAST_USER_APPEND } from '../dist/tests/pi/append-fixture.js';
 
 for (const test of [
   { name: 'short-history-auto', enabled: true },
@@ -41,20 +41,23 @@ for (const test of [
     const errors = f.log.filter(e => e.type === 'message' && e.data.role === 'assistant' && e.data.stopReason === 'error');
     if (test.reject) {
       assert.equal(observation.outcome, 'reject'); assert.equal(observation.code, 'CAPACITY');
-      assert.equal(observation.inputLimit, test.inputLimit ?? 271999);
+      assert.equal(observation.inputLimit, test.inputLimit);
       assert.equal(errors.length, 1);
     } else {
       assert.equal(errors.length, 0);
       assert(!observations.some(o => o.outcome === 'reject'));
       assert.equal(observation.outcome, 'delegate');
-      assert.equal(observation.inputLimit, 271999);
+      assert.equal(observation.inputLimit, 271984);
       assert.equal(observation.plannedInputLimit, 254592);
       assert.equal(observation.inputExceededPlan, true);
       assert.equal(observation.estimator, test.fresh ? 'pi-heuristic' : 'pi-usage-backed');
       // Matched receipt input + prior output50 + one user-message frame/content.
       const trailing = 32 + estimateTextTokens('user') + 16 + estimateTextTokens('next') + estimateTextTokens('{}');
       if (!test.fresh && !test.append) assert.equal(observation.inputTokens, (test.receipt ?? 254497) + 50 + trailing);
-      if (test.receipt) assert(observation.inputTokens > 272000, 'default catalog overrun remains diagnostic');
+      if (test.receipt) {
+        assert(observation.inputTokens > 272000, 'default catalog overrun remains diagnostic');
+        assert.equal(f.requests.at(-1).payload.max_output_tokens, 16, 'native Codex clamps to the serialized output floor');
+      }
       if (test.append) {
         // Native serializers emit one authorized observation per send. Its
         // receipt describes pre-hook input; final input also pays append growth.
@@ -94,7 +97,10 @@ for (const test of [
     }
     assert.equal(f.log.filter(e => e.type === 'maintenance').length, 0, 'soft planning pressure never fabricates maintenance');
     assert.equal(f.log.filter(e => e.type === 'compact').length, 0);
-    assert(f.requests.every(r => r.payload.max_output_tokens === undefined));
+    const caps = f.requests.map(r => r.payload.max_output_tokens);
+    assert(caps.every(cap => Number.isSafeInteger(cap) && cap >= 16), 'Pi 1.7 Codex serializes a valid output cap');
+    assert.deepEqual(caps, f.log.filter(e => e.type === 'admission' && e.data.kind === 'main' && e.data.outcome === 'delegate')
+      .map(e => e.data.outputCapTokens), 'admission reports the caps actually sent');
     await p.quit();
     outcome = { ...outcome, status: 'PROVEN_CONTROLLED', observation, requests: f.requests.length, compactions: 0 };
   } catch (error) {

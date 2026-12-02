@@ -4,7 +4,7 @@ import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { SYNTHETIC_LAST_USER_APPEND, SYNTHETIC_LAST_USER_APPEND_B } from "../../src/pi/payload.js";
+import { SYNTHETIC_LAST_USER_APPEND, SYNTHETIC_LAST_USER_APPEND_B } from "../pi/append-fixture.js";
 import { payloadAppendBEnabled, payloadAppendEnabled, providerWrapEnabled } from "../../bench/live/contract.js";
 import { liveExtensionFlags } from "../../bench/live/host.js";
 import observer from "../../bench/live/observer.js";

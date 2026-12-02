@@ -6,10 +6,10 @@ import { createEditTool, type ExtensionAPI, type ExtensionContext } from "@earen
 import { access, readFile } from "node:fs/promises";
 import type { Control, ToolTrigger } from "./scenarios.js";
 import { memorySurface } from "../../src/pi/manual.js";
-import { setObserverMemoryLayout } from "../../src/pi/projection.js";
+import { clearMemoryAnchors } from "../../src/pi/projection.js";
 import { userText, textOf } from "./guidance.js";
 import { payloadThinking, subscriptionBilling } from "../../src/engine/pi-model.js";
-import { SYNTHETIC_LAST_USER_APPEND, SYNTHETIC_LAST_USER_APPEND_B, createAppendExtension } from "../../src/pi/payload.js";
+import { SYNTHETIC_LAST_USER_APPEND, SYNTHETIC_LAST_USER_APPEND_B, createAppendExtension } from "../../tests/pi/append-fixture.js";
 
 
 // Plain coordination state survives public resource reload; no old ctx is used after it.
@@ -46,13 +46,13 @@ export function toolBlockReason(error: unknown, aborted: boolean, context?: { is
   return "Tool action outside task scope or after deadline";
 }
 
-/** Explicit verification extension; loaded by the stock CLI, never a host factory. */
+/** Explicit verification extension loaded by Pi's resource loader. */
 export default async function observer(pi: ExtensionAPI): Promise<void> {
   const source = process.env.NUNC_LIVE_OBSERVER;
   if (!source) throw new Error("Missing task-owned observer binding");
   // This private child file is written from the validated supervisor input. It
   // contains no credentials and is never passed to the model.
-  const binding = JSON.parse(readFileSync(source, "utf8")) as { productExtension?: string; input: RunInput; models: Model<Api>[]; deadline: number; events: string; ledger: string; cwd: string; caseKey?: string; selection?: Selection; taskFiles?: Record<string, string>; larvaCompaction?: { owner: "nunc"; configFile: string }; boundaries?: Array<{ control: Control; turnOrdinal: number; requestText: string; fixtureContent: string }>; boundaryCompleted?: boolean; verification?: { script: string; artifact: string }; guidanceControls?: Array<{ action: "revision_conflict" | "unconfirmed_save"; turnOrdinal: number; requestText: string; turn?: string; trigger?: ToolTrigger }>; memoryLayout?: "stable" | "moving"; priorLedgers?: string[] };
+  const binding = JSON.parse(readFileSync(source, "utf8")) as { productExtension?: string; settingsOnlyReload?: boolean; input: RunInput; models: Model<Api>[]; deadline: number; events: string; ledger: string; cwd: string; caseKey?: string; selection?: Selection; taskFiles?: Record<string, string>; larvaCompaction?: { owner: "nunc"; configFile: string }; boundaries?: Array<{ control: Control; turnOrdinal: number; requestText: string; fixtureContent: string }>; boundaryCompleted?: boolean; verification?: { script: string; artifact: string }; guidanceControls?: Array<{ action: "revision_conflict" | "unconfirmed_save"; turnOrdinal: number; requestText: string; turn?: string; trigger?: ToolTrigger }>; memoryLayout?: "stable" | "moving"; priorLedgers?: string[] };
   const boundaries = binding.boundaries ?? [];
   const activeBoundary = () => boundaries[state.boundary.boundaryIndex ?? 0];
   const currentTurn = (ctx: ExtensionContext) => {
@@ -70,7 +70,6 @@ export default async function observer(pi: ExtensionAPI): Promise<void> {
   const state = states.get(source) ?? { bases: new WeakMap<Provider, Provider>(), boundary: { occurrence: 0, phase: binding.boundaryCompleted ? "committed" : "idle" } };
   states.set(source, state);
   pi.on("session_start", (_event, ctx) => {
-    setObserverMemoryLayout(binding.memoryLayout === "moving" ? "moving" : "stable");
     state.ctx = ctx;
     if (binding.larvaCompaction) {
       const selected = process.env.LARVA_PI_COMPACTION_CONFIG_FILE;
@@ -247,7 +246,7 @@ export default async function observer(pi: ExtensionAPI): Promise<void> {
     const held = new Promise<void>(resolve => { state.boundary.held = resolve; });
     log("tool-boundary", { branch: ctx.sessionManager.getBranch(), active: ctx.sessionManager.buildContextEntries(),
       model: ctx.model, thinking: ctx.thinkingLevel, usage: ctx.getContextUsage(), triggerId, boundaryIndex: state.boundary.boundaryIndex ?? 0 });
-    // The command/reload path releases plain state. Do not touch ctx/pi after await.
+    // Older hosts can replace the extension runtime on reload. Do not touch ctx/pi after await.
     await held;
   });
   pi.on("tool_call", async (event, ctx) => {
@@ -390,7 +389,18 @@ export default async function observer(pi: ExtensionAPI): Promise<void> {
     const saved = surface.patch(ctx, { expectedRevision: before.revision, remove: before.memory.slots.map(s => s.id), add: [{ key: "mixed", text }, { key: "duplicate", text }] });
     log("action", { type: "note_opportunity", established: saved.ok, source: before, saved, after: surface.read(ctx), semantics: "UNPROVEN: verify differing validity from source notes; no missing condition was supplied" });
   } });
-  pi.registerCommand("nunc-observer-reload", { handler: async (_args, ctx) => { await ctx.reload(); } });
+  pi.registerCommand("nunc-observer-reload", { handler: async (_args, ctx) => {
+    if (!binding.settingsOnlyReload) {
+      await ctx.reload();
+      return;
+    }
+    // EventBus delivery starts synchronously; let the SDK owner hand back the
+    // reload promise so the RPC response cannot race ahead of the new settings.
+    let result: Promise<void> | undefined;
+    pi.events.emit("nunc-observer:reload-settings", (pending: Promise<void>) => { result = pending; });
+    requireValue(result, "PREPARATION", "Missing settings reload owner");
+    await result;
+  } });
   pi.registerCommand("nunc-observer-release", { handler: async args => {
     const decision = JSON.parse(args) as { firstKeptEntryId?: string; stop?: string; restored?: boolean; deferred?: boolean };
     if (decision.stop) state.stop ??= decision.stop;
@@ -412,7 +422,10 @@ export default async function observer(pi: ExtensionAPI): Promise<void> {
   pi.registerCommand("nunc-observer-quit", { handler: async (_args, ctx) => ctx.shutdown() });
   // Compose the public product factory between observation and restoration.
   // The bounded provider and frozen prestate must precede Nunc; its commit
-  // handlers must finish before the restore hold reloads resources.
+  // handlers must finish before the restore hold reloads configuration.
+  if (binding.memoryLayout === "moving") {
+    pi.on("context", (_event, ctx) => clearMemoryAnchors(ctx.sessionManager.getSessionId()));
+  }
   if (binding.productExtension) {
     const product = await import(pathToFileURL(binding.productExtension).href) as { default: (api: ExtensionAPI) => void | Promise<void> };
     await product.default(pi);

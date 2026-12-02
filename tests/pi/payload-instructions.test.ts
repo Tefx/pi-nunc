@@ -5,7 +5,8 @@ import { openaiCodexProvider } from "@earendil-works/pi-ai/providers/openai-code
 import type { Api, Model, Provider } from "@earendil-works/pi-ai";
 import { ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { record } from "../../src/engine/validation.js";
-import { applyLastUserTextAppend, authorizePayload, classifyPayloadChange, codexSystemInstructionRewrite } from "../../src/pi/payload.js";
+import { authorizePayload, classifyPayloadChange } from "../../src/pi/payload.js";
+import { applyLastUserTextAppend } from "./append-fixture.js";
 import type { AdmissionObservation } from "../../src/pi/admission.js";
 import { responsesSSE, fixture, surfacePort } from "./fixtures.js";
 import { oauthFixture } from "./oauth-fixture.js";
@@ -32,9 +33,10 @@ test("Codex main instructions can restore identity without rewriting history, in
   authorize(before, after);
   const result = applyLastUserTextAppend(after, "Additional callback context.");
   assert(result.changed);
-  const mapped = codexSystemInstructionRewrite(model, before, result.payload);
-  assert(mapped.ok && mapped.append.ok);
-  authorize(before, result.payload);
+  authorize(before, result.payload, { inspect: ({ observation, append }) => {
+    assert.equal(observation.transform, "codex-system-instructions");
+    assert.equal(append.ok, true);
+  } });
   assert.deepEqual(before.input, original().input);
   assert.throws(() => authorize(before, after, { allowSystemInstructionRewrite: false }), /unvalidated payload input/);
   assert.throws(() => authorize(before, after, { model: { ...model, api: "openai-responses" } }), /unvalidated payload input/);
@@ -68,18 +70,73 @@ test("instruction shrinkage never pays for appended text or metadata growth; adm
   const append = applyLastUserTextAppend({ ...before, instructions: "Short restored identity." }, "\\".repeat(800));
   assert(append.changed);
   for (const after of [append.payload, { ...before, instructions: "Short identity.", metadata: { note: "m".repeat(3200) } }]) {
-    const mapped = codexSystemInstructionRewrite(model, before, after);
-    assert(mapped.ok && mapped.addedTokens >= 400);
-    // Entire payload shrinks, but growth in another field still consumes headroom.
-    assert.equal(classifyPayloadChange(before, after, "replacement").grewTokens, 0);
+    let charge = 0;
+    authorize(before, after, { inspect: ({ chargedTokens }) => { charge = chargedTokens; } });
+    assert(charge >= 400);
+    // Entire payload shrinks, while per-field positive growth in another field still consumes headroom.
+    assert(classifyPayloadChange(before, after, "replacement").grewTokens >= 400);
     assert.throws(() => authorize(before, after, { inputLimit: 101 }), /Payload input growth/);
-    authorize(before, after, { inputLimit: 100 + mapped.addedTokens });
-    assert.throws(() => authorize(before, after, { inputLimit: 99 + mapped.addedTokens }), /Payload input growth/);
+    authorize(before, after, { inputLimit: 100 + charge });
+    assert.throws(() => authorize(before, after, { inputLimit: 99 + charge }), /Payload input growth/);
   }
   const tiny = original();
   assert.throws(() => authorize(tiny, { ...tiny, instructions: "i".repeat(32000) }), /Payload input growth/);
 });
 
+test("serializer-consistent leading instruction slot rewrites cover Responses, Anthropic, Bedrock and Google", () => {
+  const responsesModel = { ...model, api: "openai-responses" as const };
+  const rBefore = {
+    model: responsesModel.id, stream: true, max_output_tokens: 64,
+    input: [
+      { type: "additional_tools", role: "developer", tools: [{ type: "function", name: "read" }] },
+      { role: "developer", content: "Old rules." },
+      { role: "user", content: [{ type: "input_text", text: "ask" }] },
+    ],
+  };
+  const rAfter = {
+    ...rBefore,
+    input: [
+      { type: "additional_tools", role: "developer", tools: [{ type: "function", name: "read" }] },
+      { role: "developer", content: "New rules." },
+      { role: "user", content: [{ type: "input_text", text: "ask" }, { type: "input_text", text: "tail" }] },
+    ],
+  };
+  const rDelta = classifyPayloadChange(rBefore, rAfter, "replacement");
+  assert.deepEqual(rDelta.categories, ["input"]);
+  authorize(rBefore, rAfter, { model: responsesModel });
+  assert.throws(() => authorize(rBefore, { ...rBefore, input: [rBefore.input[0], { role: "developer", content: "  " }, rBefore.input[2]] }, { model: responsesModel }), /unvalidated payload input/);
+
+  const anthModel = { ...model, api: "anthropic-messages" as const };
+  const aBefore = { model: anthModel.id, stream: true, max_tokens: 64, system: [{ type: "text", text: "Old sys" }], messages: [{ role: "user", content: "hi" }] };
+  const aAfter = { ...aBefore, system: [{ type: "text", text: "New sys" }] };
+  assert.deepEqual(classifyPayloadChange(aBefore, aAfter, "replacement").categories, ["input"]);
+  authorize(aBefore, aAfter, { model: anthModel });
+  const bedrockModel = { ...model, api: "bedrock-converse-stream" as const };
+  const bBefore = { inferenceConfig: { maxTokens: 64 }, system: [{ text: "Old Bedrock system" }], messages: [{ role: "user", content: [{ text: "keep" }] }] };
+  authorize(bBefore, { ...bBefore, system: [{ text: "New Bedrock system" }] }, { model: bedrockModel });
+  assert.throws(() => authorize(bBefore, { ...bBefore, system: [{ text: " " }] }, { model: bedrockModel }), /unvalidated payload input/);
+
+  const googleModel = { ...model, api: "google-generative-ai" as const };
+  const gBefore = { model: googleModel.id, contents: [{ role: "user", parts: [{ text: "hi" }] }], config: { maxOutputTokens: 64, systemInstruction: "Old google sys" } };
+  const gAfter = { ...gBefore, config: { maxOutputTokens: 64, systemInstruction: "New google sys" } };
+  assert.deepEqual(classifyPayloadChange(gBefore, gAfter, "replacement").categories, ["input"]);
+  authorize(gBefore, gAfter, { model: googleModel });
+  authorize({ ...gBefore, systemInstruction: "Old top-level rules" }, { ...gBefore, systemInstruction: "New top-level rules" }, { model: googleModel });
+});
+
+test("leading instruction slots charge growth independently of removed declarations and shorter slots", () => {
+  const prior = { max_output_tokens: 8000, input: [
+    { type: "additional_tools", role: "developer", tools: [{ name: "removed", description: "tool ".repeat(500) }] },
+    { role: "developer", content: "brief" }, { role: "developer", content: "long ".repeat(800) },
+    { role: "user", content: "Keep this message" },
+  ] };
+  const next = { ...prior, max_output_tokens: 64, metadata: "m".repeat(1200), input: [
+    { role: "developer", content: "x".repeat(1200) }, { role: "developer", content: "shorter slot" }, prior.input[3],
+  ] };
+  authorize(prior, next);
+  assert.throws(() => authorize(prior, next, { inputLimit: 650 }), /Payload input growth/);
+  assert.throws(() => authorize(prior, { ...next, input: [...next.input.slice(0, -1), { role: "user", content: "rewritten" }] }), /unvalidated payload input/);
+});
 
 test("real loader and Codex serializer deliver restored instructions on idle callback; growth, arbitrary rewrites and cancellation send nothing", { timeout: 90000 }, async t => {
   type Mode = "unchanged" | "restore" | "overflow" | "rewrite-history" | "cancel";
@@ -91,9 +148,15 @@ test("real loader and Codex serializer deliver restored instructions on idle cal
     pi.on("before_agent_start", event => { event.systemPromptOptions.sections.role = "Borrowed role."; });
     pi.on("before_provider_request", (event, ctx) => {
       if (mode === "unchanged") return;
-      assert(record(event.payload) && typeof event.payload.instructions === "string");
+      assert(record(event.payload) && Array.isArray(event.payload.input));
+      const input = [...event.payload.input];
+      const i = input.findIndex(item => record(item) && item.role === "developer" && typeof item.content === "string" && item.type !== "additional_tools");
+      const instruction: unknown = input[i];
+      assert(record(instruction) && typeof instruction.content === "string");
       if (mode === "cancel") ctx.abort();
-      return { ...event.payload, instructions: mode === "overflow" ? "x".repeat(40000) : event.payload.instructions.replace("Borrowed role.", "Restored role.") };
+      const restored = instruction.content.replace("Borrowed role.", "Restored role.");
+      input[i] = { ...instruction, content: mode === "overflow" ? "x".repeat(40000) : restored };
+      return { ...event.payload, input };
     });
   } }, { name: "independent-last-user-append", factory(pi) {
     pi.on("before_provider_request", event => {
@@ -132,18 +195,20 @@ test("real loader and Codex serializer deliver restored instructions on idle cal
   mode = "restore";
   await f.runtime.session.sendCustomMessage({ customType: "child-result", content: "Child completed.", display: true }, { triggerTurn: true });
   assert.equal(bodies.length, 2);
-  assert.match(String(bodies[1]!.instructions), /Restored role\./);
-  assert.doesNotMatch(String(bodies[1]!.instructions), /Borrowed role\./);
+  assert.equal(Object.hasOwn(bodies[1]!, "instructions"), false, "Pi 1.7 serializes Codex instructions in input[]");
+  const sentInput = JSON.stringify(bodies[1]!.input);
+  assert.match(sentInput, /Restored role\./);
+  assert.doesNotMatch(sentInput, /Borrowed role\./);
   assert.match(JSON.stringify(bodies[1]!.input), /Keep this task in history/);
   assert.match(JSON.stringify(bodies[1]!.input), /Additional callback context/);
   const restored = f.runtime.session.messages.at(-1);
   assert(restored?.role === "assistant");
   assert.equal(restored.stopReason, "stop");
   assert.equal(f.runtime.session.sessionManager.getBranch().filter(e => e.type === "custom_message" && e.customType === "child-result").length, 1);
-  const mapped = admissions.findLast(o => o.payload?.transform === "codex-system-instructions");
+  const mapped = admissions.findLast(o => o.payload?.transform === "system-instructions");
   assert.equal(mapped?.outcome, "delegate");
   const observedPayload = port.context().read(port.ctx()).lastMain?.payload;
-  assert.equal(observedPayload?.transform, "codex-system-instructions");
+  assert.equal(observedPayload?.transform, "system-instructions");
   assert.equal(observedPayload?.addedText, "Additional callback context.");
   assert(mapped.inputTokens! > 0);
   // Projected wire instructions must not create an original-Context usage receipt.

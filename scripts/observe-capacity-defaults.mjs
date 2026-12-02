@@ -15,27 +15,32 @@ try {
   assert.equal(f.requests.length, 2, 'ordinary input above the old byte budget remains usable');
   assert(!f.log.some(e => e.type === 'admission' && e.data.outcome === 'reject'));
   const mains = f.log.filter(e => e.type === 'admission' && e.data.kind === 'main');
-  assert(mains.every(e => e.data.inputLimit === 271999 && e.data.plannedInputLimit === 254592));
+  assert.equal(mains.length, 2);
+  assert(mains.every(e => e.data.inputLimit === 271984 && e.data.plannedInputLimit === 254592));
   assert(mains.some(e => e.data.estimator === 'pi-usage-backed'));
   await p.command('compact');
   const maintenance = f.log.find(e => e.type === 'maintenance').data.result;
   assert(maintenance.ok, maintenance.message);
   assert.equal(maintenance.observations.requests, 1);
-  assert.equal(maintenance.observations.accounting.outputReserveTokens, 8192);
-  assert.equal(maintenance.observations.accounting.outputCapTokens, null);
-  assert.equal(maintenance.observations.accounting.extractionInputLimit, 262784);
-  assert.equal(maintenance.observations.accounting.outputExceededPlan, true);
+  const accounting = maintenance.observations.accounting;
+  assert.equal(accounting.outputReserveTokens, 32768);
+  assert.equal(accounting.outputCapTokens, 32768);
+  assert.equal(accounting.extractionInputLimit, 238208);
+  assert.equal(accounting.outputExceededPlan, false);
   assert.equal(maintenance.observations.usage.output, 12000);
   const extraction = f.requests.find(r => r.kind === 'maintenance');
+  assert.equal(extraction.payload.max_output_tokens, accounting.outputCapTokens, 'automatic maintenance reserve is enforced on the wire');
   const source = records(extraction.payload);
   for (const body of [old, recent]) assert(source.some(r => r.messages?.some(m => text(m) === body)));
-  assert(f.requests.every(r => r.payload.max_output_tokens === undefined), 'uncapped transport never invents an enforceable cap');
+  assert(f.requests.filter(r => r.kind === 'main').every((r, index) =>
+    Number.isSafeInteger(r.payload.max_output_tokens) && r.payload.max_output_tokens >= 16 &&
+    r.payload.max_output_tokens === mains[index]?.data.outputCapTokens), 'main observations match the native serialized caps');
   const saved = (await p.command('get_entries')).entries;
   assert.equal(saved.filter(e => e.type === 'compaction').length, 1);
   assert.equal(saved.filter(e => e.type === 'message' && e.message.role === 'user' && text(e.message) === old).length, 1);
   await p.prompt('Continue using retained work.');
   assert.equal(f.requests.at(-1).kind, 'main');
   await p.quit();
-  outcome = { status: 'PROVEN_CONTROLLED', mainInputLimit: 271999, plannedMainInputLimit: 254592, extractionInputLimit: 262784, outputReserve: 8192, outputCap: null, observedExtractionOutput: 12000, persistedCompactions: 1, memoryQuality: 'UNPROVEN: controlled response' };
+  outcome = { status: 'PROVEN_CONTROLLED', mainInputLimit: mains[0].data.inputLimit, plannedMainInputLimit: mains[0].data.plannedInputLimit, extractionInputLimit: accounting.extractionInputLimit, outputReserve: accounting.outputReserveTokens, outputCap: accounting.outputCapTokens, observedExtractionOutput: maintenance.observations.usage.output, persistedCompactions: 1, memoryQuality: 'UNPROVEN: controlled response' };
 } catch (error) { outcome.error = { message: error.message, stack: error.stack }; console.error(error); process.exitCode = 1; }
 finally { await f.close(outcome); console.log(JSON.stringify({ ...outcome, ...f.artifactReceipt() })); }

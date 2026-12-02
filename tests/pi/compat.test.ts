@@ -35,7 +35,7 @@ test("host-provided peers follow Pi packaging; development lock is a tested repr
   for (const name of ["@earendil-works/pi-ai", "@earendil-works/pi-coding-agent", "@earendil-works/pi-tui"]) {
     assert.equal(pkg.peerDependencies[name], "*");
     assert.equal(pkg.dependencies?.[name], undefined, "host SDK is never a runtime dependency");
-    assert(isSupportedPiVersion(pkg.devDependencies[name]));
+    assert.equal(pkg.devDependencies[name], "1.7.0");
     assert.equal(pkg.devDependencies[name], lock.packages[`node_modules/${name}`].version);
   }
 });

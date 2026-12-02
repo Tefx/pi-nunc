@@ -1,6 +1,6 @@
 import type { ContextLayout, ContextMessage, ContextView, CurrentContext, LastMainContext, LastMaintenanceContext, ToolDefinitionView } from "../pi/context.js";
 import type { Slot, SlotProvenance } from "../engine/index.js";
-import { budgetLines, firstLine, lastMainLines, maintenanceLines, memoryOccupancy, planningLines, thousands, type DiagnosticNote } from "./status.js";
+import { budgetLines, cleanupLines, firstLine, lastMainLines, maintenanceLines, memoryIndexLine, memoryOccupancy, planningLines, thousands, type DiagnosticNote } from "./status.js";
 
 export interface CtxNode {
   id: string;
@@ -39,6 +39,7 @@ function scopeCurrent(current: CurrentContext, add: (node: CtxNode) => string): 
       bars(current),
       current.occupied ? "Maintenance occupied" : "",
       current.unconfirmed ? "Save unconfirmed" : "",
+      ...cleanupLines(current.cleanup),
       current.mechanicalFallback ? `Mechanical fallback: active (${current.mechanicalFallback.code}: ${current.mechanicalFallback.message})` : "",
     ].filter(Boolean).join("\n"),
     children,
@@ -147,7 +148,7 @@ function scopeLastMaintenance(last: LastMaintenanceContext | undefined, add: (no
       id: "maint:candidate",
       label: "Candidate",
       description: `${last.candidate.memory.slots.length} slots`,
-      preview: `engine candidate @ ${last.candidate.firstKeptEntryId}\nNot a native save.`,
+      preview: `${last.fallback ? "Mechanical" : "Engine"} candidate @ ${last.candidate.firstKeptEntryId}\n${last.after ? "Native confirmation is recorded separately in After." : "Not a native save."}`,
       children: slotChildren("maint:candidate", last.candidate.memory.slots, add),
     }));
   }
@@ -191,7 +192,12 @@ function layoutChildren(prefix: string, layout: ContextLayout, add: (node: CtxNo
       id: `${prefix}:F`,
       label: "F · Fixed",
       description: tokenLabel(layout.system.tokens + (layout.tools.tokens ?? 0), layout.tools.unknown),
-      preview: `${prefix === "last-main" ? "F (last actual main Context): provider-bound prompt and tool declarations" : "F (current history): persisted declarations when available; otherwise partial public ToolInfo"}\nSystem ${thousands(layout.system.tokens)} tok\nTools ${tokenLabel(layout.tools.tokens, layout.tools.unknown)} (${layout.tools.count})`,
+      preview: [
+        prefix === "last-main" ? "F (last actual main Context): effective prompt and active tool declarations" : "F (current history): persisted declarations when available; otherwise partial public ToolInfo",
+        `System ${thousands(layout.system.tokens)} tok`,
+        `Tools ${tokenLabel(layout.tools.tokens, layout.tools.unknown)} (${layout.tools.count})`,
+        ...(layout.systemToolDeltaTokens ? [`Transcript system/tool adjustment: ${thousands(layout.systemToolDeltaTokens)} tok`] : []),
+      ].join("\n"),
       children: [
         add({ id: `${prefix}:F:system`, label: "system", description: `${thousands(layout.system.tokens)} tok`, preview: layout.system.text || "(empty system)", children: [] }),
         add({ id: `${prefix}:F:tools`, label: "tools", description: `${layout.tools.count}`, preview: layout.tools.names.join(", ") || "(no tools)", children: toolIds }),
@@ -207,8 +213,8 @@ function layoutChildren(prefix: string, layout: ContextLayout, add: (node: CtxNo
     add({
       id: `${prefix}:M`,
       label: "M · Memory",
-      description: slots === undefined ? "not observed" : `${slots.length} slots`,
-      preview: slots ? `M (Memory): current working memory (${slots.length} slots)\n${memoryPositionLine(layout, slots.length)}` : "M not in this observation",
+      description: slots === undefined ? "not observed" : layout.memory?.slotsUnknown ? "slots unknown" : `${slots.length} slots`,
+      preview: slots ? `M (Memory): ${layout.memory?.slotsUnknown ? "observed carrier; slot attribution unknown" : `${slots.length} slots`}\n${memoryIndexLine(layout, prefix === "last-main" ? "last-main" : "current") ?? "no carrier"}` : "M not in this observation",
       children: mIds,
     }),
   ];
@@ -240,7 +246,7 @@ function frozenChildren(prefix: string, before: LastMaintenanceContext["before"]
       description: `${before.messages.length} messages`,
       preview: `${before.messages.length} messages · ${before.entries.length} entries`,
       children: [
-        ...messageChildren(prefix, before.messages, [], add),
+        ...messageChildren(prefix, before.messages, before.associations ?? [], add),
         ...before.entries.map(entry => add({
           id: `${prefix}:entry:${entry.entryId}`,
           label: entry.entryId,
@@ -278,17 +284,26 @@ function slotChildren(prefix: string, slots: readonly Slot[], add: (node: CtxNod
 }
 
 function messageChildren(prefix: string, messages: readonly ContextMessage[], associations: ContextLayout["associations"], add: (node: CtxNode) => string): string[] {
+  const associationsByMessage = new Map<number, typeof associations>();
+  for (const association of associations) {
+    for (const order of [association.callOrder, association.resultOrder]) {
+      const found = associationsByMessage.get(order);
+      if (found) found.push(association);
+      else associationsByMessage.set(order, [association]);
+    }
+  }
   return messages.map(message => {
+    const id = `${prefix}:R:${message.sourceId ?? message.order}`;
     const blockIds = message.blocks.map((block, index) => add({
-      id: `${prefix}:R:${message.order}:b${index}`,
+      id: `${id}:b${index}`,
       label: block.type,
       description: tokenLabel(block.tokens, block.unknown),
       preview: block.text ?? block.thinking ?? (block.toolName ? `${block.toolName} ${JSON.stringify(block.arguments ?? {})}` : block.preview),
       children: [],
     }));
-    const associated = associations.filter(item => item.callOrder === message.order || item.resultOrder === message.order);
+    const associated = associationsByMessage.get(message.order) ?? [];
     return add({
-      id: `${prefix}:R:${message.order}`,
+      id,
       label: `${message.order} ${message.role}`,
       description: tokenLabel(message.tokens, message.unknown),
       preview: [`#${message.order} ${message.role} ${tokenLabel(message.tokens, message.unknown)}`, message.preview, ...(message.planning ? planningLines(message.planning, "Message retention planning") : []), ...associated.map(assoc => `tool ${assoc.toolName} ${assoc.toolCallId} call@${assoc.callOrder} result@${assoc.resultOrder}`)].filter(Boolean).join("\n"),
@@ -354,12 +369,6 @@ function budgetPreview(current: CurrentContext): string {
 
 function countsPreview(layout: ContextLayout): string {
   return `${layout.messageCount} messages / ${layout.blockCount} blocks\npackaging ${thousands(layout.packagingTokens)} · extra input ${thousands(layout.extraInputTokens)}\nvisible heuristic ${tokenLabel(layout.heuristic.tokens, layout.heuristic.unknown)}${layout.planning ? "\n" + planningLines(layout.planning).join("\n") : ""}`;
-}
-
-function memoryPositionLine(layout: ContextLayout, slotCount: number): string {
-  if (layout.memoryIndex !== undefined) return `request index ${layout.memoryIndex}`;
-  if (slotCount === 0 && !layout.memory?.tokens) return "no carrier";
-  return "position unknown";
 }
 
 function scopeLegend(add: (node: CtxNode) => string): CtxNode {

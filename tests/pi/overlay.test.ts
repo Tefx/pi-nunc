@@ -10,6 +10,7 @@ import { NuncUi } from "../../src/ui/index.js";
 import type { MemoryFreeze } from "../../src/pi/manual.js";
 import { UNLOAD_LIMIT, lastMainLines } from "../../src/ui/status.js";
 import { buildContextNodes } from "../../src/ui/context-tree.js";
+import { memoryTokens } from "../../src/engine/accounting.js";
 import type { ContextLayout, LastMainContext } from "../../src/pi/context.js";
 import { fixture, memoryPatch, surfacePort as port } from "./fixtures.js";
 
@@ -50,6 +51,29 @@ test("overlay browse lists slots, searches id/text, and keeps empty-match distin
   assert.match(start, /s\d+/);
   overlay.handleInput("zzzz-no-match");
   assert.match(visible(overlay.render(90)), /No matching slots/);
+});
+
+test("Context message and block focus follow source identity across native history omissions", async t => {
+  const { overlay, f, ctx, context } = await prepared(t);
+  const manager = f.runtime.session.sessionManager;
+  const removed = manager.appendMessage({ role: "user", content: "FIRST_UNIQUE_ROW", timestamp: 11 });
+  const target = manager.appendMessage({ role: "user", content: "SELECTED_UNIQUE_ROW", timestamp: 12 });
+  manager.appendMessage({ role: "user", content: "FOLLOWING_UNIQUE_ROW", timestamp: 13 });
+  overlay.sync();
+  const row = () => context().read(ctx()).current.layout.messages.find(message => message.sourceId === `${target}:0`)!;
+  const originalOrder = row().order;
+  for (const key of ["\t", "\r", "\x1b[B", "\r"]) overlay.handleInput(key);
+  for (let i = 0; i < originalOrder; i++) overlay.handleInput("\x1b[B");
+  assert.match(visible(overlay.render(90)), /SELECTED_UNIQUE_ROW/);
+  overlay.handleInput("\r");
+  assert.match(visible(overlay.render(90)), /→ text/);
+  manager.appendContextEdit(removed, null);
+  overlay.sync();
+  assert.equal(row().order, originalOrder - 1);
+  assert.match(visible(overlay.render(90)), /SELECTED_UNIQUE_ROW/);
+  assert.doesNotMatch(visible(overlay.render(90)), /FOLLOWING_UNIQUE_ROW/);
+  overlay.handleInput("\x1b");
+  assert.match(visible(overlay.render(90)), new RegExp(`→ ${row().order} user`));
 });
 
 test("overlay enter edits, empty save stays in draft, successful save writes unique M", async t => {
@@ -209,6 +233,16 @@ for (const reason of ["occupied", "unconfirmed", "revision", "missing-slot", "ov
   assert.equal(overlay.layerName, "edit");
   assert.equal(overlay.draftText(), draft);
   assert.deepEqual(real.read(ctx()).memory, before);
+  const rendered = visible(overlay.render(120));
+  if (reason === "occupied") assert.match(rendered, /Maintenance has not finished native commit/);
+  if (reason === "unconfirmed") {
+    assert.match(rendered, /Save unconfirmed: resume or switch/);
+    assert.doesNotMatch(rendered, /Maintenance has not finished/);
+  }
+  if (reason === "overbudget") {
+    const expected = memoryTokens(before.slots.map(slot => slot.id === initial.memory.slots[0]!.id ? { ...slot, text: draft! } : slot));
+    assert(rendered.includes(`${expected.toLocaleString("en-US")} candidate tokens / ${initial.budget.limit!.toLocaleString("en-US")} limit`));
+  }
 });
 
 test("ordinary appended history keeps an editor revision compatible through cleanup and commit", async t => {
@@ -572,6 +606,7 @@ test("preview and error carriage returns cannot overwrite borders; short termina
     assert(!output.join("\n").includes("\r"));
     assert.match(visible(output), /VISIBLE_ERROR/);
     assert.match(visible(output), /SECOND_ERROR/);
+    assert.match(visible(output), /→ s1/, "error banner must not hide the selectable row");
   }
 });
 
@@ -587,34 +622,40 @@ test("context nodes distinguish unobserved memory and expose fallback carrier an
     model: { provider: "test", id: "test", api: "test" }, outcome: "delegate", layout,
     payload: { mode: "identity", categories: [], transform: "codex-system-instructions" } };
   const nodes = buildContextNodes({ current: { ...observed.current, layout }, lastMain: last });
-  assert.match(nodes.get("current:M")!.preview, /request index 0/);
+  assert.match(nodes.get("current:M")!.preview, /R projection insertion point, zero-based\): 0/);
   assert.match(nodes.get("last-main:payload")!.preview, /transform codex-system-instructions/);
-  assert(lastMainLines(last).includes("Memory request index: 0"));
+  assert(lastMainLines(last).includes("Memory index (normalized request transcript, zero-based): 0"));
   delete layout.memoryIndex;
-  assert(lastMainLines(last).includes("Memory request index: unknown"));
+  assert(lastMainLines(last).includes("Memory index (normalized request transcript, zero-based): unknown"));
   layout.memory!.tokens = 0;
-  assert(!lastMainLines(last).some(line => line.startsWith("Memory request index:")));
+  assert(!lastMainLines(last).some(line => line.startsWith("Memory index")));
 });
 
-test("closing an overlay after shutdown leaves the footer cleared", async t => {
+test("shutdown closes an open custom promise exactly once and leaves the footer cleared", { timeout: 5000 }, async t => {
   const { memory, context, ctx } = await prepared(t);
   const statuses: (string | undefined)[] = [];
   const closed = Promise.withResolvers<null>();
+  let closeCalls = 0, reads = 0;
+  const backing = memory();
   const host: ReturnType<typeof ctx> = { ...ctx(), mode: "tui", hasUI: true, ui: { ...ctx().ui,
     setStatus(_key, text) { statuses.push(text); },
     custom: async factory => {
-      await factory(mockTui(), ctx().ui.theme, new KeybindingsManager(TUI_KEYBINDINGS) as Parameters<typeof factory>[2], () => closed.resolve(null));
+      await factory(mockTui(), ctx().ui.theme, new KeybindingsManager(TUI_KEYBINDINGS) as Parameters<typeof factory>[2], () => { closeCalls++; closed.resolve(null); });
       return await closed.promise as never;
     },
   } };
-  const ui = new NuncUi({ memory: memory() as MemoryFreeze, context: context(), supported() {} });
+  const ui = new NuncUi({ memory: { ...backing, read(ctx, projected) { reads++; return backing.read(ctx, projected); } } as MemoryFreeze, context: context(), supported() {} });
   ui.attach(host);
   const opening = ui.openOverlay(host);
+  const before = reads;
+  ui.refresh(host);
+  assert.equal(reads, before + 1, "footer and open overlay share the same memory read");
+  ui.shutdown(host);
   ui.shutdown(host);
   assert.equal(statuses.at(-1), undefined);
   const count = statuses.length;
-  closed.resolve(null);
   await opening;
+  assert.equal(closeCalls, 1);
   assert.equal(statuses.length, count, "finally must not repaint a shutdown context");
 });
 

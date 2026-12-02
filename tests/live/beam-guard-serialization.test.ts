@@ -13,7 +13,7 @@ async function setup(t:{after(fn:()=>Promise<void>):void}){
  await mkdir(join(repository,'.scratch'),{recursive:true});const dir=await mkdtemp(join(repository,'.scratch/beam-guard-serialization-'));t.after(()=>rm(dir,{recursive:true,force:true}));
  // Public native runtime/provider/serializer, isolated credential store and no model-network refresh.
  const runtime=await ModelRuntime.create({credentials:new InMemoryCredentialStore(),refreshOnCreate:false,allowModelNetwork:false});assert(!runtime.getError());const physical=runtime.getModel('openrouter','openai/gpt-6.1-sol');assert(physical);assert.equal(physical.api,'openai-completions');assert.equal(physical.maxTokens,128000);
- const model:Model<'openai-completions'>={...physical,api:'openai-completions',contextWindow:98304,baseUrl:'https://offline.invalid/v1'};
+ const model:Model<'openai-completions'>={...(physical as Model<'openai-completions'>),contextWindow:98304,baseUrl:'https://offline.invalid/v1'};
  const guard=await import(join(repository,'scripts/benchmarks/beam/guard.mjs')),file=join(dir,'budget.json'),capture=join(dir,'capture.jsonl');
  guard.writeJSON(file,{allowanceUsd:10,spentUsd:0,heldUnknownUsd:0,pending:{},admissions:0,receipts:0,unknownCalls:0,errors:[],maxReservedTotalUsd:0,model,maxInflight:1,maxCalls:80});guard.installGuard(runtime,file,capture,model.id,model.contextWindow);
  const fetched:Array<Record<string,unknown>>=[];

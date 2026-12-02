@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { normalizeContext, type Context, type Model, type Provider, type TranscriptContext } from "@earendil-works/pi-ai";
-import { ModelRegistry, type ExtensionContext, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { ModelRegistry, SessionManager, type ExtensionContext, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { AdmissionObservation } from "../../src/pi/admission.js";
 import { memorySurface, type MemorySurface } from "../../src/pi/manual.js";
 import { requestTokens, memoryTokens, textTokens } from "../../src/engine/accounting.js";
@@ -64,7 +64,7 @@ async function nativeFixture(t: { after: (f: () => Promise<void>) => void }, hoo
   new ModelRegistry(f.modelRuntime).registerProvider(provider);
   await f.modelRuntime.setRuntimeApiKey(model.provider, "offline-fixture");
   await f.runtime.session.setModel(model);
-  return { f, model, observations, bodies, contexts, ctx: () => ctx!, surface: () => surface!, view: () => contextView!.read(ctx!), nest: (fn: NonNullable<typeof nested>) => { nested = fn; },
+  return { f, model, observations, bodies, contexts, ctx: () => ctx!, surface: () => surface!, view: (context = ctx!) => contextView!.read(context), nest: (fn: NonNullable<typeof nested>) => { nested = fn; },
     last: () => observations.filter(v => v.kind === "main").at(-1)!,
     note: (text: string) => {
       const view = surface!.read(ctx!);
@@ -152,7 +152,7 @@ test("bundled extension and standalone Pi entrypoint share carrier and anchor au
   const entries = n.ctx().sessionManager.buildContextEntries();
   assert.equal(currentMemoryIndex(sessionId, memory, project(entries).active), firstIndex);
   const extended = [...first, { role: "user", content: "standalone tail", timestamp: 10 }];
-  const replaced = withEffectiveMemory(extended, memory, { sessionId, entries });
+  const replaced = withEffectiveMemory(extended, memory, { sessionId, sessionManager: n.ctx().sessionManager, entries });
   assert.equal(carrierIndexIn(replaced), firstIndex, "standalone projection reuses the bundled anchor");
   assert.equal(replaced.filter(isNuncCarrier).length, 1, "standalone projection removes the bundled carrier");
   assert(!replaced.includes(first[firstIndex!]!));
@@ -165,10 +165,39 @@ test("bundled extension and standalone Pi entrypoint share carrier and anchor au
   // Write the earlier native boundary through the standalone API. The next
   // bundled projection must retain it despite the newer conversation tail.
   clearMemoryAnchors(sessionId);
-  withEffectiveMemory(first, memory, { sessionId, entries });
+  withEffectiveMemory(first, memory, { sessionId, sessionManager: n.ctx().sessionManager, entries });
   assert.equal(peekMemoryAnchor(sessionId)!.prefixLength, firstIndex);
   await n.f.runtime.session.prompt("third shared boundary");
   assert.equal(carrierIndexIn(projections[2]!), firstIndex, "bundled projection reuses the standalone anchor");
+});
+
+test("current M indices and anchor clears stay isolated for two managers with the same session ID", async t => {
+  const n = await nativeFixture(t);
+  n.note("manager-scoped M");
+  await n.f.runtime.session.prompt("anchor one");
+  const first = n.f.runtime.session.sessionManager;
+  const file = first.getSessionFile()!;
+  const second = SessionManager.open(file);
+  const sessionId = first.getSessionId();
+  assert.equal(second.getSessionId(), sessionId);
+  const ctx2 = { ...n.ctx(), sessionManager: second };
+  const firstIndex = n.view().current.layout.memoryIndex;
+  assert.equal(firstIndex, 1);
+  assert.throws(() => n.view(ctx2), /different session/);
+  const entries = second.buildContextEntries();
+  const projected = project(entries);
+  const secondIndex = () => currentMemoryIndex(sessionId, projected.memory, projected.active, projected.mechanicalFallback, second);
+  assert.equal(secondIndex(), undefined, "a sibling must not borrow the only anchor");
+  const messages = second.buildSessionContext().messages;
+  t.after(() => clearMemoryAnchors(sessionId, second));
+  const placed = withEffectiveMemory(messages, projected.memory, { sessionId, sessionManager: second, entries });
+  assert.equal(carrierIndexIn(placed), messages.length);
+  assert.equal(n.view().current.layout.memoryIndex, firstIndex);
+  assert.equal(secondIndex(), 2);
+  assert.equal(peekMemoryAnchor(sessionId), undefined, "unscoped lookups cannot pick between two managers");
+  clearMemoryAnchors(sessionId, first);
+  assert.equal(n.view().current.layout.memoryIndex, undefined);
+  assert.equal(secondIndex(), 2);
 });
 
 test("native later context hook edits the identical carrier before serialization: full fresh accounting, no receipt, overlarge zero-send", { timeout: 15000 }, async t => {

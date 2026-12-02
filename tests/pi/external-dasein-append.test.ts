@@ -5,7 +5,8 @@ import { pathToFileURL } from "node:url";
 import type { Model, Provider } from "@earendil-works/pi-ai";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { ModelRegistry, type InlineExtension } from "@earendil-works/pi-coding-agent";
-import { SYNTHETIC_LAST_USER_APPEND, applyLastUserTextAppend, jsonView } from "../../src/pi/payload.js";
+import { jsonView } from "../../src/pi/payload.js";
+import { SYNTHETIC_LAST_USER_APPEND, applyLastUserTextAppend } from "./append-fixture.js";
 import { canonical } from "../../src/engine/validation.js";
 import { responsesSSE, fixture } from "./fixtures.js";
 

@@ -1,13 +1,18 @@
 import { getCurrentSystemPrompt, getCurrentTools, normalizeContext, type Api, type Context, type Message, type Model } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { Accounting, ActiveEntry, EngineConfig, FixedContext, MaintenanceCandidate, MaintenanceResult, MechanicalFallbackInfo, Memory, PlanningEstimate, Slot, SlotProvenance } from "../engine/index.js";
+import type { Accounting, ActiveEntry, CleanupUnavailable, EngineConfig, FixedContext, MaintenanceCandidate, MaintenanceResult, MechanicalFallbackInfo, Memory, PlanningEstimate, Slot, SlotProvenance, ToolResultCleanupResult } from "../engine/index.js";
 import { extractionOutputPlan, hardMemoryLimit, memoryTarget, imageTokenEstimate, isSystemMessage, mainAdmissionLimit, memoryPlan, memoryTokens, messageTokens, mainPlanningEstimate, messagePlanningEstimate, textTokens } from "../engine/accounting.js";
 import { readSourceRecords } from "../engine/request.js";
-import { record } from "../engine/validation.js";
+import { engineErrorCode, record } from "../engine/validation.js";
+import { renderMemoryWithFallback } from "../engine/memory.js";
 import type { AdmissionLayoutEvent, AdmissionObservation } from "./admission.js";
-import type { MemorySurface } from "./manual.js";
+import type { MemorySurface, MemoryView } from "./manual.js";
 import type { PayloadObservation } from "./payload.js";
 import { currentMemoryIndex, effectiveActive, isNuncCarrier, project } from "./projection.js";
+
+// The owner-aware projection accepts the fifth argument. The older projection
+// used for standalone builds ignores it and still computes the same index.
+const locateMemory: (sessionId: string, memory: Memory, active: ActiveEntry[], fallback: MechanicalFallbackInfo | undefined, manager: ExtensionContext["sessionManager"]) => number | undefined = currentMemoryIndex;
 
 export interface TokenCount { tokens: number | null; unknown: boolean }
 export interface ContextBlock {
@@ -24,6 +29,8 @@ export interface ContextBlock {
   mimeType?: string;
 }
 export interface ContextMessage {
+  /** Stable source coordinates; absent for unassociated request messages. */
+  sourceId?: string;
   /** Retention proxy is separate from visible tokens and main admission. */
   planning?: PlanningEstimate;
   order: number;
@@ -62,7 +69,9 @@ export interface ContextLayout {
   planning?: PlanningEstimate;
   system: { text: string; tokens: number };
   tools: ToolsLayer;
-  memory?: { slots: Slot[]; tokens: number; slotProvenance?: Record<string, SlotProvenance> };
+  memory?: { slots: Slot[]; tokens: number; slotsUnknown?: true; slotProvenance?: Record<string, SlotProvenance> };
+  /** Raw system-message charge minus the effective prompt and active tool inventory. */
+  systemToolDeltaTokens?: number;
   entries?: ContextEntry[];
   messages: ContextMessage[];
   messageCount: number;
@@ -71,7 +80,7 @@ export interface ContextLayout {
   extraInputTokens: number;
   heuristic: TokenCount;
   associations: ToolAssociation[];
-  /** Index of M in the request message list. Omitted when empty or unknown; never guessed as the tail. */
+  /** Zero-based: current R projection insertion point, or last-main normalized transcript index. */
   memoryIndex?: number;
   unavailable?: true;
 }
@@ -127,6 +136,7 @@ export interface LastMainContext {
   leafId: string | null;
   model: { id: string; provider: string; api: string };
   outcome: "delegate" | "reject";
+  streamFailure?: "error";
   code?: string;
   resolution?: AdmissionObservation["resolution"];
   resolutionDetail?: AdmissionObservation["resolutionDetail"];
@@ -157,7 +167,7 @@ export interface LastMaintenanceContext {
   model: { id: string; provider: string; api: string };
   reason?: string;
   stopReason?: string | null;
-  engine?: "ok" | "fail" | "cancel";
+  engine?: "ok" | "fail" | "cancel" | "not run";
   native: "pending" | "saved" | "failed" | "none";
   invalidated?: true;
   before: {
@@ -165,11 +175,12 @@ export interface LastMaintenanceContext {
     slotProvenance?: Record<string, SlotProvenance>;
     entries: ContextEntry[];
     messages: ContextMessage[];
+    associations?: ToolAssociation[];
     system: { text: string; tokens: number };
     tools: ToolsLayer;
   };
   cut?: { firstKeptEntryId: string; retiredEntryIds: string[]; keptEntryIds: string[] };
-  candidate?: { memory: Memory; firstKeptEntryId: string };
+  candidate?: { memory: Memory; firstKeptEntryId: string; cleanup?: MaintenanceCleanup };
   after?: { memory: Memory; keptEntryIds: string[] };
   accounting?: Accounting;
   code?: string;
@@ -180,16 +191,23 @@ export interface ContextView {
   lastMain?: LastMainContext;
   lastMaintenance?: LastMaintenanceContext;
 }
+interface MaintenanceCleanup { persisted: number; applied: number; unavailable: CleanupUnavailable[] }
+interface MaintenanceStart {
+  ctx: ExtensionContext; model?: Model<Api> | undefined; fixed: FixedContext; memory: Memory; active: ActiveEntry[];
+  reason: string; config?: EngineConfig; slotProvenance?: Record<string, SlotProvenance>;
+  /** Before asynchronous preparation when supplied by the lifecycle owner. */
+  entry?: Pick<CurrentContext, "sessionId" | "leafId">;
+}
 export interface ContextSurface {
-  read(ctx: ExtensionContext): ContextView;
+  read(ctx: ExtensionContext, memory?: MemoryView): ContextView;
 }
 export interface ContextObserver extends ContextSurface {
   observeAdmission(event: AdmissionLayoutEvent): void;
-  beginMaintenance(input: { ctx: ExtensionContext; model: Model<Api>; fixed: FixedContext; memory: Memory; active: ActiveEntry[]; reason: string; config?: EngineConfig; slotProvenance?: Record<string, SlotProvenance> }): void;
+  beginMaintenance(input: MaintenanceStart): void;
   noteEngine(result: MaintenanceResult): void;
   noteFallback(fallback: MechanicalFallbackInfo, candidate: MaintenanceCandidate): void;
   noteNative(status: "saved" | "failed"): void;
-  noteInvalidated(): void;
+  noteInvalidated(error?: unknown): void;
   resetPath(): void;
 }
 
@@ -201,10 +219,13 @@ export function createContextSurface(options: {
   config: (ctx: ExtensionContext, model: Model<Api>) => EngineConfig;
 }): ContextObserver {
   const state: { lastMain?: LastMainContext; lastMaintenance?: LastMaintenanceContext } = {};
+  let owner: ExtensionContext["sessionManager"] | undefined;
+  let closed = false;
   const surface: ContextObserver = {
-    read(ctx) {
+    read(ctx, snapshot) {
+      if (owner && owner !== ctx.sessionManager) throw new Error("Context surface belongs to a different session");
       const projected = project(ctx.sessionManager.buildContextEntries());
-      const memory = options.memory.read(ctx, projected);
+      const memory = snapshot ?? options.memory.read(ctx, projected);
       const fixed = options.fixed(ctx);
       const sessionId = ctx.sessionManager.getSessionId();
       const leafId = ctx.sessionManager.getLeafId();
@@ -224,7 +245,7 @@ export function createContextSurface(options: {
         }
       }
       const active = effectiveActive(projected, memory.cleanup?.enabled ?? false);
-      const memoryIndex = currentMemoryIndex(sessionId, memory.memory, active, projected.mechanicalFallback);
+      const memoryIndex = locateMemory(sessionId, memory.memory, active, projected.mechanicalFallback, ctx.sessionManager);
       const layout = layoutFromProjection(fixed, memory.memory, active, imageTokens, extraInputTokens, memoryIndex, ctx.model, memory.slotProvenance, projected.mechanicalFallback);
       const current: CurrentContext = {
         scope: "current",
@@ -250,18 +271,24 @@ export function createContextSurface(options: {
     observeAdmission(event) {
       try {
         if (event.observation.kind === "maintenance") {
-          captureSentCut(state.lastMaintenance, event.context);
+          if (event.observation.outcome === "delegate" && applicable(state.lastMaintenance, event.ctx)) {
+            captureSentCut(state.lastMaintenance, event.context);
+          }
           return;
         }
         if (event.observation.kind !== "main") return;
         const observation = event.observation;
+        // Legacy admission reports provider completion failures as rejects when
+        // there is no payload observer. Those requests passed the Context gate.
+        const streamFailure = !observation.payload && observation.inputTokens !== undefined && observation.code === "RESPONSE" ? "error" : undefined;
         const recorded: LastMainContext = {
           scope: "last-main",
           observedAt: Date.now(),
           sessionId: event.ctx.sessionManager.getSessionId(),
           leafId: event.ctx.sessionManager.getLeafId(),
           model: identity(event.model),
-          outcome: observation.outcome,
+          outcome: streamFailure ? "delegate" : observation.outcome,
+          ...(streamFailure ? { streamFailure } : {}),
           layout: unavailableLayout(),
           ...(observation.code ? { code: observation.code } : {}),
           ...(observation.resolution ? { resolution: observation.resolution } : {}),
@@ -284,7 +311,7 @@ export function createContextSurface(options: {
         state.lastMain = recorded;
         try {
           const config = readConfig(options, event.ctx, event.model);
-          recorded.layout = layoutFromContext(event.context, config?.imageTokens, config?.main.extraInputTokens ?? 0, event.projection);
+          recorded.layout = layoutFromContext(event, config?.imageTokens, config?.main.extraInputTokens ?? 0);
           const payload = payloadView(observation.payload, event.payloadGrowth);
           if (payload) recorded.payload = payload;
         } catch {
@@ -293,28 +320,7 @@ export function createContextSurface(options: {
       } catch { /* Read-only; never change admission. */ }
     },
     beginMaintenance(input) {
-      try {
-        const imageTokens = input.config?.imageTokens;
-        const inspected = inspectEntries(input.active, imageTokens, input.model);
-        const fixed = structuredClone(input.fixed);
-        state.lastMaintenance = {
-          scope: "last-maintenance",
-          observedAt: Date.now(),
-          sessionId: input.ctx.sessionManager.getSessionId(),
-          leafId: input.ctx.sessionManager.getLeafId(),
-          model: identity(input.model),
-          reason: input.reason,
-          native: "pending",
-          before: {
-            memory: structuredClone(input.memory),
-            ...(input.slotProvenance ? { slotProvenance: structuredClone(input.slotProvenance) } : {}),
-            entries: inspected.entries,
-            messages: inspected.messages,
-            system: { text: fixed.systemPrompt, tokens: textTokens(fixed.systemPrompt) },
-            tools: toolLayer(fixed.tools, fixed.toolState === "partial"),
-          },
-        };
-      } catch { /* Freeze observation is best-effort. */ }
+      state.lastMaintenance = maintenanceStart(input);
     },
     noteEngine(result) {
       const current = state.lastMaintenance;
@@ -332,7 +338,7 @@ export function createContextSurface(options: {
               keptEntryIds: result.candidate.kept.map(entry => entry.entryId),
             };
           }
-          current.candidate = { memory: structuredClone(result.candidate.memory), firstKeptEntryId: result.candidate.firstKeptEntryId };
+          current.candidate = candidateView(result.candidate);
         } else {
           current.engine = result.code === "CANCELLED" ? "cancel" : "fail";
           current.code = result.code;
@@ -344,7 +350,7 @@ export function createContextSurface(options: {
       const current = state.lastMaintenance;
       if (!current || current.native !== "pending") return;
       current.fallback = structuredClone(fallback);
-      current.candidate = { memory: structuredClone(candidate.memory), firstKeptEntryId: candidate.firstKeptEntryId };
+      current.candidate = candidateView(candidate);
       current.cut = { firstKeptEntryId: candidate.firstKeptEntryId, retiredEntryIds: [...candidate.retiredEntryIds],
         keptEntryIds: candidate.kept.map(e => e.entryId) };
     },
@@ -356,28 +362,84 @@ export function createContextSurface(options: {
         current.after = { memory: structuredClone(current.candidate.memory), keptEntryIds: [...current.cut.keptEntryIds] };
       }
     },
-    noteInvalidated() {
+    noteInvalidated(error) {
       const current = state.lastMaintenance;
-      if (!current || current.native === "saved") return;
+      if (!current || current.native !== "pending") return;
       if (current.engine === "ok") current.invalidated = true;
+      else if (current.engine === undefined) current.engine = "not run";
+      if (error !== undefined && current.code === undefined) {
+        current.code = engineErrorCode(error) ?? "CONFIG";
+        current.message = error instanceof Error ? error.message : String(error);
+      }
     },
     resetPath() {
       delete state.lastMain;
       delete state.lastMaintenance;
     },
   };
-  options.pi.events.on("nunc:context-bind", reply => {
+  options.pi.on("session_start", (_event, ctx) => { if (!closed) owner = ctx.sessionManager; });
+  const unbind = options.pi.events.on("nunc:context-bind", reply => {
+    if (closed) return;
     if (typeof reply === "function") {
-      try { (reply as (surface: ContextSurface) => void)(surface); } catch { /* Consumer only. */ }
+      try { (reply as ContextReply)(surface, options.pi.events, owner); } catch { /* Consumer only. */ }
+    }
+  });
+  options.pi.on("session_shutdown", (_event, ctx) => {
+    if (!closed && (!owner || owner === ctx.sessionManager)) {
+      owner = undefined;
+      closed = true;
+      unbind();
     }
   });
   return surface;
 }
 
-export function contextSurface(pi: { events: { emit: (channel: string, data: unknown) => void } }): ContextSurface | undefined {
-  let found: ContextSurface | undefined;
-  pi.events.emit("nunc:context-bind", (surface: ContextSurface) => { found = surface; });
-  return found;
+type ContextReply = (surface: ContextSurface, bus?: object, owner?: ExtensionContext["sessionManager"]) => void;
+export function contextSurface(pi: { events: { emit: (channel: string, data: unknown) => void } }, ctx?: ExtensionContext): ContextSurface | undefined {
+  const replies = new Set<ContextSurface>();
+  const exactBus = new Set<ContextSurface>();
+  const reply: ContextReply = (surface, bus, owner) => {
+    if (ctx && owner !== ctx.sessionManager) return;
+    replies.add(surface);
+    if (bus === pi.events) exactBus.add(surface);
+  };
+  pi.events.emit("nunc:context-bind", reply);
+  // Pi gives each extension its own API wrapper over a shared underlying bus.
+  // Prefer the exact wrapper when supplied; otherwise refuse ambiguous owners.
+  const found = exactBus.size ? exactBus : replies;
+  return found.size === 1 ? found.values().next().value : undefined;
+}
+
+function maintenanceStart(input: MaintenanceStart): LastMaintenanceContext {
+  const { ctx, model, reason, fixed, memory, active, config, slotProvenance } = input;
+  let inspected: ReturnType<typeof inspectEntries> | undefined;
+  // An unavailable inspection must not erase the attempt, or let its later
+  // outcome update the previously observed checkpoint.
+  try { inspected = inspectEntries(active, config?.imageTokens, model); } catch { /* Best effort. */ }
+  return {
+    scope: "last-maintenance", observedAt: Date.now(),
+    ...(input.entry ?? { sessionId: ctx.sessionManager.getSessionId(), leafId: ctx.sessionManager.getLeafId() }),
+    // Keep the report renderable for an attempt that failed without a model.
+    model: model ? identity(model) : { id: "unknown", provider: "unknown", api: "unknown" }, reason, native: "pending",
+    before: {
+      memory: structuredClone(memory),
+      ...(slotProvenance ? { slotProvenance: structuredClone(slotProvenance) } : {}),
+      ...(inspected ?? { entries: [], messages: [] }),
+      system: { text: fixed.systemPrompt, tokens: textTokens(fixed.systemPrompt) },
+      tools: toolLayer(fixed.tools, fixed.toolState === "partial"),
+    },
+  };
+}
+
+function candidateView(candidate: MaintenanceCandidate): NonNullable<LastMaintenanceContext["candidate"]> {
+  const cleanup = candidate.toolResultCleanup;
+  return { memory: structuredClone(candidate.memory), firstKeptEntryId: candidate.firstKeptEntryId,
+    ...(cleanup ? { cleanup: cleanupCounts(cleanup) } : {}) };
+}
+
+function cleanupCounts(cleanup: ToolResultCleanupResult): MaintenanceCleanup {
+  return { persisted: (cleanup.persisted ?? cleanup.applied).length, applied: cleanup.applied.length,
+    unavailable: structuredClone(cleanup.unavailable ?? []) };
 }
 
 function identity(model: Model<Api>): { id: string; provider: string; api: string } {
@@ -505,24 +567,55 @@ function layoutFromProjection(fixed: FixedContext, memory: Memory, active: Activ
   };
 }
 
-function layoutFromContext(context: Context, imageTokens: number | undefined, extraInputTokens: number, projection?: AdmissionLayoutEvent["projection"]): ContextLayout {
-  const normalized = normalizeContext(context);
-  const rMessages = normalized.messages.filter(m => {
-    if (isSystemMessage(m)) return false;
-    if (projection && isNuncCarrier(m)) return false;
-    return true;
-  });
-  const messages = inspectMessages(rMessages, imageTokens);
-  const memory = projection ? { slots: structuredClone(projection.memory.slots), tokens: normalized.messages.filter(isNuncCarrier).reduce((sum, carrier) => sum + messageTokens(carrier, imageTokens), 0) } : undefined;
-  const currentTools = getCurrentTools(normalized.messages);
-  const tools = toolLayer(currentTools);
+function layoutFromContext(event: AdmissionLayoutEvent, imageTokens: number | undefined, extraInputTokens: number): ContextLayout {
+  const transcript = normalizeContext(event.context).messages;
+  const { projection, observation } = event;
+  let slots = projection?.memory.slots;
+  let memoryContent = observation.memoryContent;
+  if (slots === undefined && transcript.some(isNuncCarrier)) {
+    // Failed R association (for example an appended hook message) doesn't
+    // invalidate M provenance. Verify the slots against the actual carrier bytes.
+    try {
+      const projected = project(event.ctx.sessionManager.buildContextEntries());
+      const current = renderMemoryWithFallback(projected.memory.slots, projected.mechanicalFallback);
+      if (memoryContent === undefined || memoryContent === current) {
+        memoryContent = current;
+        slots = projected.memory.slots;
+      }
+    } catch { /* The bound carrier may still be observable without slot attribution. */ }
+  }
+  const rMessages: Message[] = [];
+  let memoryIndex: number | undefined;
+  let carriers = 0, memoryCharge = 0, systemCharge = 0;
+  for (const [index, message] of transcript.entries()) {
+    if (isSystemMessage(message)) {
+      systemCharge += messageTokens(message, imageTokens);
+    } else if (isNuncCarrier(message) && message.role === "user" && message.timestamp === 0 &&
+        (memoryContent === undefined ? projection?.memoryIndex === index : Array.isArray(message.content) &&
+          message.content.length === 1 && message.content[0]?.type === "text" && message.content[0].text === memoryContent)) {
+      memoryCharge += messageTokens(message, imageTokens);
+      memoryIndex = ++carriers === 1 ? index : undefined;
+    } else {
+      rMessages.push(message);
+    }
+  }
+  const messages = rMessages.map((message, order) => inspectMessage(message, order, imageTokens));
+  const memory: ContextLayout["memory"] = carriers > 0
+    ? { slots: structuredClone(slots ?? []), tokens: memoryCharge, ...(slots === undefined ? { slotsUnknown: true } : {}) }
+    : slots?.length === 0 && !memoryContent ? { slots: [], tokens: 0 } : undefined;
+  const tools = toolLayer(getCurrentTools(transcript));
   const packagingTokens = 64 + extraInputTokens;
-  const currentPrompt = getCurrentSystemPrompt(normalized.messages);
+  const currentPrompt = getCurrentSystemPrompt(transcript);
   const systemTokens = textTokens(currentPrompt);
-  const known = knownSum([{ tokens: systemTokens, unknown: false }, tools, { tokens: packagingTokens, unknown: false }, ...(memory ? [{ tokens: memory.tokens, unknown: false }] : []), ...messages]);
+  // Charge every original system/tool delta in the normalized transcript. The
+  // effective inventory is useful to inspect but excludes removed/replaced text.
+  const systemToolDeltaTokens = systemCharge - systemTokens - (tools.tokens ?? 0);
+  const known = knownSum([{ tokens: systemCharge, unknown: tools.unknown }, { tokens: packagingTokens, unknown: false },
+    { tokens: memoryCharge, unknown: false }, ...messages]);
   return {
     system: { text: currentPrompt, tokens: systemTokens },
     tools,
+    systemToolDeltaTokens,
     ...(memory ? { memory } : {}),
     messages,
     messageCount: messages.length,
@@ -531,7 +624,7 @@ function layoutFromContext(context: Context, imageTokens: number | undefined, ex
     extraInputTokens,
     heuristic: known,
     associations: associationsOf(messages),
-    ...(projection?.memoryIndex !== undefined ? { memoryIndex: projection.memoryIndex } : {}),
+    ...(memoryIndex !== undefined ? { memoryIndex } : {}),
   };
 }
 
@@ -578,18 +671,15 @@ function inspectEntries(active: readonly ActiveEntry[], imageTokens: number | un
   const messages: ContextMessage[] = [];
   for (const entry of active) {
     const owned: ContextMessage[] = [];
-    for (const message of entry.messages) {
+    for (const [messageIndex, message] of entry.messages.entries()) {
       const view = inspectMessage(message, order++, imageTokens, model, entry.outputUsageUnavailable);
+      view.sourceId = `${entry.entryId}:${messageIndex}`;
       owned.push(view);
       messages.push(view);
     }
     entries.push({ entryId: entry.entryId, sourceRole: entry.sourceRole, messages: owned });
   }
   return { entries, messages, associations: associationsOf(messages) };
-}
-
-function inspectMessages(messages: readonly Message[], imageTokens: number | undefined): ContextMessage[] {
-  return messages.map((message, order) => inspectMessage(message, order, imageTokens));
 }
 
 function inspectMessage(message: Message, order: number, imageTokens: number | undefined, model?: Model<Api>, outputUsageUnavailable = false): ContextMessage {

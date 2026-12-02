@@ -1,10 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { normalizeContext } from "@earendil-works/pi-ai";
 import { estimateTextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { openaiCodexProvider } from "@earendil-works/pi-ai/providers/openai-codex";
+import { oauthFixture } from "../pi/oauth-fixture.js";
 import { engineConfig } from "../../src/pi/config.js";
-import { mainContext, memoryTokens, chooseCut, historyPlanningEstimate, inputLimit, mainAdmissionLimit, mainPlanningEstimate, memoryPlan, requestTokens, textTokens } from "../../src/engine/accounting.js";
+import { extractionOutputPlan, outputFloor, mainContext, memoryTokens, chooseCut, historyPlanningEstimate, inputLimit, mainAdmissionLimit, mainPlanningEstimate, memoryPlan, requestTokens, textTokens } from "../../src/engine/accounting.js";
 import { maintain } from "../../src/engine/engine.js";
+import { recordMaintenanceWireOutputCap } from "../../src/engine/pi-model.js";
 import { extractionContext, readSourceRecords } from "../../src/engine/request.js";
 import { answer, input, user } from "./fixtures.js";
 
@@ -42,8 +45,9 @@ test("full-prefix usage undercount calibrates extraction without charging retire
 });
 
 const codex = openaiCodexProvider().getModels().find(m => m.id === "gpt-6-astra")!;
-test("native Codex defaults separate output capability, planning reserve and absent cap", async () => {
-  const source = await input(); source.model = structuredClone(codex);
+const uncappedCodex = { ...codex, compat: { ...codex.compat, supportsMaxOutputTokens: false } };
+test("uncapped Codex routes separate output capability, planning reserve and absent cap", async () => {
+  const source = await input(); source.model = structuredClone(uncappedCodex);
   source.config = engineConfig({}, source.model, { reserveTokens: 16384, keepRecentTokens: 20000 });
   assert.equal(source.model.maxTokens, 128000);
   assert.equal(source.config.main.nativeOutputReserve, 16384);
@@ -57,15 +61,40 @@ test("native Codex defaults separate output capability, planning reserve and abs
   assert.equal(inputLimit(larger, engineConfig({}, larger, { reserveTokens: 16384, keepRecentTokens: 20000 }).main), 254592);
 });
 
+test("native Codex serialization agrees with the planned cap and Responses floor", async () => {
+  const provider = openaiCodexProvider();
+  for (const model of [codex, uncappedCodex]) {
+    const config = engineConfig({ extraction: { outputTokens: 16 } }, model, { reserveTokens: 16384, keepRecentTokens: 20000 });
+    const plan = extractionOutputPlan(model, config.extraction);
+    let captured = false;
+    await provider.stream(model, normalizeContext({ messages: user("u", "Offline capacity probe").messages }), {
+      apiKey: oauthFixture().access, transport: "sse", maxTokens: 1,
+      onPayload: payload => {
+        captured = true;
+        assert(payload && typeof payload === "object");
+        assert.equal("max_output_tokens" in payload, !plan.uncapped);
+        if ("max_output_tokens" in payload) assert.equal(payload.max_output_tokens, outputFloor(model));
+        throw new Error("Offline payload probe before transport");
+      },
+      fetch: async () => assert.fail("Offline probe must never reach transport"),
+    }).result().then(result => assert.match(result.errorMessage ?? "", /Offline payload probe/));
+    assert(captured);
+    const source = await input(); source.model = model; source.config = config;
+    const result = await maintain(source, async request => ({ ...answer(undefined, request.model), usage: { ...answer().usage, output: 16 } }));
+    assert(result.ok, result.ok ? "" : result.message);
+    assert.equal(result.observations.accounting!.outputCapTokens, plan.uncapped ? null : 16);
+  }
+});
+
 test("native main admission is independent of the soft planning reserve; explicit limits and output floors bind", () => {
   for (const reserveTokens of [16384, 32768, 65536]) {
-    const config = engineConfig({}, codex, { reserveTokens, keepRecentTokens: 20000 });
-    assert.equal(mainAdmissionLimit(codex, config.main), 271999);
-    assert.equal(inputLimit(codex, config.main), 272000 - reserveTokens - 1024);
-    assert(254598 < mainAdmissionLimit(codex, config.main));
+    const config = engineConfig({}, uncappedCodex, { reserveTokens, keepRecentTokens: 20000 });
+    assert.equal(mainAdmissionLimit(uncappedCodex, config.main), 271984);
+    assert.equal(inputLimit(uncappedCodex, config.main), 272000 - reserveTokens - 1024);
+    assert(254598 < mainAdmissionLimit(uncappedCodex, config.main));
   }
-  const config = engineConfig({ budget: { inputLimit: 250000 } }, codex, { reserveTokens: 16384, keepRecentTokens: 20000 });
-  assert.equal(mainAdmissionLimit(codex, config.main), 250000);
+  const config = engineConfig({ budget: { inputLimit: 250000 } }, uncappedCodex, { reserveTokens: 16384, keepRecentTokens: 20000 });
+  assert.equal(mainAdmissionLimit(uncappedCodex, config.main), 250000);
   const capped = { ...codex, api: "openai-responses" };
   assert.equal(mainAdmissionLimit(capped, engineConfig({}, capped, { reserveTokens: 16384, keepRecentTokens: 20000 }).main), 271984);
   for (const api of ["google-generative-ai", "google-vertex"] as const) {
@@ -85,19 +114,52 @@ test("native main admission is independent of the soft planning reserve; explici
 });
 
 test("uncapped complete output above planning reserve is accepted; serialized caps and hard limits still bind", async () => {
-  const source = await input(); source.model = structuredClone(codex);
+  const source = await input(); source.model = structuredClone(uncappedCodex);
   source.config = engineConfig({}, source.model, { reserveTokens: 16384, keepRecentTokens: 20000 });
-  const respond = async () => ({ ...answer(undefined, source.model), usage: { ...answer().usage, input: 100, cacheRead: 0, cacheWrite: 0, output: 12000, totalTokens: 12100 } });
-  const uncapped = await maintain(source, respond);
+  const respond = (output: number, stopReason: "stop" | "length" = "stop") => async () => ({
+    ...answer(undefined, source.model), stopReason,
+    usage: { ...answer().usage, input: 100, cacheRead: 0, cacheWrite: 0, output, totalTokens: 100 + output },
+  });
+  const uncapped = await maintain(source, respond(12000));
   assert(uncapped.ok); assert.equal(uncapped.observations.accounting!.outputExceededPlan, true);
-  source.model.api = "openai-responses";
+  source.model = codex;
   source.config.extraction.outputUncapped = false;
   source.config.extraction.outputAuto = false; // Explicit 8192 preserves the cap-overrun regression.
-  const capped = await maintain(source, respond);
+  const capped = await maintain(source, respond(12000));
   assert(!capped.ok); assert.equal(capped.code, "CAPACITY");
-  source.model.api = "openai-codex-responses";
-  const truncated = await maintain(source, async () => ({ ...await respond(), stopReason: "length" }));
+  assert.equal(capped.observations.accounting?.outputCapTokens, 8192);
+  const truncated = await maintain(source, respond(4096, "length"));
   assert(!truncated.ok); assert.equal(truncated.code, "RESPONSE");
+  const truncatedOverCap = await maintain(source, respond(12000, "length"));
+  assert(!truncatedOverCap.ok); assert.equal(truncatedOverCap.code, "CAPACITY");
+  assert.equal(truncatedOverCap.observations.stopReason, "length");
+});
+
+test("wire output cap overrides the planning reserve without relaxing configured provider limits", async () => {
+  const source = await input(); source.model = codex;
+  source.config = engineConfig({ extraction: { outputTokens: 8192 } }, source.model, { reserveTokens: 16384, keepRecentTokens: 20000 });
+  const run = (wireCap: number | null, output: number) => maintain(source, async request => {
+    assert.equal(request.outputTokens, 8192);
+    const response = answer(undefined, request.model);
+    response.usage = { ...response.usage, output, totalTokens: response.usage.totalTokens - response.usage.output + output };
+    Object.freeze(response);
+    recordMaintenanceWireOutputCap(response, wireCap);
+    return response;
+  });
+  const uncapped = await run(null, 12000);
+  assert(uncapped.ok, uncapped.ok ? "" : uncapped.message);
+  assert.equal(uncapped.observations.accounting?.outputCapTokens, null);
+  assert.equal(uncapped.observations.accounting?.outputReserveTokens, 8192);
+  assert.equal(uncapped.observations.accounting?.outputExceededPlan, true);
+  assert((await run(4096, 4096)).ok);
+  const overCap = await run(4096, 4097);
+  assert(!overCap.ok);
+  assert.equal(overCap.code, "CAPACITY");
+  assert.equal(overCap.observations.accounting?.outputCapTokens, 4096);
+  source.config.extraction.outputLimit = 10000;
+  const overProviderLimit = await run(null, 12000);
+  assert(!overProviderLimit.ok);
+  assert.equal(overProviderLimit.code, "CAPACITY");
 });
 
 test("raw semantic transcript preserves text, arguments, status and boundaries without replay metadata", async () => {

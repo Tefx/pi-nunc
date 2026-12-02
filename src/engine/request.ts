@@ -1,5 +1,5 @@
 import type { Context, ImageContent, TextContent } from "@earendil-works/pi-ai";
-import type { ActiveEntry, MaintenanceInput, Omission } from "./types.js";
+import type { ActiveEntry, MaintenanceInput, Omission, UsageObservation } from "./types.js";
 import { RESPONSE_CONTRACT } from "./memory.js";
 import { extractionOutputPlan, hardMemoryLimit, inputLimit, requestTokens } from "./accounting.js";
 import { record, requireThat } from "./validation.js";
@@ -20,7 +20,9 @@ function transcript(entries: ActiveEntry[], region: "B" | "K"): (TextContent | I
         switch (block.type) {
           case "text": return [{ type: "text", text: textRef(block.text) }];
           case "thinking": return block.redacted ? [] : [{ type: "thinking", thinking: textRef(block.thinking) }];
-          case "toolCall": return [{ type: "toolCall", id: block.id, name: block.name, arguments: block.arguments, ...(block.namespace === undefined ? {} : { namespace: block.namespace }) }];
+          case "toolCall": return [{ type: "toolCall", id: block.id, name: block.name, arguments: block.arguments,
+            ...(block.namespace === undefined ? {} : { namespace: block.namespace }),
+            ...(block.argumentsError === undefined ? {} : { argumentsError: block.argumentsError }) }];
           case "image": {
             const nativeBlock = images.length;
             images.push({ ...block });
@@ -182,7 +184,7 @@ export function planExtractionRequest(input: Omit<MaintenanceInput, "signal">, c
   const measure = () => {
     const context = builders.extractionContext(input, cut, memoryTarget, selectedSource, omissions, undefined, includeCleanupCandidates);
     const extractionTokens = countTokens(context, input.config.imageTokens) + input.config.extraction.extraInputTokens;
-    const feedback = maintenanceFeedback(input, selectedSource, extractionTokens);
+    const feedback = maintenanceFeedback(input, selectedSource, extractionTokens, omissions);
     return { extractionTokens, feedback, extractionPlanningTokens: extractionTokens + feedback.calibratedUndercountTokens };
   };
   let selected = measure();
@@ -207,11 +209,12 @@ export function planExtractionRequest(input: Omit<MaintenanceInput, "signal">, c
 }
 
 /** Resolve before dispatch, including every caller-added block. No model calls or source changes. */
-export function resolveExtractionRequest(input: Omit<MaintenanceInput, "signal">, build: (outputTokens: number) => Context, selectedSource: readonly ActiveEntry[] = input.active) {
+export function resolveExtractionRequest(input: Omit<MaintenanceInput, "signal">, build: (outputTokens: number) => Context,
+  selectedSource?: readonly ActiveEntry[], omissions?: readonly Omission[]) {
   const { budget, automatic, desired, uncapped } = extractionOutputPlan(input.model, input.config.extraction);
   let context = build(desired);
   const rawTokens = requestTokens(context, input.config.imageTokens) + budget.extraInputTokens;
-  const calibratedUndercountTokens = maintenanceFeedback(input, selectedSource, rawTokens).calibratedUndercountTokens;
+  const calibratedUndercountTokens = maintenanceFeedback(input, selectedSource, rawTokens, omissions).calibratedUndercountTokens;
   const tokens = rawTokens + calibratedUndercountTokens;
   // Check the minimum first, including applicable maintenance and active-prefix usage.
   requireThat(tokens <= inputLimit(input.model, budget), "CAPACITY", "Complete extraction cannot fit its minimum output reserve, safety and maintenance calibration");
@@ -225,6 +228,17 @@ export function resolveExtractionRequest(input: Omit<MaintenanceInput, "signal">
   return { context, outputTokens, extractionTokens: finalTokens, extractionInputLimit, calibratedUndercountTokens, extractionPlanningTokens,
     outputCapTokens: uncapped ? null : outputTokens, outputDesiredTokens: desired,
     outputLimitedBy: uncapped ? "uncapped" as const : !automatic ? "fixed" as const : outputTokens < desired ? "window" as const : "capability" as const };
+}
+
+/** Explicit provider limits take precedence over interpreting completion status. */
+export function validateExtractionResponseCapacity(input: Pick<MaintenanceInput, "config" | "model">,
+  resolved: { outputCapTokens: number | null }, usage: UsageObservation): void {
+  const { inputLimit, outputLimit } = input.config.extraction;
+  requireThat(inputLimit === undefined || usage.contextInput === null || usage.contextInput <= inputLimit,
+    "CAPACITY", "Reported extraction input exceeded the configured provider input limit");
+  const hardOutputLimit = Math.min(input.model.maxTokens, outputLimit ?? Infinity, resolved.outputCapTokens ?? Infinity);
+  requireThat(usage.output === null || usage.output <= hardOutputLimit,
+    "CAPACITY", "Reported output including reasoning exceeded the model/provider output limit or serialized cap");
 }
 
 /** One bounded pass over TOOL TEXT only. All user/assistant text, arguments and images stay intact. */

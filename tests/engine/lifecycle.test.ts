@@ -4,6 +4,25 @@ import { getEventListeners } from "node:events";
 import { maintain } from "../../src/engine/index.js";
 import { answer, input, responder, usage } from "./fixtures.js";
 
+test("explicit input and output excess take precedence over an incomplete response", async () => {
+  const source = await input();
+  source.config.extraction.inputLimit = 50000;
+  const cap = source.config.extraction.outputTokens;
+  for (const [inputTokens, outputTokens, expected, message] of [
+    [50001, cap, "CAPACITY", /input exceeded/], [50000, cap + 1, "CAPACITY", /output including reasoning/],
+    [50000, cap, "RESPONSE", /Non-complete/],
+  ] as const) {
+    const result = await maintain(source, async request => ({ ...answer(undefined, request.model), stopReason: "length",
+      usage: { ...answer().usage, input: inputTokens, cacheRead: 0, cacheWrite: 0, output: outputTokens } }));
+    assert(!result.ok);
+    assert.equal(result.code, expected);
+    assert.match(result.message, message);
+    assert.equal(result.observations.stopReason, "length");
+    assert.equal(result.observations.requests, 1);
+    assert.equal(result.fallbackCandidate !== undefined, expected === "RESPONSE");
+  }
+});
+
 for (const stopReason of ["length", "pending", "error", "aborted", "toolUse", "deferred", "truncated"]) test(`parseable JSON with ${stopReason} status never becomes a candidate`, async () => {
   const source = await input();
   const result = await maintain(source, async request => ({ ...answer(undefined, request.model), stopReason }));

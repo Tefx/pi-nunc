@@ -303,7 +303,12 @@ test("Responses configuration updates preserve evidence only when the complete m
 test("ordered chat messages bind calls, images and leading developer instructions", async () => {
   const provider = openaiProvider(), catalogModel = provider.getModels().find(m => m.id === "gpt-4.1");
   assert(catalogModel);
-  const model: Model<"openai-completions"> = { ...catalogModel, api: "openai-completions", reasoning: true };
+  // This fixture switches APIs; retain the catalog flags shared with Chat Completions.
+  const { compat: responsesCompat, ...catalog } = catalogModel;
+  assert(responsesCompat);
+  const { supportsMaxOutputTokens, ...compat } = responsesCompat;
+  assert.equal(supportsMaxOutputTokens, undefined);
+  const model: Model<"openai-completions"> = { ...catalog, api: "openai-completions", reasoning: true, compat };
   const assistant = (id: string): Context["messages"][number] => ({ role: "assistant", api: model.api, provider: model.provider, model: model.id,
     content: [{ type: "toolCall", id, name: "read", arguments: {} }], stopReason: "toolUse", timestamp: 0,
     usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } });

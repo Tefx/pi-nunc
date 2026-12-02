@@ -21,4 +21,5 @@ export {
   type InvarDocTocPayload,
 } from "./cleanup.js";
 export { hardMemoryLimit, memoryTarget, mainContext, memoryPlan, memoryTokens, messageTokens, requestTokens, messagePlanningEstimate, historyPlanningEstimate, mainPlanningEstimate, observeUsage } from "./accounting.js";
-export { legalCuts, EngineError, validateConfig, validateMemory } from "./validation.js";
+export { legalCuts, EngineError, validateConfig, validateInterruptedToolBatch, validateMemory } from "./validation.js";
+export { validateExtractionResponseCapacity } from "./request.js";

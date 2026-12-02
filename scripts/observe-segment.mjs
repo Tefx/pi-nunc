@@ -149,7 +149,9 @@ f.response = (row, source) => source ? JSON.stringify({ add: [], remove: [], pri
       assert.equal(usage.calls, 12); assert.equal(usage.reservedTokens, 4800000); assert.equal(usage.reservedCostUsd, null); assert.equal(usage.costUsd, null);
       assert.deepEqual(usage.unreconciledCallIds, []);
       assert(ledger.filter(r => r.kind === 'reserve').every(r => r.outputCeiling === 128000 && r.catalogReservationUsd > 0));
-      assert(f.requests.every(r => r.payload.max_output_tokens === undefined));
+      assert(f.requests.every(r => Number.isSafeInteger(r.payload.max_output_tokens) && r.payload.max_output_tokens >= 16), 'Pi 1.7 Codex serializes a valid output cap');
+      assert.deepEqual(f.requests.filter(r => r.kind === 'maintenance').map(r => r.payload.max_output_tokens),
+        report.maintenance.map(r => r.observations.accounting.outputCapTokens), 'maintenance accounting matches the serialized caps');
       if (nativeDefaults) {
         assert(f.requests.filter(r => !r.source).some(r => r.payload.reasoning?.effort === 'high'), 'native current thinking survives invocation');
         await assert.rejects(readFile(join(target, 'host/auth.json')), { code: 'ENOENT' });

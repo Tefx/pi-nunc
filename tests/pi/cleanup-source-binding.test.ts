@@ -7,7 +7,9 @@ import { SessionManager, type ExtensionAPI, type ExtensionContext } from "@earen
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { answer } from "../engine/fixtures.js";
 import { createMemorySurface, memorySurface } from "../../src/pi/manual.js";
-import { compactionCleanupScope, effectiveActive, project } from "../../src/pi/projection.js";
+import { compactionCleanupScope, effectiveActive, project, withEffectiveMemory } from "../../src/pi/projection.js";
+import { contextSurface } from "../../src/pi/context.js";
+import { buildContextNodes } from "../../src/ui/context-tree.js";
 import { fixture } from "./fixtures.js";
 
 async function setup(t: { after(fn: () => unknown): unknown }, substantialPrefix = false) {
@@ -61,7 +63,27 @@ test("manual saves protect existing sourceRefs and report cleanup on unchanged M
   assert.equal(project(manager.buildContextEntries()).cleanup.length, 1);
 });
 
-test("unconfirmed native append exposes in-memory M without activating new cleanup", async t => {
+test("a mapped cleanup target requires an intact keeper in the actual request", async t => {
+  const { ctx, surface, manager, ids, bodies } = await setup(t);
+  const before = surface.read(ctx);
+  const saved = surface.patch(ctx, { expectedRevision: before.revision,
+    update: [{ id: before.memory.slots[0]!.id, text: "Keep corroborating source in the request." }],
+    toolResultEdits: [{ entryId: ids[1], messageIndex: 0, action: "omit", sourceRefs: [{ entryId: ids[0], messageIndex: 0 }] }] });
+  assert(saved.ok && saved.cleanup?.applied.length === 1);
+  const entries = manager.buildContextEntries();
+  const projected = project(entries);
+  const session = { sessionId: manager.getSessionId(), sessionManager: manager, entries, decisions: projected.cleanup };
+  const native = manager.buildSessionContext().messages;
+  const complete = withEffectiveMemory(native, projected.memory, session);
+  const remainsFull = (messages: typeof native) => messages.some(message => message.role === "toolResult" && message.toolCallId === "binding-1" &&
+    message.content.some(block => block.type === "text" && block.text === bodies[1]));
+  assert.equal(remainsFull(complete), false);
+  const filtered = complete.filter(message => message.role !== "toolResult" || message.toolCallId !== "binding-0");
+  assert.equal(remainsFull(withEffectiveMemory(filtered, projected.memory, session)), true,
+    "loss of the keeper restores our exact previously cleaned target");
+});
+
+test("Pi 1.7 failed manual append rolls back both M and the proposed cleanup",  async t => {
   const { f, ctx, surface, manager, ids, bodies } = await setup(t);
   const before = surface.read(ctx), file = manager.getSessionFile()!;
   await rename(file, file + ".saved"); await mkdir(file);
@@ -70,8 +92,9 @@ test("unconfirmed native append exposes in-memory M without activating new clean
       update: [{ id: before.memory.slots[0]!.id, text: "Unconfirmed memory remains visible." }],
       toolResultEdits: [{ entryId: ids[1], messageIndex: 0, action: "omit" }] });
     assert(!result.ok); assert.equal(result.code, "unconfirmed");
-    assert.equal(result.view.status.unconfirmed, true);
-    assert.equal(result.view.memory.slots[0]?.text, "Unconfirmed memory remains visible.");
+    assert.equal(result.view.status.unconfirmed, false);
+    assert.deepEqual(result.view.memory, before.memory);
+    assert.equal(result.view.revision, before.revision);
     const projected = project(manager.buildContextEntries());
     assert.equal(projected.cleanup.length, 0);
     assert(JSON.stringify(effectiveActive(projected, true)).includes(bodies[1]!));
@@ -127,7 +150,7 @@ for (const changed of ["target", "dependency", "unrelated"] as const) test(`manu
 });
 
 test("saved dependency snapshots restore target on native keeper edit and same-length source drift", async t => {
-  const { f, ctx, surface, manager, bodies, ids } = await setup(t);
+  const { f, ctx, api, surface, manager, bodies, ids } = await setup(t);
   const read = surface.read(ctx);
   const result = surface.patch(ctx, { expectedRevision: read.revision,
     update: [{ id: read.memory.slots[0]!.id, text: "Source consumed; keeper remains available." }],
@@ -136,6 +159,7 @@ test("saved dependency snapshots restore target on native keeper edit and same-l
   assert.equal(result.cleanup?.applied.length, 1);
   const reopened = () => project(SessionManager.open(f.runtime.session.sessionFile!, f.sessionDir).buildContextEntries());
   assert.equal(reopened().cleanup.length, 1);
+  assert.deepEqual(surface.read(ctx).cleanup, { enabled: true, saved: 1, applied: 1, unavailable: [] });
   for (const change of ["body", "toolCallId", "toolName", "role"] as const) {
     const entries = structuredClone(manager.buildContextEntries());
     const source = entries.find(e => e.id === ids[0]);
@@ -152,6 +176,17 @@ test("saved dependency snapshots restore target on native keeper edit and same-l
   const changed = reopened();
   assert.equal(changed.cleanup.length, 0);
   assert(JSON.stringify(effectiveActive(changed, true)).includes(bodies[1]!));
+  const expectedCleanup = { enabled: true, saved: 1, applied: 0, unavailable: [`${ids[1]}:0`] };
+  assert.deepEqual(surface.read(ctx).cleanup, expectedCleanup);
+  const view = contextSurface(api, ctx)?.read(ctx);
+  assert(view);
+  assert.deepEqual(view.current.cleanup, expectedCleanup);
+  assert.match(buildContextNodes(view).get("scope:current")!.preview, /1 saved \/ 0 applied · 1 unavailable/);
+  assert.equal(view.current.layout.entries?.find(entry => entry.entryId === ids[1])?.messages[0]?.blocks[0]?.text, bodies[1]);
+  f.respond(() => fauxAssistantMessage("Continued with the original target."));
+  await f.runtime.session.prompt("Continue after the native keeper edit");
+  const delivered = f.calls.at(-1)?.messages.find(message => message.role === "toolResult" && message.toolCallId === "binding-1");
+  assert.deepEqual(delivered?.content, [{ type: "text", text: bodies[1] }]);
 });
 
 for (const malformed of [{}, [null], [{ entryId: "keeper", messageIndex: -1 }], [{ entryId: 7, messageIndex: 0 }]]) {

@@ -1,10 +1,15 @@
 import { isDeepStrictEqual } from "node:util";
-import type { ActiveEntry, CleanupSkipped, Memory, Omission, SourceRef, ToolResultDecision, ToolResultEdit, ToolResultCleanupResult, ToolResultRef } from "./types.js";
+import type { ActiveEntry, CleanupSkipped, CleanupUnavailable, Memory, Omission, SourceRef, ToolResultDecision, ToolResultEdit, ToolResultCleanupResult, ToolResultRef } from "./types.js";
 import { isMemoryUnchanged } from "./memory.js";
 import { canonical, integer, nonempty, record } from "./validation.js";
 
 export function refKey(ref: ToolResultRef): string {
   return `${ref.entryId}:${ref.messageIndex}`;
+}
+
+function isSourceRef(value: unknown): value is SourceRef {
+  return record(value) && nonempty(value.entryId) && integer(value.messageIndex) &&
+    Object.keys(value).every(key => key === "entryId" || key === "messageIndex");
 }
 
 export function formatOmitMarker(ref: ToolResultRef): string {
@@ -35,14 +40,9 @@ export function formatTocMarker(): string {
  * not an object/array.
  */
 export function losslessCompactJson(text: string): string | null {
-  const trimmed = text.trim();
-  if ((!trimmed.startsWith("{") || !trimmed.endsWith("}")) && (!trimmed.startsWith("[") || !trimmed.endsWith("]"))) {
-    return null;
-  }
-
-  // Syntax validation: ensure input is valid JSON syntax without using parsed values
+  // Parse the unmodified input: String.trim accepts whitespace that JSON does not.
   try {
-    const parsed = JSON.parse(trimmed);
+    const parsed = JSON.parse(text);
     if (parsed === null || typeof parsed !== "object") return null;
   } catch {
     return null;
@@ -51,10 +51,9 @@ export function losslessCompactJson(text: string): string | null {
   let inString = false;
   let escape = false;
   let out = "";
-  let hadWhitespaceOutsideString = false;
 
-  for (let i = 0; i < trimmed.length; i++) {
-    const ch = trimmed[i]!;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
 
     if (inString) {
       out += ch;
@@ -69,20 +68,13 @@ export function losslessCompactJson(text: string): string | null {
       if (ch === '"') {
         inString = true;
         out += ch;
-      } else if (ch === " " || ch === "\t" || ch === "\n" || ch === "\r") {
-        hadWhitespaceOutsideString = true;
-      } else {
+      } else if (ch !== " " && ch !== "\t" && ch !== "\n" && ch !== "\r") {
         out += ch;
       }
     }
   }
 
-  if (inString || escape) return null;
-
-  if (hadWhitespaceOutsideString && out.length < text.length) {
-    return out;
-  }
-  return null;
+  return out.length < text.length ? out : null;
 }
 
 const SGR_ONLY_REGEX = /\x1b\[[0-9;]*m/g;
@@ -125,20 +117,22 @@ export interface InvarDocTocPayload {
 
 // Only this bounded TOC shape has a compact reversible representation. Unknown
 // section fields or unsafe numeric metadata leave the original untouched.
-function losslessJsonValue(value: unknown): boolean {
+const MAX_TOC_DEPTH = 64;
+function losslessJsonValue(value: unknown, depth = 0): boolean {
+  if (depth > MAX_TOC_DEPTH) return false;
   if (value === null || typeof value === "string" || typeof value === "boolean") return true;
   if (typeof value === "number") return Number.isSafeInteger(value) && !Object.is(value, -0);
-  if (Array.isArray(value)) return value.every(losslessJsonValue);
-  return record(value) && Object.values(value).every(losslessJsonValue);
+  const values = Array.isArray(value) ? value : record(value) ? Object.values(value) : null;
+  return values !== null && values.every(child => losslessJsonValue(child, depth + 1));
 }
 
-function validateInvarSection(s: unknown): s is InvarDocSection {
-  if (!record(s) || Object.keys(s).some(k => !["level", "title", "slug", "line_start", "line_end", "char_count", "path", "children"].includes(k))) return false;
+function validateInvarSection(s: unknown, depth = 0): s is InvarDocSection {
+  if (depth > MAX_TOC_DEPTH || !record(s) || Object.keys(s).some(k => !["level", "title", "slug", "line_start", "line_end", "char_count", "path", "children"].includes(k))) return false;
   if (!integer(s.level, 1) || typeof s.title !== "string" || typeof s.slug !== "string") return false;
   if (!integer(s.line_start, 0) || !integer(s.line_end, 0) || !integer(s.char_count, 0)) return false;
   if ([s.level, s.line_start, s.line_end, s.char_count].some(n => !Number.isSafeInteger(n) || Object.is(n, -0))) return false;
   if ("path" in s && typeof s.path !== "string") return false;
-  if ("children" in s && (!Array.isArray(s.children) || !s.children.every(validateInvarSection))) return false;
+  if ("children" in s && (!Array.isArray(s.children) || !s.children.every(child => validateInvarSection(child, depth + 1)))) return false;
   return true;
 }
 
@@ -150,33 +144,34 @@ function encodeSection(s: InvarDocSection): unknown[] {
     ...("path" in s ? [s.path] : []), ...("children" in s ? [s.children!.map(encodeSection)] : [])];
 }
 
-function decodeSection(value: unknown): InvarDocSection | null {
-  if (!Array.isArray(value) || !integer(value[0], 0) || value[0] > 3 || value.length !== 7 + (value[0] & 1 ? 1 : 0) + (value[0] & 2 ? 1 : 0)) return null;
+function decodeSection(value: unknown, depth = 0): InvarDocSection | null {
+  if (depth > MAX_TOC_DEPTH || !Array.isArray(value) || !integer(value[0], 0) || value[0] > 3 || value.length !== 7 + (value[0] & 1 ? 1 : 0) + (value[0] & 2 ? 1 : 0)) return null;
   const [flags, level, title, slug, line_start, line_end, char_count] = value;
   const section: InvarDocSection = { level, title, slug, line_start, line_end, char_count };
   let next = 7;
   if (flags & 1) section.path = value[next++];
+  if (!validateInvarSection(section, depth)) return null;
   if (flags & 2) {
     const children = value[next];
     if (!Array.isArray(children)) return null;
-    const decoded = children.map(decodeSection);
+    const decoded = children.map(child => decodeSection(child, depth + 1));
     if (decoded.some(child => child === null)) return null;
     section.children = decoded as InvarDocSection[];
   }
-  return validateInvarSection(section) ? section : null;
+  return section;
 }
 
 /** Compact only recognized TOCs; preserve every supported field and its presence. */
 export function compactInvarDocToc(text: string): string | null {
   let parsed: unknown;
   try { parsed = JSON.parse(text); } catch { return null; }
-  // Reject duplicate properties and numerically/lexically altered values rather
-  // than silently collapsing them through JSON.parse/stringify.
-  if (JSON.stringify(parsed) !== (losslessCompactJson(text) ?? text.trim())) return null;
   if (!record(parsed) || Object.keys(parsed).some(k => k !== "sections" && k !== "frontmatter") ||
-    !Array.isArray(parsed.sections) || parsed.sections.length === 0 || !parsed.sections.every(validateInvarSection) ||
+    !Array.isArray(parsed.sections) || parsed.sections.length === 0 || !parsed.sections.every(section => validateInvarSection(section)) ||
     ("frontmatter" in parsed && parsed.frontmatter !== null && !record(parsed.frontmatter)) ||
     ("frontmatter" in parsed && !losslessJsonValue(parsed.frontmatter))) return null;
+  // Only stringify after proving depth is bounded. Reject duplicate properties
+  // and lexically altered values rather than silently collapsing them.
+  if (JSON.stringify(parsed) !== (losslessCompactJson(text) ?? text.trim())) return null;
   const payload = ["frontmatter" in parsed ? 1 : 0, ...("frontmatter" in parsed ? [parsed.frontmatter] : []),
     parsed.sections.map(encodeSection)];
   const encoded = `${formatTocMarker()}\n${JSON.stringify(payload)}`;
@@ -194,7 +189,7 @@ export function decodeInvarDocToc(encoded: string): InvarDocTocPayload | null {
   if (!Array.isArray(payload) || (payload[0] !== 0 && payload[0] !== 1) || payload.length !== (payload[0] === 1 ? 3 : 2)) return null;
   const sections = payload.at(-1);
   if (!Array.isArray(sections) || sections.length === 0) return null;
-  const decoded = sections.map(decodeSection);
+  const decoded = sections.map(section => decodeSection(section));
   if (decoded.some(s => s === null)) return null;
   const frontmatter = payload[0] === 1 ? payload[1] : undefined;
   if (payload[0] === 1 && frontmatter !== null && !record(frontmatter)) return null;
@@ -227,6 +222,8 @@ export interface CleanupDecisionOptions {
   retainedKeys?: Set<string> | undefined;
   semanticEdits?: unknown;
   priorCleanup?: readonly ToolResultDecision[];
+  /** Saved decisions shown to extraction, including ones that expire at the final K boundary. */
+  extractionCleanup?: readonly ToolResultDecision[];
   omissions?: Omission[] | undefined;
   disabled?: boolean | undefined;
   /** Native compaction only: lossless rules may run without a memory change. */
@@ -269,6 +266,35 @@ function extractToolCallAssociationMap(active: ActiveEntry[]): Map<string, { too
   return resultCallMap;
 }
 
+function parseSemanticEdit(value: unknown): ToolResultEdit | string {
+  if (!record(value) || !nonempty(value.entryId) || !integer(value.messageIndex))
+    return "Edit must be an object with string entryId and non-negative integer messageIndex";
+  const { entryId, messageIndex, action, text, memoryRefs, sourceRefs } = value;
+  if (Object.keys(value).some(key => !["entryId", "messageIndex", "action", "text", "memoryRefs", "sourceRefs"].includes(key)))
+    return "Edit contains unrecognized fields";
+  if (action !== "omit" && action !== "replace") return "Action must be 'omit' or 'replace'";
+  if (action === "replace" && !nonempty(text)) return "Action 'replace' requires non-empty string text";
+  if (action === "omit" && "text" in value) return "Action 'omit' must not specify text";
+  if (memoryRefs !== undefined && (!Array.isArray(memoryRefs) || !memoryRefs.every(nonempty)))
+    return "memoryRefs must be an array of non-empty strings";
+  if (sourceRefs !== undefined && (!Array.isArray(sourceRefs) || !sourceRefs.every(isSourceRef)))
+    return "sourceRefs must be an array of { entryId, messageIndex } objects";
+  return { entryId, messageIndex, action,
+    ...(typeof text === "string" ? { text } : {}),
+    ...(memoryRefs !== undefined ? { memoryRefs } : {}),
+    ...(sourceRefs !== undefined ? { sourceRefs } : {}) };
+}
+
+function skippedEdit(value: unknown, reason: CleanupSkipped["reason"], details: string): CleanupSkipped {
+  const item = record(value) ? value : {};
+  return {
+    entryId: typeof item.entryId === "string" ? item.entryId : "",
+    messageIndex: integer(item.messageIndex) ? item.messageIndex : 0,
+    ...(typeof item.action === "string" ? { action: item.action } : {}),
+    reason, details,
+  };
+}
+
 /** Pure deterministic decision engine for mechanical rules and semantic tool-result edits. */
 export function decideToolResultCleanup(options: CleanupDecisionOptions): ToolResultCleanupResult {
   const {
@@ -290,14 +316,8 @@ export function decideToolResultCleanup(options: CleanupDecisionOptions): ToolRe
   if (!mChanged || disabled) {
     if (Array.isArray(semanticEdits)) {
       for (const edit of semanticEdits) {
-        const item = record(edit) ? edit : {};
-        skipped.push({
-          entryId: typeof item.entryId === "string" ? item.entryId : "",
-          messageIndex: integer(item.messageIndex) ? item.messageIndex : 0,
-          ...(typeof item.action === "string" ? { action: item.action } : {}),
-          reason: disabled ? "not_in_candidate_scope" : "m_unchanged",
-          details: disabled ? "Tool result cleanup feature disabled" : "Memory M did not change in this transaction",
-        });
+        skipped.push(disabled ? skippedEdit(edit, "not_in_candidate_scope", "Tool result cleanup feature disabled")
+          : skippedEdit(edit, "m_unchanged", "Memory M did not change in this transaction"));
       }
     }
     if (disabled || !options.mechanicalWhenMemoryUnchanged) return { applied: [], skipped };
@@ -334,18 +354,16 @@ export function decideToolResultCleanup(options: CleanupDecisionOptions): ToolRe
     }
   }
 
-  const messageMap = new Map<string, { entry: ActiveEntry; message: ActiveEntry["messages"][number]; messageIndex: number }>();
+  const messageMap = new Map<string, ActiveEntry["messages"][number]>();
   for (const entry of active) {
     for (const [messageIndex, message] of entry.messages.entries()) {
-      messageMap.set(`${entry.entryId}:${messageIndex}`, { entry, message, messageIndex });
+      messageMap.set(`${entry.entryId}:${messageIndex}`, message);
     }
   }
 
   const toolCallMap = extractToolCallAssociationMap(active);
 
-  // Group all edits by target key first to prevent malformed edits from masking conflict
   const candidateSemanticEdits: ToolResultEdit[] = [];
-  const rejectedConflictKeys = new Set<string>();
 
   if (mChanged && semanticEdits !== undefined) {
     if (!Array.isArray(semanticEdits)) {
@@ -356,133 +374,10 @@ export function decideToolResultCleanup(options: CleanupDecisionOptions): ToolRe
         details: "toolResultEdits must be an array",
       });
     } else {
-      const editsByRefKey = new Map<string, unknown[]>();
-
-      for (const raw of semanticEdits) {
-        if (record(raw) && nonempty(raw.entryId) && integer(raw.messageIndex)) {
-          const key = `${raw.entryId}:${raw.messageIndex}`;
-          const list = editsByRefKey.get(key) ?? [];
-          list.push(raw);
-          editsByRefKey.set(key, list);
-        } else {
-          skipped.push({
-            entryId: record(raw) && typeof raw.entryId === "string" ? raw.entryId : "",
-            messageIndex: record(raw) && typeof raw.messageIndex === "number" ? raw.messageIndex : 0,
-            reason: "invalid_shape",
-            details: "Edit must be an object with string entryId and non-negative integer messageIndex",
-          });
-        }
-      }
-
-      // Check duplicates / conflicting edits per target
-      for (const [key, list] of editsByRefKey.entries()) {
-        if (list.length > 1) {
-          rejectedConflictKeys.add(key);
-          for (const item of list) {
-            const r = record(item) ? item : {};
-            skipped.push({
-              entryId: typeof r.entryId === "string" ? r.entryId : "",
-              messageIndex: typeof r.messageIndex === "number" ? r.messageIndex : 0,
-              ...(typeof r.action === "string" ? { action: r.action } : {}),
-              reason: "duplicate_edit",
-              details: `Conflicting multiple edits in same batch for ${key}; retaining original`,
-            });
-          }
-          continue;
-        }
-
-        const item = list[0]!;
-        if (!record(item)) continue;
-
-        const allowedKeys = ["entryId", "messageIndex", "action", "text", "memoryRefs", "sourceRefs"];
-        const hasUnknown = Object.keys(item).some(k => !allowedKeys.includes(k));
-        if (hasUnknown) {
-          skipped.push({
-            entryId: String(item.entryId),
-            messageIndex: Number(item.messageIndex),
-            ...(typeof item.action === "string" ? { action: item.action } : {}),
-            reason: "invalid_shape",
-            details: "Edit contains unrecognized fields",
-          });
-          continue;
-        }
-
-        const action = item.action;
-        if (action !== "omit" && action !== "replace") {
-          skipped.push({
-            entryId: String(item.entryId),
-            messageIndex: Number(item.messageIndex),
-            ...(typeof action === "string" ? { action: action } : {}),
-            reason: "invalid_shape",
-            details: `Invalid action '${String(action)}'; must be 'omit' or 'replace'`,
-          });
-          continue;
-        }
-
-        if (action === "replace" && !nonempty(item.text)) {
-          skipped.push({
-            entryId: String(item.entryId),
-            messageIndex: Number(item.messageIndex),
-            action: "replace",
-            reason: "invalid_shape",
-            details: "Action 'replace' requires non-empty string text",
-          });
-          continue;
-        }
-
-        // Action 'omit' must not carry a text field at all.
-        if (action === "omit" && "text" in item) {
-          skipped.push({
-            entryId: String(item.entryId),
-            messageIndex: Number(item.messageIndex),
-            action: "omit",
-            reason: "invalid_shape",
-            details: "Action 'omit' must not specify text",
-          });
-          continue;
-        }
-
-        let memoryRefs: string[] | undefined = undefined;
-        if ("memoryRefs" in item && item.memoryRefs !== undefined) {
-          if (!Array.isArray(item.memoryRefs) || !item.memoryRefs.every(ref => typeof ref === "string" && ref.trim().length > 0)) {
-            skipped.push({
-              entryId: String(item.entryId),
-              messageIndex: Number(item.messageIndex),
-              action: action as "omit" | "replace",
-              reason: "invalid_shape",
-              details: "memoryRefs must be an array of non-empty strings",
-            });
-            continue;
-          }
-          memoryRefs = item.memoryRefs as string[];
-        }
-
-        let sourceRefs: SourceRef[] | undefined = undefined;
-        if ("sourceRefs" in item && item.sourceRefs !== undefined) {
-          if (
-            !Array.isArray(item.sourceRefs) ||
-            !item.sourceRefs.every(ref => record(ref) && Object.keys(ref).every(k => k === "entryId" || k === "messageIndex") && nonempty(ref.entryId) && integer(ref.messageIndex))
-          ) {
-            skipped.push({
-              entryId: String(item.entryId),
-              messageIndex: Number(item.messageIndex),
-              action: action as "omit" | "replace",
-              reason: "invalid_shape",
-              details: "sourceRefs must be an array of { entryId, messageIndex } objects",
-            });
-            continue;
-          }
-          sourceRefs = item.sourceRefs as SourceRef[];
-        }
-
-        candidateSemanticEdits.push({
-          entryId: String(item.entryId),
-          messageIndex: Number(item.messageIndex),
-          action: action as "omit" | "replace",
-          ...(action === "replace" ? { text: String(item.text) } : {}),
-          ...(memoryRefs !== undefined ? { memoryRefs } : {}),
-          ...(sourceRefs !== undefined ? { sourceRefs } : {}),
-        });
+      for (const item of semanticEdits) {
+        const parsed = parseSemanticEdit(item);
+        if (typeof parsed === "string") skipped.push(skippedEdit(item, "invalid_shape", parsed));
+        else candidateSemanticEdits.push(parsed);
       }
     }
   }
@@ -517,7 +412,7 @@ export function decideToolResultCleanup(options: CleanupDecisionOptions): ToolRe
         const existingBp = boilerplateKeepers.get(family);
         if (!existingBp && isRetained) {
           boilerplateKeepers.set(family, ref);
-        } else if (existingBp && candidateScopeSet.has(key) && !rejectedConflictKeys.has(key)) {
+        } else if (existingBp && candidateScopeSet.has(key)) {
           // Preserve the dynamic suffix byte for byte, including leading whitespace.
           const remainder = text.slice(matchedBoilerplate.length);
           const cleaned = `${formatBoilerplateMarker(existingBp)}\n${remainder}`;
@@ -550,7 +445,7 @@ export function decideToolResultCleanup(options: CleanupDecisionOptions): ToolRe
           if (isRetained) {
             seenIdentical.set(sameSourceKey, ref);
           }
-        } else if (candidateScopeSet.has(key) && !rejectedConflictKeys.has(key) && !mechanicalDecisions.has(key)) {
+        } else if (candidateScopeSet.has(key) && !mechanicalDecisions.has(key)) {
           const marker = formatDeduplicateMarker(ref, existing);
           const netSavings = text.length - marker.length;
           if (netSavings > 0) {
@@ -573,7 +468,7 @@ export function decideToolResultCleanup(options: CleanupDecisionOptions): ToolRe
       }
 
       // If not deduplicated or stripped, check Invar TOC, JSON compaction, and terminal cleaning
-      if (candidateScopeSet.has(key) && !mechanicalDecisions.has(key) && !rejectedConflictKeys.has(key)) {
+      if (candidateScopeSet.has(key) && !mechanicalDecisions.has(key)) {
         // Family: Reversible Invar Doc TOC
         const compactToc = compactInvarDocToc(text);
         if (compactToc !== null) {
@@ -646,14 +541,15 @@ export function decideToolResultCleanup(options: CleanupDecisionOptions): ToolRe
   }
 
   // Semantic edits evaluation
-  const approvedSemanticDecisions = new Map<string, ToolResultDecision>();
-  const proposedSemanticOmitOrReplaceKeys = new Set(candidateSemanticEdits.map(e => refKey(e)));
+  const eligibleEdits = new Map<string, ToolResultDecision[]>();
+  const omittedSources = new Set(omissions.map(refKey));
+  const extractionCleanup = new Set((options.extractionCleanup ?? []).map(refKey));
 
   for (const edit of candidateSemanticEdits) {
     const key = refKey(edit);
-    const itemInfo = messageMap.get(key);
+    const message = messageMap.get(key);
 
-    if (!itemInfo) {
+    if (!message) {
       skipped.push({
         entryId: edit.entryId,
         messageIndex: edit.messageIndex,
@@ -664,18 +560,18 @@ export function decideToolResultCleanup(options: CleanupDecisionOptions): ToolRe
       continue;
     }
 
-    if (itemInfo.message.role !== "toolResult") {
+    if (message.role !== "toolResult") {
       skipped.push({
         entryId: edit.entryId,
         messageIndex: edit.messageIndex,
         action: edit.action,
         reason: "not_a_tool_result",
-        details: `Referenced message role is '${itemInfo.message.role}', not 'toolResult'`,
+        details: `Referenced message role is '${message.role}', not 'toolResult'`,
       });
       continue;
     }
 
-    if (!candidateScopeSet.has(key)) {
+    if (!candidateScopeSet.has(key) || extractionCleanup.has(key)) {
       skipped.push({
         entryId: edit.entryId,
         messageIndex: edit.messageIndex,
@@ -683,12 +579,13 @@ export function decideToolResultCleanup(options: CleanupDecisionOptions): ToolRe
         reason: "not_in_candidate_scope",
         details: unavailableSources.has(key) ? "Tool result changed by native context_edit"
           : protectedRefs.has(key) ? "Tool result is protected by prior cleanup"
+          : extractionCleanup.has(key) ? "Extraction saw a saved replacement, not the full retained tool result"
           : "Tool result is not within the eligible candidate scope",
       });
       continue;
     }
 
-    const originalText = messageTextContent(itemInfo.message);
+    const originalText = messageTextContent(message);
     if (originalText === null) {
       skipped.push({
         entryId: edit.entryId,
@@ -700,8 +597,7 @@ export function decideToolResultCleanup(options: CleanupDecisionOptions): ToolRe
       continue;
     }
 
-    const hasOmissions = omissions.some(o => o.entryId === edit.entryId && o.messageIndex === edit.messageIndex);
-    if (hasOmissions) {
+    if (omittedSources.has(key)) {
       skipped.push({
         entryId: edit.entryId,
         messageIndex: edit.messageIndex,
@@ -756,13 +652,12 @@ export function decideToolResultCleanup(options: CleanupDecisionOptions): ToolRe
           sourceRefError = `Source ref '${sKey}' is not in final retained history (retired or non-existent)`;
           break;
         }
-        if (cleanedSources.has(sKey) || unavailableSources.has(sKey)) {
-          sourceRefError = `Source ref '${sKey}' was already cleaned or changed by native context_edit`;
+        if (unavailableSources.has(sKey)) {
+          sourceRefError = `Source ref '${sKey}' was changed by native context_edit and is not a separate full source in both extraction and final K`;
           break;
         }
-        // Full source condition: cannot point to a message being modified semantically or mechanically
-        if (proposedSemanticOmitOrReplaceKeys.has(sKey)) {
-          sourceRefError = `Source ref '${sKey}' is also being omitted/replaced in this batch`;
+        if (sKey === key || cleanedSources.has(sKey) || extractionCleanup.has(sKey) || omittedSources.has(sKey)) {
+          sourceRefError = `Source ref '${sKey}' is not a separate full source in both extraction and final K`;
           break;
         }
         if (mechanicalDecisions.has(sKey)) {
@@ -798,11 +693,12 @@ export function decideToolResultCleanup(options: CleanupDecisionOptions): ToolRe
       continue;
     }
 
-    approvedSemanticDecisions.set(key, {
+    const candidates = eligibleEdits.get(key) ?? [];
+    candidates.push({
       entryId: edit.entryId,
       messageIndex: edit.messageIndex,
-      toolCallId: itemInfo.message.toolCallId,
-      toolName: itemInfo.message.toolName,
+      toolCallId: message.toolCallId,
+      toolName: message.toolName,
       kind: "semantic",
       action: edit.action,
       text: cleanedText,
@@ -812,17 +708,29 @@ export function decideToolResultCleanup(options: CleanupDecisionOptions): ToolRe
       ...(finalMemoryRefs.length > 0 ? { memoryRefs: finalMemoryRefs } : {}),
       ...(edit.sourceRefs && edit.sourceRefs.length > 0 ? { sourceRefs: edit.sourceRefs } : {}),
     });
+    eligibleEdits.set(key, candidates);
   }
 
-  // Merge approved decisions; conflicting targets receive no mechanical decisions
-  const finalDecisionMap = new Map<string, ToolResultDecision>();
-  for (const [key, mech] of mechanicalDecisions.entries()) {
-    if (!rejectedConflictKeys.has(key)) {
-      finalDecisionMap.set(key, mech);
-    }
+  // Only locally valid proposals may conflict. Duplicate targets stay verbatim
+  // and therefore do not veto edits that rely on their original content.
+  for (const [key, candidates] of eligibleEdits) {
+    if (candidates.length === 1) continue;
+    eligibleEdits.delete(key);
+    mechanicalDecisions.delete(key);
+    for (const { entryId, messageIndex, action } of candidates) skipped.push({
+      entryId, messageIndex, action, reason: "duplicate_edit",
+      details: `Conflicting multiple edits in same batch for ${key}; retaining original`,
+    });
   }
-  for (const [key, sem] of approvedSemanticDecisions.entries()) {
-    finalDecisionMap.set(key, sem);
+  const finalDecisionMap = mechanicalDecisions;
+  for (const [key, [decision]] of eligibleEdits) {
+    if (!decision) continue;
+    const dependency = decision.sourceRefs?.find(ref => eligibleEdits.has(refKey(ref)));
+    if (dependency) {
+      const { entryId, messageIndex, action } = decision;
+      skipped.push({ entryId, messageIndex, action, reason: "missing_source_dependency",
+        details: `Source ref '${refKey(dependency)}' is also proposed for omission/replacement in this batch` });
+    } else finalDecisionMap.set(key, decision);
   }
 
   // Stable ordering by active entry and message index
@@ -846,6 +754,54 @@ export function retainedToolResultCleanup(entries: readonly ActiveEntry[], decis
     !decision.sourceRefs?.some(ref => !retained.has(ref.entryId)));
 }
 
+/** Carry valid saved K decisions without applying them or admitting new edits. */
+export function disabledToolResultCleanup(kept: readonly ActiveEntry[], saved: readonly ToolResultDecision[]):
+  Pick<ToolResultCleanupResult, "persisted" | "unavailable"> {
+  const entries = new Map(kept.map(entry => [entry.entryId, entry]));
+  const persisted: ToolResultDecision[] = [], unavailable: CleanupUnavailable[] = [];
+  const messageAt = (ref: ToolResultRef) => {
+    const entry = entries.get(ref.entryId);
+    return !entry?.outputUsageUnavailable ? entry?.messages[ref.messageIndex] : undefined;
+  };
+  for (const decision of saved) {
+    // Check the identity independently of the rest of the saved payload so an
+    // invalid payload can still report which reference was dropped.
+    if (!record(decision) || !nonempty(decision.entryId) || !integer(decision.messageIndex)) {
+      unavailable.push({ reason: "invalid_saved_decision" });
+      continue;
+    }
+    const { entryId, messageIndex } = decision;
+    const ref = { entryId, messageIndex };
+    if (typeof decision.text !== "string" || decision.cleanedLength !== decision.text.length ||
+        !integer(decision.originalLength) || !integer(decision.netSavings, 1) || decision.originalLength - decision.cleanedLength !== decision.netSavings ||
+        (decision.kind !== "mechanical" && decision.kind !== "semantic") ||
+        !["omit", "replace", "deduplicate", "compact_json", "clean_terminal", "strip_boilerplate", "compact_toc"].includes(decision.action) ||
+        !nonempty(decision.toolCallId) || !nonempty(decision.toolName) ||
+        (decision.memoryRefs !== undefined && (!Array.isArray(decision.memoryRefs) || !decision.memoryRefs.every(nonempty))) ||
+        (decision.sourceRefs !== undefined && (!Array.isArray(decision.sourceRefs) || !decision.sourceRefs.every(isSourceRef)))) {
+      unavailable.push({ ref, reason: "invalid_saved_decision" });
+      continue;
+    }
+    const message = messageAt(ref);
+    if (!message || projectCleanedMessage(message, decision) === message || messageTextContent(message)?.length !== decision.originalLength) {
+      unavailable.push({ ref, reason: "target_unavailable" });
+    } else if (decision.sourceRefs?.some(source => !messageAt(source))) {
+      unavailable.push({ ref, reason: "source_unavailable" });
+    } else {
+      persisted.push(decision);
+      unavailable.push({ ref, reason: "disabled" });
+    }
+  }
+  return { persisted, unavailable };
+}
+
+/** Shallow replay for costing; public projection detaches original messages. */
+export function projectCleanedMessage(message: ActiveEntry["messages"][number], decision: ToolResultDecision): ActiveEntry["messages"][number] {
+  if (message.role !== "toolResult" || decision.toolCallId !== message.toolCallId || decision.toolName !== message.toolName ||
+      message.content.some(block => block.type !== "text")) return message;
+  return { ...message, content: [{ type: "text", text: decision.text }] };
+}
+
 /** Pure helper to project active entries with applied tool-result cleanups. Returns a new detached copy. */
 export function applyToolResultCleanup(entries: ActiveEntry[], decisions: ToolResultDecision[]): ActiveEntry[] {
   if (decisions.length === 0) return structuredClone(entries);
@@ -859,23 +815,7 @@ export function applyToolResultCleanup(entries: ActiveEntry[], decisions: ToolRe
   for (const entry of entries) {
     const newMessages = entry.messages.map((message, messageIndex) => {
       const decision = decisionMap.get(`${entry.entryId}:${messageIndex}`);
-      if (!decision || message.role !== "toolResult" ||
-        decision.toolCallId !== message.toolCallId || decision.toolName !== message.toolName) {
-        return structuredClone(message);
-      }
-
-      // Keep mixed / non-text blocks untouched
-      if (Array.isArray(message.content) && message.content.some(b => b.type !== "text")) {
-        return structuredClone(message);
-      }
-
-      // Replace text body exactly once; preserve all host metadata via copy
-      const newContent = [{ type: "text" as const, text: decision.text }];
-
-      return {
-        ...structuredClone(message),
-        content: newContent,
-      };
+      return structuredClone(decision ? projectCleanedMessage(message, decision) : message);
     });
 
     result.push({

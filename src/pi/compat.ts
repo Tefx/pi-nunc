@@ -36,7 +36,8 @@ export function assertPiContextCompatibility(ctx: ExtensionContext): void {
   const groups: [unknown, string, string[]][] = [
     [ctx, "ExtensionContext", ["isProjectTrusted", "getSystemPrompt"]],
     [ctx.sessionManager, "SessionManager", ["buildContextEntries", "getBranch", "getSessionFile", "getSessionId", "getLeafId"]],
-    [ctx.modelRegistry, "ModelRegistry", ["getProvider", "getRegisteredNativeProvider", "getRegisteredProviderConfig", "registerProvider"]],
+    [ctx.modelRegistry, "ModelRegistry", ["getProvider", "getRegisteredNativeProvider", "getRegisteredProviderConfig", "registerProvider", "unregisterProvider",
+      ...(ctx.model?.api === "pi-virtual" ? ["getAll", "hasConfiguredAuth"] : [])]],
   ];
   for (const [owner, label, methods] of groups) for (const name of methods) {
     if (owner === null || typeof owner !== "object" || typeof (owner as Record<string, unknown>)[name] !== "function") {

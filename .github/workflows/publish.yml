@@ -43,10 +43,9 @@ jobs:
             exit 1
           fi
       - run: npm ci --ignore-scripts
-      - run: npm run build
-      - run: npm run check:engine
+      - run: node scripts/check.mjs ci
       - name: Ensure GitHub Release exists
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release view "$RELEASE_TAG" >/dev/null 2>&1 || gh release create "$RELEASE_TAG" --verify-tag --generate-notes
-      - run: npm publish --provenance --access public
+      - run: npm publish --ignore-scripts --provenance --access public

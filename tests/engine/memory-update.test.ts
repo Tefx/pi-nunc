@@ -110,6 +110,21 @@ test("invalid operations/references have bounded field-specific RESPONSE errors"
   assert.throws(() => parsePatch({ ...base, priority: [] }, many), /\(\+26 more\)/);
 });
 
+test("semantic cleanup translates special addition keys to allocated slot IDs", async () => {
+  const source = await input();
+  source.active = [user("old", "Retired source. ".repeat(100)),
+    assistant("invoke", [{ type: "toolCall", id: "call", name: "read", arguments: {} }]),
+    tool("result", "call", "Specific tool evidence. ".repeat(50)), user("tail", "Continue.")];
+  source.eligibleKeptEntryIds = ["invoke"];
+  source.cleanupCandidateScope = [{ entryId: "result", messageIndex: 0 }];
+  const key = "__proto__";
+  const result = await maintain(source, responder({ add: [{ key, text: "Decisive evidence" }], priority: [key], required: [key],
+    toolResultEdits: [{ entryId: "result", messageIndex: 0, action: "omit", memoryRefs: [key] }] }));
+  assert(result.ok, result.ok ? "" : result.message);
+  const slot = result.candidate.memory.slots[0]; assert(slot);
+  assert.deepEqual(result.candidate.toolResultCleanup?.applied[0]?.memoryRefs, [slot.id]);
+});
+
 test("new semantic cleanup uses final selected updated M; dropping an updated dependency skips only its edit", async () => {
   for (const required of [[], ["s1"]]) {
     const source = await input(); source.memory = structuredClone(memory);

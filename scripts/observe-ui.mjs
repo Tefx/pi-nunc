@@ -116,8 +116,9 @@ try {
   p.keys("\x1b[17~");
   await f.wait(() => f.log.filter(e => e.type === "snapshot").length > snaps, "pre-overlay editor");
   assert.match(f.log.filter(e => e.type === "snapshot").at(-1).data.editor, /PRE_OVERLAY_DRAFT/);
+  const f7Mark = p.stdout.length;
   p.keys("\x1b[18~");
-  await f.wait(() => /\[Slots\]/.test(strip(p.stdout)), "overlay via F7");
+  await f.wait(() => /\[Slots\]/.test(frame(p, f7Mark)), "overlay via F7");
   p.keys("\x1b");
   await delay(150);
   snaps = f.log.filter(e => e.type === "snapshot").length;
@@ -126,8 +127,9 @@ try {
   assert.match(f.log.filter(e => e.type === "snapshot").at(-1).data.editor, /PRE_OVERLAY_DRAFT/);
   p.keys("\x15");
   await delay(80);
+  const slotsMark = p.stdout.length;
   await p.send("/nunc");
-  await f.wait(() => /\[Slots\]/.test(strip(p.stdout)), "overlay slots");
+  await f.wait(() => /\[Slots\]/.test(frame(p, slotsMark)), "overlay slots");
   const wheelSearchMark = p.stdout.length;
   p.keys("Wheel preview fixture");
   await f.wait(() => /Search Wheel preview fixture/.test(frame(p, wheelSearchMark)) && /WHEEL_LINE_000/.test(frame(p, wheelSearchMark)), "long slot preview head");
@@ -139,27 +141,31 @@ try {
   await f.wait(() => /WHEEL_LINE_000/.test(frame(p, wheelUpMark)), "SGR wheel returns to slot head");
   p.keys("\x15");
   await delay(100);
+  const searchMark = p.stdout.length;
   p.keys("UNIQUE_SLOT_TOKEN");
-  await delay(200);
-  assert.match(strip(p.stdout), /UNIQUE_SLOT_TOKEN/);
+  await f.wait(() => /Search UNIQUE_SLOT_TOKEN/.test(frame(p, searchMark)), "filtered slot");
   p.keys("\x15");
   await delay(100);
+  const editMark = p.stdout.length;
   p.keys("\r");
-  await f.wait(() => strip(p.stdout).includes("Manual edits not yet absorbed"), "edit unload notice");
+  await f.wait(() => frame(p, editMark).includes("Manual edits not yet absorbed"), "edit unload notice");
+  const pasteMark = p.stdout.length;
   p.keys("\x1b[200~中文粘贴\x1b[201~");
-  await delay(150);
-  assert.match(strip(p.stdout), /中文粘贴/);
+  await f.wait(() => /中文粘贴/.test(frame(p, pasteMark)), "CJK paste in slot editor");
   p.keys("\x15");
   p.keys("Edited via native TUI.");
   await delay(100);
   f.hold('maintenance');
   p.keys("\r");
   await f.wait(() => f.requests.some(r => r.kind === 'maintenance' && !r.closed), 'held UI cleanup request');
+  const cancelMark = p.stdout.length;
   p.keys("\x1b");
   await f.wait(() => f.requests.some(r => r.kind === 'maintenance' && r.closed), 'cancelled UI cleanup request');
   f.release('maintenance');
   assert(!readFileSync(sessionFile, 'utf8').includes('Edited via native TUI.'), 'cancellation did not commit M');
-  assert.match(strip(p.stdout), /Edited via native TUI/, 'draft survived native cancellation');
+  await f.wait(() => /Save cancelled/.test(frame(p, cancelMark)), 'slot editor returned from cancellation');
+  // The diff renderer need not repaint the unchanged draft. The next submit
+  // below must persist its exact bytes without retyping them.
   p.keys("\r");
   await f.wait(() => {
     const file = f.log.filter(e => e.type === "snapshot").at(-1)?.data?.file ?? sessionFile;
@@ -182,9 +188,9 @@ try {
   const cleanupUsage = f.log.filter(e => e.type === 'ui_cleanup_usage' && e.data.status === 'response').at(-1)?.data;
   assert(cleanupUsage?.usage?.input > 0 && cleanupUsage?.usage?.output > 0 && cleanupUsage.elapsedMs >= 0, 'native UI call observed provider usage and duration');
   assert.match(saved, /SAFE_REPEATED_TOOL_DETAIL/, 'original tool result remains in native session');
+  const deleteMark = p.stdout.length;
   p.keys("\x04");
-  await delay(150);
-  assert.match(strip(p.stdout), /Delete /);
+  await f.wait(() => /Delete s12\?/.test(frame(p, deleteMark)), "delete confirmation for the selected slot");
   p.keys("\x1b");
   await delay(100);
   p.keys("\x04");
@@ -195,9 +201,9 @@ try {
     const current = entries.findLast(entry => entry.type === 'custom' && entry.customType === 'nunc.memory');
     return current && !current.data.nunc.slots.some(slot => slot.id === 's12');
   }, 'confirmed delete persisted the selected slot removal');
+  const contextMark = p.stdout.length;
   p.keys("\t");
-  await f.wait(() => /\[Context\]/.test(strip(p.stdout)), "context tab");
-  assert.match(strip(p.stdout), /Current projection|Last main|Last maintenance|F |M /);
+  await f.wait(() => /\[Context\]/.test(frame(p, contextMark)) && /Current projection/.test(frame(p, contextMark)), "context tab");
   p.keys("\x1b");
   await delay(80);
   p.keys("\x1b");
@@ -220,8 +226,9 @@ try {
   await f.wait(() => f.requests.some(r => r.kind === "main" && !r.closed), "inflight main");
   assert.match(JSON.stringify(f.requests.filter(r => r.kind === 'main').at(-1).payload), /Nunc summary/, 'native provider request carries UI cleanup projection');
   const open = f.requests.filter(r => r.kind === "main" && !r.closed).length;
+  const inflightMark = p.stdout.length;
   await p.send("/nunc");
-  await f.wait(() => /\[Slots\]/.test(strip(p.stdout)), "overlay during inflight");
+  await f.wait(() => /\[Slots\]/.test(frame(p, inflightMark)), "overlay during inflight");
   p.keys("\x1b");
   await delay(200);
   assert.equal(f.requests.filter(r => r.kind === "main" && !r.closed).length, open, "closing overlay does not abort inflight");
@@ -242,8 +249,9 @@ try {
   assert.equal(statusSlice.length, 1);
   assert.equal(statusSlice[0].data.message, "Usage: /nunc [details | compact-for <provider/model-id>]");
   assert.equal(statusSlice[0].data.level, "warning");
+  const warningMark = p.stdout.length;
   await p.send("/nunc");
-  await f.wait(() => /\[Slots\]/.test(strip(p.stdout)), "overlay after status warning");
+  await f.wait(() => /\[Slots\]/.test(frame(p, warningMark)), "overlay after status warning");
   const overlayMark = p.stdout.length;
   p.keys("\t");
   await f.wait(() => /\[Context\]/.test(frame(p, overlayMark)), "context tab for Diagnostics");
@@ -303,8 +311,9 @@ try {
     await p2.send("/nunc status");
     await short.wait(() => diagnostics(short).length === shortStatusAt + 1, "short status event");
     assert.equal(diagnostics(short).slice(shortStatusAt).at(-1).data.message, "Usage: /nunc [details | compact-for <provider/model-id>]");
+    const shortOpen = p2.stdout.length;
     await p2.send("/nunc");
-    await short.wait(() => /Nunc/.test(strip(p2.stdout)) && /close|esc|select/i.test(strip(p2.stdout)), "short overlay controls");
+    await short.wait(() => /\[Slots\]/.test(frame(p2, shortOpen)) && /close|esc|select/i.test(frame(p2, shortOpen)), "short overlay controls");
     const shortOverlay = p2.stdout.length;
     p2.keys("\t");
     await short.wait(() => /\[Context\]/.test(frame(p2, shortOverlay)), "short context tab");
@@ -327,9 +336,9 @@ try {
     await short.wait(() => /1 recent diagnostic/.test(frame(p2, shortReturn)) && /→ Diagnostics/.test(frame(p2, shortReturn)), "short return from Diagnostics");
     p2.keys("\t");
     await delay(80);
+    const shortEdit = p2.stdout.length;
     p2.keys("\r");
-    await delay(200);
-    assert.match(strip(p2.stdout), /save/);
+    await short.wait(() => /save/.test(frame(p2, shortEdit)), "save hint in short editor");
     p2.keys("\x1b");
     await delay(80);
     const shortClose = p2.stdout.length;

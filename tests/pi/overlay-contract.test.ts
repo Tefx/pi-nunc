@@ -131,6 +131,27 @@ test("remapped search navigation repaints and moves the native Input cursor", ()
   } finally { setKeybindings(old); }
 });
 
+test("F7 previews render non-SGR controls inert without changing source text", () => {
+  const controls = "BEFORE \x1b[2J \x1b]52;c;YWJj\x07 \x1bPpayload\x1b\\ \x9b2J \x1b[31mRED\x1b[0m AFTER";
+  const f = fixture({ text: controls });
+  const assertSafe = (lines: string[]) => {
+    const rendered = clean(lines);
+    assert.match(rendered, /BEFORE.*AFTER/);
+    assert.doesNotMatch(rendered, /[\x07\x1b\x9b]/);
+  };
+  assertSafe(f.overlay.render(120));
+  f.overlay.handleInput("\r");
+  assert.equal(f.overlay.draftText(), controls, "presentation does not rewrite saved slot text");
+  f.overlay.handleInput("\x1b");
+  const diagnostics = new NuncOverlay({ ctx: f.ctx as never, memory: f.memory as never,
+    context: { read: f.contextView }, tui: { requestRender() {}, terminal: { rows: 40, columns: 120 } } as TUI,
+    keybindings: new KeybindingsManager(TUI_KEYBINDINGS), theme: f.ctx.ui.theme as never,
+    diagnostics: () => ({ notes: [{ level: "warning", message: controls }] }), done() {} });
+  for (const key of ["\t", "\x1b[B", "\x1b[B", "\x1b[B", "\r"]) diagnostics.handleInput(key);
+  assertSafe(diagnostics.render(120));
+  diagnostics.dispose(); f.overlay.dispose();
+});
+
 test("nested Escape clears the local filter before returning to the parent", () => {
   const f = fixture();
   f.overlay.handleInput("\t"); f.overlay.handleInput("\r");

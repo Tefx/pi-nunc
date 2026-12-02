@@ -1,11 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { setImmediate } from "node:timers/promises";
 import { createAssistantMessageEventStream, fauxAssistantMessage, fauxProvider, InMemoryCredentialStore, normalizeContext, type AssistantMessage, type Context, type TranscriptContext } from "@earendil-works/pi-ai";
 import { ModelRegistry, ModelRuntime, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Admission } from "../../src/pi/admission.js";
 import { engineConfig } from "../../src/pi/config.js";
 import { usableAssistantUsageTokens } from "../../src/engine/accounting.js";
 import { piComplete } from "../../src/engine/pi-model.js";
+import { fixture, responsesSSE } from "./fixtures.js";
 
 async function env() {
   const faux = fauxProvider({ api: "openai-completions", provider: "synthetic-review", models: [{ id: "synthetic", contextWindow: 60000, maxTokens: 8192 }] });
@@ -65,7 +68,33 @@ for (const terminal of ["stop", "error", "aborted", "late-cancel", "reject"] as 
   await stream.result().catch(() => {});
   await Promise.resolve();
   assert.deepEqual(e.observations.filter(o => o.kind === "main").map(o => [o.outcome, o.code]),
-    [[terminal === "stop" ? "delegate" : "reject", terminal === "stop" ? undefined : terminal === "aborted" || terminal === "late-cancel" ? "CANCELLED" : "RESPONSE"]]);
+    [["delegate", terminal === "stop" ? undefined : terminal === "aborted" || terminal === "late-cancel" ? "CANCELLED" : "RESPONSE"]]);
+});
+
+for (const closeFirst of ["first", "second"] as const) test(`two registry facades share one provider interposer; close ${closeFirst} first`, async t => {
+  const a = await env();
+  const bRegistry = new ModelRegistry(a.runtime);
+  const signal = new AbortController().signal;
+  // Two managers may present the same persisted session ID. The request signal
+  // identifies which active run owns the gate.
+  const bCtx = { ...a.ctx, modelRegistry: bRegistry, signal };
+  const bObservations: unknown[] = [];
+  const b = new Admission({ events: { emit(_name: string, value: unknown) { bObservations.push(value); } } } as ExtensionAPI,
+    (_ctx, model) => engineConfig({ budget: { inputLimit: 10000, safetyTokens: 100 } }, model, { reserveTokens: 36000, keepRecentTokens: 1 }));
+  t.after(() => { a.admission.close(a.ctx); b.close(bCtx); });
+  const registered = a.registry.getRegisteredNativeProvider(a.model.provider);
+  b.ensure(bCtx);
+  assert.equal(bRegistry.getRegisteredNativeProvider(a.model.provider), registered);
+  assert.equal((await a.registry.streamSimple(a.model, a.huge, a.options).result()).stopReason, "error");
+  assert.equal((await bRegistry.streamSimple(a.model, a.huge, { ...a.options, signal }).result()).stopReason, "stop");
+  assert.equal(a.observations.filter(o => o.kind === "main").length, 1);
+  assert.equal(bObservations.filter(o => (o as { kind?: string }).kind === "main").length, 1);
+  if (closeFirst === "first") a.admission.close(a.ctx); else b.close(bCtx);
+  assert.equal(bRegistry.getRegisteredNativeProvider(a.model.provider), registered);
+  const surviving = closeFirst === "first" ? { ...a.options, signal } : a.options;
+  assert.equal((await bRegistry.streamSimple(a.model, a.huge, surviving).result()).stopReason, closeFirst === "first" ? "stop" : "error");
+  if (closeFirst === "first") b.close(bCtx); else a.admission.close(a.ctx);
+  assert.equal(bRegistry.getRegisteredNativeProvider(a.model.provider), a.faux.provider);
 });
 
 test("provider replacement prevents an in-flight completion from restoring an old receipt", async t => {
@@ -104,6 +133,81 @@ test("maintenance admission carries its measured correction through native input
   assert.equal(e.faux.state.callCount, 1);
   const main = await e.registry.streamSimple(e.model, e.context, e.options).result();
   assert.equal(main.stopReason, "stop"); assert.equal(e.faux.state.callCount, 2, "main uses its own unchanged admission estimate");
+});
+
+test("native interposition preserves declarative per-model headers through Pi authentication and serialization", async t => {
+  const e = await env();
+  t.after(() => e.admission.close(e.ctx));
+  const received: Array<string | string[] | undefined> = [];
+  const server = createServer((req, res) => {
+    req.resume();
+    received.push(req.headers["x-declared-model"]);
+    const sse = responsesSSE(e.model.id, "header fixture");
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    void sse.text().then(text => res.end(text));
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())));
+  const address = server.address(); assert(address && typeof address === "object");
+  const { id, name, contextWindow, maxTokens, cost } = e.model;
+  e.registry.registerProvider(e.model.provider, { api: "openai-responses", baseUrl: `http://127.0.0.1:${address.port}/v1`, apiKey: "mock-key",
+    models: [{ id, name, contextWindow, maxTokens, cost, reasoning: false, input: ["text"], headers: { "X-Declared-Model": "tenant-${NUNC_HEADER_ID}" } }] });
+  const model = e.registry.find(e.model.provider, id); assert(model);
+  const ctx = { ...e.ctx, model };
+  e.admission.ensure(ctx);
+  const options = { ...e.options, env: { NUNC_HEADER_ID: "example" } };
+  for (const headers of [undefined, { "x-declared-model": "caller-override" }]) {
+    const response = await e.registry.streamSimple(model, e.context, { ...options, ...(headers ? { headers } : {}) }).result();
+    assert.equal(response.stopReason, "stop", response.errorMessage ?? "");
+  }
+  assert.deepEqual(received, ["tenant-example", "caller-override"]);
+});
+
+test("the virtual selection admits the routed physical model and uses its receipts", async t => {
+  const observations: Array<{ kind?: string; outcome?: string; estimator?: string; outputTokens?: number; code?: string }> = [];
+  const f = await fixture({ config: { budget: { inputLimit: 12000 } }, bus: bus => {
+    bus.on("nunc:admission", event => { observations.push(event as typeof observations[number]); });
+  } });
+  t.after(() => f.close());
+  const route = fauxProvider({ api: "openai-completions", provider: "routed-physical", models: [{ id: "target", contextWindow: 60000, maxTokens: 4096 }] });
+  route.setResponses([fauxAssistantMessage("first"), fauxAssistantMessage("second")]);
+  const model = route.getModel();
+  const registry = new ModelRegistry(f.modelRuntime);
+  registry.registerProvider(route.provider);
+  await f.modelRuntime.refresh({ allowNetwork: false });
+  registry.registerVirtualModel({ provider: "virtual-fixture", id: "router", name: "Fixture router", contextWindow: 90000, maxTokens: 16384,
+    route: () => ({ model, thinkingLevel: "off" }) });
+  const virtual = registry.find("virtual-fixture", "router"); assert(virtual);
+  await f.runtime.session.setModel(virtual);
+  await f.runtime.session.prompt("first prompt");
+  await f.runtime.session.prompt("continue");
+  await f.runtime.session.prompt("x".repeat(65000));
+  assert.equal(route.state.callCount, 2);
+  const main = observations.filter(o => o.kind === "main");
+  assert.deepEqual(main.map(o => [o.outcome, o.outputTokens, o.estimator, o.code]), [
+    ["delegate", 4096, "pi-heuristic", undefined], ["delegate", 4096, "pi-usage-backed", undefined],
+    ["reject", 4096, "pi-usage-backed", "CAPACITY"],
+  ]);
+});
+
+test("Pi does not warm the pre-admission request when its economy would have sent it", { timeout: 5000 }, async t => {
+  const decision = Promise.withResolvers<string>();
+  const f = await fixture({ extras: [{ name: "observe-native-warming", factory(pi) {
+    pi.on("cache_warming_decision", event => { decision.resolve(event.action); });
+  } }] });
+  t.after(() => f.close());
+  const base = f.faux.getModel();
+  const model = { ...base, cost: { ...base.cost, input: 100000 }, promptCache: { short: 10.05 } };
+  new ModelRegistry(f.modelRuntime).registerProvider({ ...f.faux.provider, getModels: () => [model] });
+  await f.runtime.session.setModel(model);
+  f.runtime.session.setCacheWarmingMode("idle");
+  await f.runtime.session.prompt("Warmable request");
+  assert.equal(await decision.promise, "warm", "native economics would replay this request");
+  await setImmediate();
+  const status = f.runtime.session.cacheWarmingStatus;
+  assert(status?.state === "inactive");
+  assert.equal(status.reason, "stopped by extension");
+  assert.equal(f.faux.state.callCount, 1, "only the real main request reached the provider");
 });
 
 test("closing admission restores the complete native-registry legacy configuration", async () => {
@@ -253,7 +357,8 @@ for (const total of [8, 9]) test(`component receipt ring retains eight distinct 
   const first = await provider.streamSimple(e.model, e.context, e.options).result();
   assert.equal(first.stopReason, "stop");
   for (let i = 1; i < total; i++) {
-    const distinct = normalizeContext({ systemPrompt: `F${i}`, messages: [{ role: "user", content: `distinct-${i}`, timestamp: i }] });
+    // Same model, system, tools and R length are insufficient for equivalence.
+    const distinct = normalizeContext({ messages: [{ role: "user", content: `distinct-${i}`, timestamp: i }] });
     bind(distinct);
     assert.equal((await provider.streamSimple(e.model, distinct, e.options).result()).stopReason, "stop");
   }
@@ -262,7 +367,7 @@ for (const total of [8, 9]) test(`component receipt ring retains eight distinct 
   assert.equal((await provider.streamSimple(e.model, follow, e.options).result()).stopReason, "stop");
   const last = e.observations.filter(o => o.kind === "main").at(-1) as { estimator?: string; estimateReason?: string };
   assert.equal(last.estimator, total === 8 ? "pi-usage-backed" : "pi-heuristic");
-  assert.equal(last.estimateReason, total === 8 ? "matching-receipt" : "system-mismatch");
+  assert.equal(last.estimateReason, total === 8 ? "matching-receipt" : "messages-mismatch");
 });
 
 test("receipt U sums real input/cache/output components instead of inconsistent totalTokens", async () => {

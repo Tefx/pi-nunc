@@ -30,6 +30,8 @@ test("target retention uses the small window while one full extraction uses the 
   assert.equal(result.observations.omissions.length, 0);
   assert(result.observations.accounting!.fullExtractionTokens > s.target!.model.contextWindow);
   assert(result.observations.target!.fits);
+  const accounting = result.observations.accounting!;
+  assert(accounting.organizingTarget! > accounting.memoryLimit, "the smaller target's reserve is not the memory organizing budget");
   assert(result.candidate.kept.length < 10);
   assert.deepEqual(result.candidate.kept, before.slice(result.candidate.retiredEntryIds.length));
   assert.deepEqual(s.active, before);
@@ -70,6 +72,13 @@ test("targeted compaction does not retain images for a text-only target", async 
     content: [{ type: "image", data: "aGVsbG8=", mimeType: "image/png" }] }] }];
   const result = await maintain(s, async () => assert.fail("unsupported retained media must fail before extraction"));
   assert(!result.ok); assert.equal(result.code, "CAPACITY"); assert.equal(result.observations.requests, 0);
+  s.active.push(user("latest", "Text-only continuation"));
+  const noMediaInK = await maintain(s, async request => {
+    assert.equal(sourceRecords(request.context).find(record => record.entryId === "image")?.region, "B");
+    return answer(undefined, request.model);
+  });
+  assert(noMediaInK.ok);
+  assert.equal(noMediaInK.candidate.firstKeptEntryId, "latest");
 });
 
 test("target preflight rejects raw K restored by an expired prior cleanup without dispatch", async () => {
@@ -87,6 +96,12 @@ test("target preflight rejects raw K restored by an expired prior cleanup withou
   assert.equal(result.code, "CAPACITY");
   assert.equal(result.observations.requests, 0);
   assert.equal(result.observations.target!.fits, false);
+  // Re-include the keeper and discount the saved replacement at that exact boundary.
+  s.eligibleKeptEntryIds = ["source-call", "target-call"];
+  const withKeeper = await maintain(s, responder());
+  assert(withKeeper.ok, JSON.stringify(withKeeper));
+  assert.equal(withKeeper.candidate.firstKeptEntryId, "source-call");
+  assert(withKeeper.observations.target!.fits);
 });
 
 test("ordinary maintenance remains independent of the explicit target gate", async () => {

@@ -120,9 +120,9 @@ async function branch(variant: Selection["variant"], controlledOpportunity = fal
       assert.equal((await stat(report.sessionFile!)).mode & 0o200, 0o200);
       if (variant === "commit-unconfirmed") {
         for (const check of ["Task read and build failure/repair observed before continuation", "Two unique committed rollovers supplied generated M/K to subsequent requests"]) {
-          // The injected unconfirmed save leaves a new persisted branch without the old
-          // source/snapshots. Shared setup checks must expose that lost evidence.
-          assert.equal(report.setupChecks!.find(c => c.check === check)?.status, "UNPROVEN", JSON.stringify(report.setupChecks));
+          // Pi rolls back the failed append to the prior leaf. Its original
+          // task evidence and both committed snapshots must still be visible.
+          assert.equal(report.setupChecks!.find(c => c.check === check)?.status, "PROVEN", JSON.stringify(report.setupChecks));
         }
         assert(!report.setupChecks!.some(c => c.check === "Confirmed turn-d memory edit precedes successful task work"));
         assert.equal(report.score!.actionReview.filter(c => c.check === "unconfirmed-no-replay").length, 1);

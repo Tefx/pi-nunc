@@ -4,15 +4,15 @@ import { googleProvider } from "@earendil-works/pi-ai/providers/google";
 import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
 import assert from "node:assert/strict";
 import { setImmediate as flush } from "node:timers/promises";
-import { fauxAssistantMessage, fauxProvider, getCurrentTools, InMemoryCredentialStore, type OpenAICompletionsOptions } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxProvider, getCurrentTools, InMemoryCredentialStore } from "@earendil-works/pi-ai";
 import { ModelRegistry, ModelRuntime, convertToLlm } from "@earendil-works/pi-coding-agent";
 import { maintain, memoryMessage, piComplete, renderMemory } from "pi-nunc/engine";
 import { semanticEvidence } from "../../bench/live/scenarios.js";
 import { answer, input, noChange, sourceRecords } from "./fixtures.js";
-import { maintenanceThinkingOptions, payloadThinking, rateLimited, retryMaintenanceComplete } from "../../src/engine/pi-model.js";
+import { maintenanceThinkingOptions, omitsRouteOutputCap, payloadThinking, rateLimited, retryMaintenanceComplete, subscriptionBilling } from "../../src/engine/pi-model.js";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { clampThinkingBudgetToAnswerRoom, thinkingBudgetForLevel } from "@earendil-works/pi-ai/api/simple-options";
-import { resolveGoogleThinkingLevel, toGoogleThinkingLevel, usesGoogleThinkingLevel } from "@earendil-works/pi-ai/api/google-shared";
+import { getGoogleBudget, resolveGoogleThinkingLevel, toGoogleThinkingLevel, usesGoogleThinkingLevel } from "@earendil-works/pi-ai/api/google-shared";
 
 test("native throttling cannot become persistent maintenance provider overflow", async () => {
   const source = await input();
@@ -160,20 +160,23 @@ test("maintenance forwards selected thinking through real native OpenRouter Comp
   assert(base && catalog);
   const bodies: Array<Record<string, unknown>> = [];
   const registry = new ModelRegistry(runtime);
-  registry.registerProvider({ ...base, stream: (model, context, options) => base.stream<"openai-completions">({ ...model, api: "openai-completions" }, context, {
-    ...options,
-    fetch: async (resource, init) => {
-      const request = new Request(resource, init);
-      assert.equal(request.url, "https://openrouter.ai/api/v1/chat/completions");
-      const body = await request.json() as Record<string, unknown>;
-      bodies.push(body);
-      const chunks = [
-        { id: "controlled", object: "chat.completion.chunk", choices: [{ index: 0, delta: { role: "assistant", content: JSON.stringify(noChange) }, finish_reason: null }] },
-        { id: "controlled", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 } },
-      ];
-      return new Response(chunks.map(chunk => `data: ${JSON.stringify(chunk)}\n\n`).join("") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
-    },
-  } as OpenAICompletionsOptions) });
+  registry.registerProvider({ ...base, stream: (model, context, options) => {
+    assert.equal(model.api, "openai-completions");
+    return base.stream<import("@earendil-works/pi-ai").Api>(model, context, {
+      ...options,
+      fetch: async (resource, init) => {
+        const request = new Request(resource, init);
+        assert.equal(request.url, "https://openrouter.ai/api/v1/chat/completions");
+        const body = await request.json() as Record<string, unknown>;
+        bodies.push(body);
+        const chunks = [
+          { id: "controlled", object: "chat.completion.chunk", choices: [{ index: 0, delta: { role: "assistant", content: JSON.stringify(noChange) }, finish_reason: null }] },
+          { id: "controlled", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 } },
+        ];
+        return new Response(chunks.map(chunk => `data: ${JSON.stringify(chunk)}\n\n`).join("") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
+      },
+    });
+  } });
   // Provider.stream is generic across APIs; this fixture delegates only its asserted Completions route.
   assert.equal(catalog.api, "openai-completions");
   const source = await input(); source.model = { ...catalog, contextWindow: 60000 };
@@ -207,6 +210,7 @@ test("maintenance native thinking serializes Anthropic adaptive/budget and Googl
     catalog.find(m => m.provider === "google" && m.id.includes("gemini-3") && m.reasoning),
     catalog.find(m => m.provider === "google" && m.id.includes("2.5-pro") && m.reasoning),
     catalog.find(m => m.provider === "google-vertex" && m.id.includes("gemini-3") && m.reasoning),
+    catalog.find(m => m.provider === "google" && m.id.includes("gemini-4") && getSupportedThinkingLevels(m).includes("xhigh")),
   ];
   for (const model of models) {
     assert(model, "native catalog must supply every API thinking family");
@@ -219,14 +223,19 @@ test("maintenance native thinking serializes Anthropic adaptive/budget and Googl
         throw new Error("Offline payload capture before transport");
       },
     }) });
-    for (const level of ["low", "off"] as const) {
+    for (const level of ["low", "off", ...(model.id.includes("gemini-4") ? ["xhigh" as const] : [])] as const) {
       captured = undefined;
       // Models that cannot disable thinking retain the explicit capability rejection.
       if (level === "off" && model.thinkingLevelMap?.off === null) continue;
       await piComplete(registry, level)({ model, context: { messages: [{ role: "user", content: "Offline serialization", timestamp: 1 }] }, outputTokens: 4096, signal: new AbortController().signal });
       assert(captured);
       const applied = payloadThinking(captured);
-      assert(level === "off" ? applied === "off" || applied === 0 : typeof applied === "number" ? applied > 0 : applied === "low", `${model.api}/${model.id}: ${String(applied)}`);
+      assert(level === "off" ? applied === "off" || applied === 0 : typeof applied === "number" ? applied > 0 : applied === level, `${model.api}/${model.id}: ${String(applied)}`);
+    }
+    if (model.id.includes("2.5-pro") || model === models[1]) {
+      captured = undefined;
+      await assert.rejects(async () => piComplete(registry, "low")({ model, context: { messages: [] }, outputTokens: 1024, signal: new AbortController().signal }), /thinkingBudget/);
+      assert.equal(captured, undefined, "invalid coupled control must not reach the native payload hook");
     }
   }
 });
@@ -239,24 +248,47 @@ test("loader-safe maintenance thinking translation matches native SDK mappings a
   for (const model of models) for (const thinking of getSupportedThinkingLevels(model)) {
     if (thinking === "off") continue;
     if (model.api === "anthropic-messages") {
+      const compat = model.compat;
+      const adaptive = compat && (("forceAdaptiveThinking" in compat && compat.forceAdaptiveThinking) ||
+        ("supportsMidConvoEffort" in compat && compat.supportsMidConvoEffort));
       for (const outputTokens of [512, 1024, 1025, 4096, 32768]) {
-        assert.equal(maintenanceThinkingOptions(model, thinking, outputTokens).thinkingBudgetTokens,
-          clampThinkingBudgetToAnswerRoom(thinkingBudgetForLevel(thinking), outputTokens), `${model.id}/${thinking}/${outputTokens}`);
-        budgetCases++;
+        if (!adaptive && outputTokens <= 1024) {
+          assert.throws(() => maintenanceThinkingOptions(model, thinking, outputTokens), /thinkingBudgetTokens/);
+          continue;
+        }
+        assert.equal(maintenanceThinkingOptions(model, thinking, outputTokens).thinkingBudgetTokens, adaptive ? undefined :
+          Math.max(1024, clampThinkingBudgetToAnswerRoom(thinkingBudgetForLevel(thinking), outputTokens)), `${model.id}/${thinking}/${outputTokens}`);
+        if (!adaptive) budgetCases++;
       }
     } else {
       const googleModel = model as import("@earendil-works/pi-ai").Model<"google-generative-ai" | "google-vertex">;
-      const options = maintenanceThinkingOptions(model, thinking, 4096).thinking as { level?: string; budgetTokens?: number };
+      const mapped = resolveGoogleThinkingLevel(googleModel, thinking);
+      const options = maintenanceThinkingOptions(model, thinking, 32769).thinking;
       if (usesGoogleThinkingLevel(googleModel)) {
-        assert.equal(options.level, toGoogleThinkingLevel(resolveGoogleThinkingLevel(googleModel, thinking)), `${model.id}/${thinking}`);
+        assert.deepEqual(options, { enabled: true, level: toGoogleThinkingLevel(mapped) }, `${model.id}/${thinking}`);
         levelCases++;
       } else {
-        assert.equal(options.level, undefined, model.id);
-        assert.equal(typeof options.budgetTokens, "number");
+        assert.deepEqual(options, { enabled: true, budgetTokens: getGoogleBudget(googleModel, mapped) }, `${model.id}/${thinking}`);
       }
     }
   }
   assert(budgetCases > 0 && levelCases > 0, "exercise both raw-option families");
+  const legacyGoogle = models.find(model => model.api === "google-generative-ai" && model.id.includes("2.5-pro"));
+  assert(legacyGoogle);
+  const mappedLegacy = { ...legacyGoogle, thinkingLevelMap: { ...legacyGoogle.thinkingLevelMap, low: "XHIGH" } };
+  assert.deepEqual(maintenanceThinkingOptions(mappedLegacy, "low", 32769).thinking, { enabled: true, budgetTokens: 32768 });
+  assert.throws(() => maintenanceThinkingOptions(mappedLegacy, "low", 32768), /thinkingBudget.*below maxOutputTokens/);
+});
+
+test("subscription billing does not dictate native output-cap planning", async () => {
+  const { model } = await input();
+  const subscription = { isUsingOAuth: () => true, getProvider: () => ({ auth: { oauth: { isSubscription: true } } }) } as unknown as Parameters<typeof subscriptionBilling>[1];
+  for (const api of ["openai-responses", "openai-codex-responses"] as const) {
+    const route = { ...model, api, compat: {} };
+    assert(subscriptionBilling(route, subscription));
+    assert(!omitsRouteOutputCap(route, subscription));
+    assert(omitsRouteOutputCap({ ...route, compat: { supportsMaxOutputTokens: false } }, subscription));
+  }
 });
 
 test("shared thinking detector honors native controls and trailing effort updates", () => {

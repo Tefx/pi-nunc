@@ -63,6 +63,18 @@ test("literal punctuation, Unicode match offsets and long matches keep snippets 
   assert.deepEqual(searchBranchHistory(branch, projected.active, { query: "a.b" }).matches, []);
 });
 
+test("Unicode-equivalent query terms score once and clipped exact reads keep whole code points", () => {
+  const manager = SessionManager.inMemory();
+  const older = manager.appendMessage(user("s"));
+  const newer = manager.appendMessage(user("z"));
+  const clipped = manager.appendMessage(user("p".repeat(3999) + "😀"));
+  const projected = retire(manager);
+  const found = searchBranchHistory(manager.getBranch(), projected.active, { query: "ſ S z", entryIds: [clipped] });
+  assert.deepEqual(found.matches.map(hit => hit.entryId), [newer, older]);
+  assert.equal(found.entries[0]?.messages[0]?.text, "p".repeat(3999));
+  assert.equal(found.entries[0]?.truncated, true);
+});
+
 test("proximity snippets ignore early partial-name and substring distractors", () => {
   for (const [query, early, fact] of [
     ["Shaman King", "United Kingdom; Shaman names", "Shaman King was created in the country of Greece."],

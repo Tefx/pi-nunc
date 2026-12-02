@@ -2,9 +2,8 @@ import { createHash } from "node:crypto";
 import { convertToLlm, sessionEntryToContextMessages, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import type { MaintenanceInput } from "../engine/types.js";
 import { selectMaintenanceCalibration } from "../engine/calibration.js";
-import type { ActiveEntry, Memory, MechanicalFallbackInfo, Slot, SlotProvenance, ToolResultDecision, ToolResultRef } from "../engine/index.js";
+import type { ActiveEntry, Memory, MechanicalFallbackInfo, SlotProvenance, ToolResultDecision, ToolResultRef } from "../engine/index.js";
 import { applyToolResultCleanup, renderMemoryWithFallback, emptyMemory, legacyRenderMemory } from "../engine/index.js";
-import { messageTextContent } from "../engine/cleanup.js";
 import { canonical, EngineError, integer, record, requireThat, validateMemory } from "../engine/validation.js";
 
 /** Private CustomEntry type. Replaceable encoding; not a public SDK. */
@@ -30,22 +29,20 @@ export function isManualMemoryEntry(entry: SessionEntry): entry is Extract<Sessi
   return entry.type === "custom" && entry.customType === MANUAL_MEMORY_TYPE;
 }
 
-type StoredDecision = ToolResultDecision & { sourceDigest: string; sourceRefDigests?: string[] };
+type StoredDecision = ToolResultDecision & { sourceDigest: string; sourceRefDigests?: string[]; argumentsDigest?: string };
 const digestPattern = /^[a-f0-9]{64}$/;
 const validRef = (value: unknown): value is ToolResultRef => record(value) && Object.keys(value).every(key => key === "entryId" || key === "messageIndex") &&
   typeof value.entryId === "string" && value.entryId.trim().length > 0 && integer(value.messageIndex);
-function dependencyDigest(active: readonly ActiveEntry[], ref: ToolResultRef): string | undefined {
-  const entry = active.find(entry => entry.entryId === ref.entryId);
+function dependencyDigest(active: ReadonlyMap<string, ActiveEntry>, ref: ToolResultRef): string | undefined {
+  const entry = active.get(ref.entryId);
   const message = entry?.messages[ref.messageIndex];
   if (!message || entry?.outputUsageUnavailable) return undefined;
   return sourceDigest(JSON.stringify({ role: message.role, content: message.content,
     ...(message.role === "toolResult" ? { toolCallId: message.toolCallId, toolName: message.toolName } : {}) }));
 }
 const sourceDigest = (value: string | readonly unknown[]) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
-function toolSourceDigest(active: readonly ActiveEntry[], ref: ToolResultRef, text: string): string {
-  const message = active.find(entry => entry.entryId === ref.entryId)?.messages[ref.messageIndex];
-  return message && Array.isArray(message.content) && message.content.length > 1
-    ? sourceDigest(message.content) : sourceDigest(text);
+function toolSourceDigest(message: ActiveEntry["messages"][number], text: string): string {
+  return Array.isArray(message.content) && message.content.length > 1 ? sourceDigest(message.content) : sourceDigest(text);
 }
 
 // Shared with the manual save owner; only confirmed records may activate cleanup.
@@ -54,9 +51,8 @@ function unconfirmedCleanup(): WeakSet<SessionEntry> {
   const global = globalThis as typeof globalThis & { [UNCONFIRMED_CLEANUP]?: WeakSet<SessionEntry> };
   return global[UNCONFIRMED_CLEANUP] ??= new WeakSet();
 }
-export function setCleanupUnconfirmed(entry: SessionEntry | undefined, unconfirmed: boolean): void {
-  if (!entry) return;
-  if (unconfirmed) unconfirmedCleanup().add(entry); else unconfirmedCleanup().delete(entry);
+export function setCleanupUnconfirmed(entry: SessionEntry | undefined): void {
+  if (entry) unconfirmedCleanup().add(entry);
 }
 
 type ContextEdit = Extract<SessionEntry, { type: "context_edit" }>;
@@ -73,20 +69,57 @@ export function effectiveEntryMessages(entry: SessionEntry, edit?: ContextEdit):
       return { ...message, content } as typeof message;
     });
 }
-const sourceText = (active: readonly ActiveEntry[], ref: ToolResultRef): string | undefined => {
-  const message = active.find(entry => entry.entryId === ref.entryId)?.messages[ref.messageIndex];
-  return message?.role === "toolResult" ? messageTextContent(message) ?? undefined : undefined;
-};
+const refKey = (ref: ToolResultRef) => `${ref.entryId}:${ref.messageIndex}`;
+function resultCalls(active: readonly Pick<ActiveEntry, "entryId" | "messages" | "outputUsageUnavailable">[]) {
+  type Call = { entryId: string; name: string; digest: string; edited: boolean };
+  const open = new Map<string, Call | null>();
+  const calls = new Map<string, Call>();
+  for (const entry of active) for (const [messageIndex, message] of entry.messages.entries()) {
+    if (message.role === "assistant" && Array.isArray(message.content)) {
+      for (const block of message.content) if (block.type === "toolCall") {
+        open.set(block.id, open.has(block.id) || block.argumentsError ? null :
+          { entryId: entry.entryId, name: block.name, digest: sourceDigest(canonical(block.arguments)), edited: entry.outputUsageUnavailable === true });
+      }
+    } else if (message.role === "toolResult") {
+      const call = open.get(message.toolCallId);
+      if (call?.name === message.toolName) calls.set(refKey({ entryId: entry.entryId, messageIndex }), call);
+      open.delete(message.toolCallId);
+    }
+  }
+  return calls;
+}
+function dedupBinding(decision: ToolResultDecision, calls: ReturnType<typeof resultCalls>, mapped?: ReadonlyMap<string, unknown>) {
+  const target = calls.get(refKey(decision));
+  const keeper = decision.sourceRefs?.length === 1 ? calls.get(refKey(decision.sourceRefs[0]!)) : undefined;
+  if (target && keeper && target.name === keeper.name && target.digest === keeper.digest &&
+      (!mapped || mapped.has(target.entryId) && mapped.has(keeper.entryId))) return { digest: target.digest, edited: target.edited || keeper.edited };
+}
+function validDedup(decision: ToolResultDecision, calls: ReturnType<typeof resultCalls>, mapped?: ReadonlyMap<string, unknown>): boolean {
+  const binding = dedupBinding(decision, calls, mapped);
+  if (!binding) return false;
+  return "argumentsDigest" in decision ? decision.argumentsDigest === binding.digest : !binding.edited;
+}
+function matchingToolText(message: LayoutMessage | undefined, decision: ToolResultDecision): string | undefined {
+  if (message?.role !== "toolResult" || message.toolName !== decision.toolName || message.toolCallId !== decision.toolCallId ||
+      !Array.isArray(message.content) || !message.content.every(block => record(block) && block.type === "text" && typeof block.text === "string")) return;
+  const text = message.content.map(block => block.text).join("\n");
+  if (text.length === decision.originalLength) return text;
+}
 export function sealDecisions(active: readonly ActiveEntry[], decisions: readonly ToolResultDecision[]): StoredDecision[] {
+  const byId = new Map(active.map(entry => [entry.entryId, entry]));
+  const calls = decisions.some(d => d.action === "deduplicate") ? resultCalls(active) : undefined;
   return decisions.map(decision => {
-    const text = sourceText(active, decision);
-    if (text === undefined || text.length !== decision.originalLength) throw new EngineError("INPUT", "Cleanup source changed before native save");
+    const source = byId.get(decision.entryId)?.messages[decision.messageIndex];
+    const text = matchingToolText(source, decision);
+    if (!source || text === undefined) throw new EngineError("INPUT", "Cleanup source changed before native save");
     const sourceRefDigests = decision.sourceRefs?.map(ref => {
-      const digest = dependencyDigest(active, ref);
+      const digest = dependencyDigest(byId, ref);
       if (digest === undefined) throw new EngineError("INPUT", "Cleanup dependency changed before native save");
       return digest;
     });
-    return { ...decision, sourceDigest: toolSourceDigest(active, decision, text), ...(sourceRefDigests ? { sourceRefDigests } : {}) };
+    const argumentsDigest = calls && decision.action === "deduplicate" ? dedupBinding(decision, calls)?.digest : undefined;
+    return { ...decision, sourceDigest: toolSourceDigest(source, text), ...(sourceRefDigests ? { sourceRefDigests } : {}),
+      ...(argumentsDigest ? { argumentsDigest } : {}) };
   });
 }
 function readDecisions(data: unknown): { valid: StoredDecision[]; invalid: string[] } {
@@ -104,6 +137,7 @@ function readDecisions(data: unknown): { valid: StoredDecision[]; invalid: strin
         (value.sourceRefs === undefined || Array.isArray(value.sourceRefs) && value.sourceRefs.every(validRef)) &&
         (value.sourceRefDigests === undefined || Array.isArray(value.sourceRefDigests) && Array.isArray(value.sourceRefs) &&
           value.sourceRefDigests.length === value.sourceRefs.length && value.sourceRefDigests.every(digest => typeof digest === "string" && digestPattern.test(digest))) &&
+        (value.argumentsDigest === undefined || typeof value.argumentsDigest === "string" && digestPattern.test(value.argumentsDigest)) &&
         typeof value.sourceDigest === "string" && digestPattern.test(value.sourceDigest)) valid.push(value as unknown as StoredDecision);
     else invalid.push(record(value) && typeof value.entryId === "string" && integer(value.messageIndex) ? `${value.entryId}:${value.messageIndex}` : "invalid saved cleanup decision");
   }
@@ -162,47 +196,36 @@ function checkpointMemory(latest: Extract<SessionEntry, { type: "compaction" }>)
 
 /** Derive unchanged-body continuity from commits on the selected branch, never persisted age. */
 export function deriveSlotProvenance(branch: readonly SessionEntry[], active: readonly ActiveEntry[], memory: Memory): Record<string, SlotProvenance> {
-  const result: Record<string, SlotProvenance> = {};
-  if (!memory.slots.length || !branch.length) return result;
-  const commits: { branchIndex: number; entry: SessionEntry; slots: Slot[] | null }[] = [];
-  for (let idx = 0; idx < branch.length; idx++) {
-    const entry = branch[idx]!;
-    if (entry.type === "compaction") {
-      try { commits.push({ branchIndex: idx, entry, slots: checkpointMemory(entry).slots }); }
-      catch { commits.push({ branchIndex: idx, entry, slots: null }); }
-    } else if (isManualMemoryEntry(entry)) {
-      try { commits.push({ branchIndex: idx, entry, slots: decodeManualMemory(entry.data).slots }); }
-      catch { commits.push({ branchIndex: idx, entry, slots: null }); }
-    }
-  }
-  if (commits.length === 0) return result;
+  if (!memory.slots.length || !branch.length) return {};
   const activeIds = new Set(active.map(e => e.entryId));
-  const foundActive = branch.findIndex(e => activeIds.has(e.id));
-  const firstActiveIndex = foundActive >= 0 ? foundActive : branch.length;
-  for (const slot of memory.slots) {
-    const latest = commits[commits.length - 1]!;
-    if (!latest.slots || !latest.slots.some(s => s.id === slot.id && s.text === slot.text)) continue;
-    let origin = commits.length - 1;
-    let unknownBoundary = false;
-    while (origin > 0) {
-      const prev = commits[origin - 1]!;
-      if (prev.slots === null) { unknownBoundary = true; break; }
-      if (!prev.slots.some(s => s.id === slot.id && s.text === slot.text)) break;
-      origin--;
+  let visible = false, turns = 0, compactions = 0;
+  type Origin = { text: string; at?: { turns: number; compactions: number; inWindow: boolean } };
+  let origins = new Map<string, Origin>();
+  let unknown = false;
+  for (const entry of branch) {
+    visible ||= activeIds.has(entry.id);
+    if (entry.type === "message" && entry.message.role === "user") turns++;
+    if (entry.type === "compaction") compactions++;
+    if (entry.type !== "compaction" && !isManualMemoryEntry(entry)) continue;
+    try {
+      const { slots } = entry.type === "compaction" ? checkpointMemory(entry) : decodeManualMemory(entry.data);
+      origins = new Map(slots.map(({ id, text }) => {
+        const prior = origins.get(id);
+        return [id, prior?.text === text ? prior : { text, ...(unknown ? {} : {
+          at: { turns, compactions, inWindow: visible && entry.type !== "compaction" },
+        }) }];
+      }));
+      unknown = false;
+    } catch {
+      origins.clear();
+      unknown = true;
     }
-    if (unknownBoundary) continue;
-    const originCommit = commits[origin]!;
-    const originBranchIndex = originCommit.branchIndex;
-    let unmodifiedTurns = 0, unmodifiedCompactions = 0;
-    for (let idx = originBranchIndex + 1; idx < branch.length; idx++) {
-      const entry = branch[idx]!;
-      if (entry.type === "message" && entry.message.role === "user") unmodifiedTurns++;
-      if (entry.type === "compaction") unmodifiedCompactions++;
-    }
-    const originInActiveWindow = originCommit.entry.type !== "compaction" && originBranchIndex >= firstActiveIndex;
-    result[slot.id] = { unmodifiedTurns, unmodifiedCompactions, originInActiveWindow };
   }
-  return result;
+  return Object.fromEntries(memory.slots.flatMap(({ id, text }) => {
+    const origin = origins.get(id);
+    return origin?.text === text && origin.at ? [[id, { unmodifiedTurns: turns - origin.at.turns,
+      unmodifiedCompactions: compactions - origin.at.compactions, originInActiveWindow: origin.at.inWindow }]] : [];
+  }));
 }
 
 /** Entries after the latest native checkpoint on the selected path. Kept-range history is not replayed. */
@@ -239,7 +262,7 @@ export function revisionApplies(revision: string, sessionId: string, leafId: str
 }
 
 /** Input MUST be buildContextEntries() for the selected leaf, never getEntries(). */
-export function project(entries: readonly SessionEntry[]): { memory: Memory; active: ActiveEntry[]; cleanup: ToolResultDecision[]; unavailable: string[]; latestId?: string; mechanicalFallback?: MechanicalFallbackInfo } {
+export function project(entries: readonly SessionEntry[]): { memory: Memory; active: ActiveEntry[]; cleanup: ToolResultDecision[]; savedCleanupCount: number; unavailable: string[]; latestId?: string; mechanicalFallback?: MechanicalFallbackInfo } {
   const latest = entries.find(e => e.type === "compaction");
   let memory = emptyMemory();
   let mechanicalFallback: MechanicalFallbackInfo | undefined;
@@ -252,8 +275,10 @@ export function project(entries: readonly SessionEntry[]): { memory: Memory; act
   for (const entry of entriesAfterLatestCheckpoint(entries, latest?.id)) {
     if (isManualMemoryEntry(entry)) {
       memory = decodeManualMemory(entry.data);
-      mechanicalFallback = undefined;
-      if (!unconfirmedCleanup().has(entry)) saved = readDecisions(entry.data);
+      if (!unconfirmedCleanup().has(entry)) {
+        mechanicalFallback = undefined;
+        saved = readDecisions(entry.data);
+      }
     }
   }
   const active: ActiveEntry[] = [];
@@ -273,27 +298,32 @@ export function project(entries: readonly SessionEntry[]): { memory: Memory; act
   const byId = new Map(active.map(entry => [entry.entryId, entry]));
   const unavailable: string[] = [...saved.invalid];
   const valid: StoredDecision[] = [];
+  const calls = saved.valid.some(d => d.action === "deduplicate") ? resultCalls(active) : undefined;
   for (const decision of saved.valid) {
     const entry = byId.get(decision.entryId);
     const source = entry?.messages[decision.messageIndex];
-    const text = sourceText(active, decision);
-    if (entry?.outputUsageUnavailable || source?.role !== "toolResult" || source.toolCallId !== decision.toolCallId || source.toolName !== decision.toolName ||
-        text?.length !== decision.originalLength || text === undefined || toolSourceDigest(active, decision, text) !== decision.sourceDigest) {
+    const text = matchingToolText(source, decision);
+    if (entry?.outputUsageUnavailable || !source || text === undefined || toolSourceDigest(source, text) !== decision.sourceDigest ||
+        (decision.action === "deduplicate" && (!calls || !validDedup(decision, calls)))) {
       unavailable.push(`${decision.entryId}:${decision.messageIndex}`);
     } else valid.push(decision);
   }
   const validIds = new Set(valid.map(d => `${d.entryId}:${d.messageIndex}`));
   const cleanup = valid.filter(d => !d.sourceRefs?.some((ref, index) => {
-    const digest = dependencyDigest(active, ref);
+    const digest = dependencyDigest(byId, ref);
     return digest === undefined || validIds.has(`${ref.entryId}:${ref.messageIndex}`) ||
       (d.sourceRefDigests !== undefined && digest !== d.sourceRefDigests[index]);
   }));
-  for (const d of valid) if (!cleanup.includes(d)) unavailable.push(`${d.entryId}:${d.messageIndex}`);
-  return { memory, active, cleanup, unavailable, ...(mechanicalFallback ? { mechanicalFallback } : {}), ...(latest ? { latestId: latest.id } : {}) };
+  const effective = new Set(cleanup);
+  for (const d of valid) if (!effective.has(d)) unavailable.push(refKey(d));
+  return { memory, active, cleanup, savedCleanupCount: saved.valid.length + saved.invalid.length, unavailable, ...(mechanicalFallback ? { mechanicalFallback } : {}), ...(latest ? { latestId: latest.id } : {}) };
 }
 
 export function effectiveActive(projected: ReturnType<typeof project>, enabled: boolean): ActiveEntry[] {
-  return enabled ? applyToolResultCleanup(projected.active, projected.cleanup) : structuredClone(projected.active);
+  const active = enabled ? applyToolResultCleanup(projected.active, projected.cleanup) : structuredClone(projected.active);
+  const manager = activeOwners.get(projected.active);
+  if (manager) activeOwners.set(active, manager);
+  return active;
 }
 
 export function eligibleCleanupScope(active: ActiveEntry[], prefixEntryIds: readonly string[], saved: readonly ToolResultDecision[]): ToolResultRef[] {
@@ -367,9 +397,8 @@ function historyBody(message: { content: string | readonly { type: string; text?
 
 function branchHistoryCandidates(branch: readonly SessionEntry[], active: readonly ActiveEntry[]): HistoryMessage[] {
   const activeById = new Map(active.map(entry => [entry.entryId, entry]));
-  const firstActive = branch.findIndex(entry => activeById.has(entry.id));
-  const lastCheckpoint = branch.findLastIndex(entry => entry.type === "compaction");
-  const boundary = firstActive >= 0 ? firstActive : Math.max(0, lastCheckpoint);
+  const checkpoint = branch.findLast(entry => entry.type === "compaction");
+  const boundary = checkpoint ? branch.findIndex(entry => entry.id === (checkpoint.firstKeptEntryId ?? checkpoint.id)) : 0;
   const edits = new Map(branch.flatMap(entry => entry.type === "context_edit" ? [[entry.targetId, entry] as const] : []));
   const candidates: HistoryMessage[] = [];
   for (const [index, entry] of branch.entries()) {
@@ -400,7 +429,7 @@ interface HistoryCluster { index: number; end: number; terms: Set<number>; whole
 
 /** Literal Unicode offsets, with whole-word evidence preferred over incidental substrings. */
 function historyClusters(text: string, patterns: readonly RegExp[]): HistoryCluster[] {
-  const hits: HistoryHit[] = patterns.flatMap((pattern, term) => [...text.matchAll(pattern)].map(hit => {
+  const hits: HistoryHit[] = patterns.flatMap((pattern, term) => Array.from(text.matchAll(pattern), hit => {
     const end = hit.index + hit[0].length;
     return { index: hit.index, end, term, whole:
       !/[\p{L}\p{N}_]$/u.test(text.slice(Math.max(0, hit.index - 2), hit.index)) &&
@@ -434,6 +463,13 @@ function historyWindow(text: string, cluster: HistoryCluster, limit: number, cen
   return { start, end: Math.min(text.length, start + limit, cluster.end + (centered ? limit : 400)) };
 }
 
+function historySlice(text: string, start: number, end: number): string {
+  // Preserve code point boundaries without exceeding the UTF-16 budget.
+  if (start < end && /[\uDC00-\uDFFF]/.test(text[start]!)) start++;
+  if (start < end && /[\uD800-\uDBFF]/.test(text[end - 1]!)) end--;
+  return text.slice(start, end);
+}
+
 function historySnippet(text: string, clusters: readonly HistoryCluster[]): string {
   const best = clusters[0]!;
   // A second passage is useful only if it contributes terms missing from the best cluster.
@@ -447,13 +483,13 @@ function historySnippet(text: string, clusters: readonly HistoryCluster[]): stri
     const firstRange = historyWindow(text, best, 600);
     const secondRange = historyWindow(text, second, 595);
     if (firstRange.end <= secondRange.start || secondRange.end <= firstRange.start) {
-      return [firstRange, secondRange].map(range => text.slice(range.start, range.end)).join("\n...\n");
+      return [firstRange, secondRange].map(range => historySlice(text, range.start, range.end)).join("\n...\n");
     }
     // Context can overlap even when the matching clusters do not. Merge it rather than losing a term.
-    return text.slice(Math.min(firstRange.start, secondRange.start), Math.max(firstRange.end, secondRange.end));
+    return historySlice(text, Math.min(firstRange.start, secondRange.start), Math.max(firstRange.end, secondRange.end));
   }
   const range = historyWindow(text, best, 1200);
-  return text.slice(range.start, range.end);
+  return historySlice(text, range.start, range.end);
 }
 
 /** In-memory selected-branch lookup. Pass effectiveActive() so active cleanup originals can be identified. */
@@ -463,32 +499,46 @@ export function searchBranchHistory(branch: readonly SessionEntry[], active: rea
   requireThat(options.entryIds === undefined || Array.isArray(options.entryIds) && options.entryIds.length <= 10 &&
     options.entryIds.every(id => typeof id === "string" && id.length > 0), "INPUT", "entryIds must contain at most 10 nonempty IDs");
   const candidates = branchHistoryCandidates(branch, active);
-  const terms = [...new Map((options.query ?? "").trim().split(/\s+/u).filter(Boolean).map(term => [term.toLowerCase(), term])).values()];
-  // Escaped literal patterns keep match offsets in the original text, including Unicode case mappings.
-  const patterns = terms.map(term => new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "giu"));
-  const clustersByCandidate = new Map(candidates.map(candidate => [candidate, historyClusters(candidate.text, patterns)]));
-  const ranked = patterns.length ? candidates.flatMap((candidate, index) => {
-    const clusters = clustersByCandidate.get(candidate)!;
-    const score = new Set(clusters.flatMap(cluster => [...cluster.terms])).size;
-    return score ? [{ candidate, index, score, clusters }] : [];
-  }).sort((a, b) => b.score - a.score || b.index - a.index) : [];
-  const matches = ranked.slice(0, options.limit ?? 5).map(({ candidate, clusters }) => {
-    const { text, ...ref } = candidate;
-    return { ...ref, snippet: historySnippet(text, clusters) };
+  // Use the same Unicode simple folding for distinct terms and match offsets.
+  const terms = new Set((options.query ?? "").trim().split(/\s+/u).filter(Boolean));
+  const exactTerms: RegExp[] = [], patterns: RegExp[] = [];
+  for (const term of terms) {
+    if (exactTerms.some(pattern => pattern.test(term))) continue;
+    const literal = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    exactTerms.push(new RegExp(`^(?:${literal})$`, "iu"));
+    patterns.push(new RegExp(literal, "giu"));
+  }
+  const limit = options.limit ?? 5;
+  const ranked: { candidate: HistoryMessage; index: number; score: number; snippet: string }[] = [];
+  const exact = new Map((options.entryIds ?? []).map(id => [id, [] as { candidate: HistoryMessage; best?: HistoryCluster }[]]));
+  for (const [index, candidate] of candidates.entries()) {
+    const clusters = patterns.length ? historyClusters(candidate.text, patterns) : [];
+    const best = clusters[0];
+    exact.get(candidate.entryId)?.push({ candidate, ...(best ? { best } : {}) });
+    if (!best) continue;
+    const covered = new Set<number>();
+    for (const cluster of clusters) for (const term of cluster.terms) covered.add(term);
+    const score = covered.size;
+    if (ranked.length === limit && score < ranked.at(-1)!.score) continue;
+    ranked.push({ candidate, index, score, snippet: historySnippet(candidate.text, clusters) });
+    ranked.sort((a, b) => b.score - a.score || b.index - a.index);
+    if (ranked.length > limit) ranked.pop();
+  }
+  const matches = ranked.map(({ candidate, snippet }) => {
+    const { text: _text, ...ref } = candidate;
+    return { ...ref, snippet };
   });
-  const entries = [...new Set(options.entryIds ?? [])].map(entryId => {
+  const entries = [...exact].map(([entryId, source]) => {
     let remaining = 4000;
-    const source = candidates.filter(candidate => candidate.entryId === entryId);
-    const messages = source.map(candidate => {
+    const messages = source.map(({ candidate, best }) => {
       const { entryId: _entryId, text, ...ref } = candidate;
-      const best = clustersByCandidate.get(candidate)?.[0];
       const range = best && text.length > 4000 && remaining > 0
-        ? historyWindow(text, best, remaining, true) : { start: 0, end: remaining };
-      const body = text.slice(range.start, range.end);
+        ? historyWindow(text, best, remaining, true) : { start: 0, end: Math.min(remaining, text.length) };
+      const body = historySlice(text, range.start, range.end);
       remaining -= body.length;
       return { ...ref, text: body };
     });
-    return { entryId, messages, truncated: source.reduce((sum, message) => sum + message.text.length, 0) > 4000,
+    return { entryId, messages, truncated: source.some(({ candidate }, index) => candidate.text.length > messages[index]!.text.length),
       ...(!source.length ? { error: "Entry unavailable in selected branch history" } : {}) };
   });
   return { matches, entries };
@@ -518,14 +568,23 @@ export function originalResults(projected: ReturnType<typeof project>, refs: Too
 
 // Provenance stays process-local and cannot be copied with message text/fields.
 const CARRIERS_KEY = Symbol.for("nunc.memory.carriers");
-const ANCHORS_KEY = Symbol.for("nunc.memory.anchors");
-const LAYOUT_KEY = Symbol.for("nunc.memory.observer-layout");
+const ANCHORS_KEY = Symbol.for("nunc.memory.anchors.by-manager");
 const processState = globalThis as typeof globalThis & {
   [CARRIERS_KEY]?: WeakSet<object>;
-  [ANCHORS_KEY]?: Map<string, MemoryAnchor>;
+  [ANCHORS_KEY]?: Map<string, Map<object, MemoryAnchor>>;
 };
 const carriers = processState[CARRIERS_KEY] ??= new WeakSet<object>();
-const anchors = processState[ANCHORS_KEY] ??= new Map<string, MemoryAnchor>();
+const anchors = processState[ANCHORS_KEY] ??= new Map<string, Map<object, MemoryAnchor>>();
+const STANDALONE_KEY = Symbol.for("nunc.memory.standalone-owner");
+const standaloneState = globalThis as typeof globalThis & { [STANDALONE_KEY]?: object };
+const standalone = standaloneState[STANDALONE_KEY] ??= {};
+// The context adapter passes its snapshot through MemorySurface.read before
+// computing the index. Carry manager identity without adding it to view DTOs.
+const activeOwners = new WeakMap<object, object>();
+export function bindProjectedMemoryOwner(active: readonly ActiveEntry[], manager: object): void {
+  activeOwners.set(active, manager);
+}
+const ownedReplacements = new WeakMap<object, { manager: object; sessionId: string; original: object; replacementKey: string }>();
 
 interface MemoryAnchor {
   content: string;
@@ -546,29 +605,34 @@ type LayoutMessage = {
 export type MemorySession = {
   mechanicalFallback?: MechanicalFallbackInfo;
   sessionId: string;
+  sessionManager?: object;
   entries?: readonly SessionEntry[];
   decisions?: readonly ToolResultDecision[];
   enabled?: boolean;
 };
 
-/** Observer/test baseline only. Production never sets this; missing/other values stay stable. */
-export function setObserverMemoryLayout(mode: "stable" | "moving"): void {
-  (globalThis as Record<symbol, unknown>)[LAYOUT_KEY] = mode === "moving" ? "moving" : "stable";
+export function clearMemoryAnchors(sessionId?: string, sessionManager?: object): void {
+  if (sessionId === undefined) {
+    anchors.clear(); // Explicit process-wide reset for standalone callers.
+    return;
+  }
+  const bucket = anchors.get(sessionId);
+  if (!bucket) return;
+  if (sessionManager) bucket.delete(sessionManager);
+  else if (bucket.size === 1) bucket.clear();
+  if (bucket.size === 0) anchors.delete(sessionId);
 }
-function observerMoving(): boolean {
-  return (globalThis as Record<symbol, unknown>)[LAYOUT_KEY] === "moving";
+function lookupAnchor(sessionId: string, sessionManager?: object): MemoryAnchor | undefined {
+  const bucket = anchors.get(sessionId);
+  return sessionManager ? bucket?.get(sessionManager) : bucket?.size === 1 ? bucket.values().next().value : undefined;
 }
-export function clearMemoryAnchors(sessionId?: string): void {
-  if (sessionId === undefined) anchors.clear();
-  else anchors.delete(sessionId);
-}
-export function peekMemoryAnchor(sessionId: string): { content: string; prefixLength: number; prefixEntryIds: string[] } | undefined {
-  const anchor = anchors.get(sessionId);
+export function peekMemoryAnchor(sessionId: string, sessionManager?: object): { content: string; prefixLength: number; prefixEntryIds: string[] } | undefined {
+  const anchor = lookupAnchor(sessionId, sessionManager);
   return anchor ? { content: anchor.content, prefixLength: anchor.prefixLength, prefixEntryIds: [...anchor.prefixEntryIds] } : undefined;
 }
 /** Current UI index only when the stored prefix still corresponds to visible selected-path entries. */
-export function currentMemoryIndex(sessionId: string, memory: Memory, active: readonly { entryId: string; messages: readonly LayoutMessage[] }[], mechanicalFallback?: MechanicalFallbackInfo): number | undefined {
-  const anchor = anchors.get(sessionId);
+export function currentMemoryIndex(sessionId: string, memory: Memory, active: readonly { entryId: string; messages: readonly LayoutMessage[] }[], mechanicalFallback?: MechanicalFallbackInfo, sessionManager?: object): number | undefined {
+  const anchor = lookupAnchor(sessionId, sessionManager ?? activeOwners.get(active));
   if (!anchor || (!memory.slots.length && !mechanicalFallback) || anchor.content !== renderMemoryWithFallback(memory.slots, mechanicalFallback)) return;
   if (!anchor.boundary) return;
   const index = active.findIndex(entry => entry.entryId === anchor.boundary!.entryId);
@@ -634,14 +698,14 @@ function sameMessage(left: unknown, right: unknown, key: MessageKey): boolean {
   const a = key(left), b = key(right);
   return a !== undefined && b !== undefined && a === b;
 }
-function sourceUnits(entries: readonly SessionEntry[]): { entryId: string; messages: ReturnType<typeof sessionEntryToContextMessages> }[] {
-  const units: { entryId: string; messages: ReturnType<typeof sessionEntryToContextMessages> }[] = [];
+function sourceUnits(entries: readonly SessionEntry[]) {
+  const units: { entryId: string; messages: ReturnType<typeof sessionEntryToContextMessages>; outputUsageUnavailable: boolean }[] = [];
   const edits = new Map(entries.flatMap(entry => entry.type === "context_edit" ? [[entry.targetId, entry] as const] : []));
   for (const entry of entries) {
     if (entry.type === "compaction") continue;
     const raw = effectiveEntryMessages(entry, edits.get(entry.id));
     if (!raw.length || !convertToLlm(raw).length) continue;
-    units.push({ entryId: entry.id, messages: raw });
+    units.push({ entryId: entry.id, messages: raw, outputUsageUnavailable: edits.has(entry.id) });
   }
   return units;
 }
@@ -698,48 +762,40 @@ export function withEffectiveMemory<T extends LayoutMessage>(messages: readonly 
   const content = renderMemoryWithFallback(memory.slots, session?.mechanicalFallback);
   const key = messageKeys();
   const units = session?.entries ? sourceUnits(session.entries) : [];
-  const decisions = new Map((session?.decisions ?? []).map(d => [`${d.entryId}:${d.messageIndex}`, d]));
-  // Pi can carry a previous context-hook projection into the next turn. Match
-  // either immutable native units or our *exact* earlier replacement and first
-  // restore only that known replacement. A foreign or ambiguous rewrite remains
-  // unmapped; disabling cleanup then really restores current active originals.
-  const ownUnits = units.map(unit => ({ entryId: unit.entryId, messages: unit.messages.map((message, i) => {
-    const d = decisions.get(`${unit.entryId}:${i}`);
-    return d && message.role === "toolResult" && message.toolCallId === d.toolCallId && message.toolName === d.toolName &&
-      Array.isArray(message.content) && message.content.every(b => b.type === "text") && message.content.map(b => b.text).join("\n").length === d.originalLength
-      ? { ...structuredClone(message), content: [{ type: "text" as const, text: d.text }] } : message;
-  }) }));
+  const owner = session?.sessionManager ?? standalone;
+  const decisions = new Map((session?.enabled === false ? [] : session?.decisions ?? []).map(d => [refKey(d), d]));
+  // Deproject only the exact, unchanged objects produced by this session, never
+  // a foreign hook's identical-looking output. Still require a full native unit.
+  const originals = stripped.map(message => {
+    const owned = ownedReplacements.get(message);
+    return owned && owned.manager === owner && owned.sessionId === session?.sessionId && key(message) === owned.replacementKey
+      ? owned.original as T : message;
+  });
   const patched = [...stripped];
-  const rawMapped = mappedBoundaries(stripped, units, key);
-  for (const owned of mappedBoundaries(stripped, ownUnits, key)) {
-    const index = units.findIndex(unit => unit.entryId === owned.unit.entryId);
-    if (index < 0 || rawMapped.some(item => item.unit === units[index])) continue;
-    const raw = units[index]!;
-    const start = owned.end - raw.messages.length;
-    raw.messages.forEach((message, offset) => { patched[start + offset] = structuredClone(message) as T; });
-  }
-  // Match immutable native source units before changing any tool body. A foreign
-  // hook rewrite or ambiguous repeated unit cannot establish provenance.
-  const nativeMapped = mappedBoundaries(patched, units, key);
+  const mappedById = new Map(mappedBoundaries(originals, units, key).map(item => [item.unit.entryId, item]));
+  const calls = [...decisions.values()].some(d => d.action === "deduplicate")
+    ? resultCalls(units.map(unit => ({ ...unit, messages: convertToLlm(unit.messages) }))) : undefined;
   const effectiveUnits = units.map(unit => {
-    const found = nativeMapped.find(item => item.unit === unit);
-    const start = found ? found.end - unit.messages.length : -1;
+    const found = mappedById.get(unit.entryId);
+    if (!found) return unit;
+    const start = found.end - unit.messages.length;
     return { entryId: unit.entryId, messages: unit.messages.map((message, messageIndex) => {
-      const decision = session?.enabled === false ? undefined : decisions.get(`${unit.entryId}:${messageIndex}`);
-      if (start < 0 || !decision || message.role !== "toolResult" ||
-          message.toolCallId !== decision.toolCallId || message.toolName !== decision.toolName ||
-          !Array.isArray(message.content) || !message.content.every(b => b.type === "text") ||
-          message.content.map(b => b.text).join("\n").length !== decision.originalLength) return message;
+      const decision = decisions.get(refKey({ entryId: unit.entryId, messageIndex }));
+      if (originals[start + messageIndex] !== stripped[start + messageIndex]) patched[start + messageIndex] = originals[start + messageIndex]!;
+      if (!decision || unit.outputUsageUnavailable || matchingToolText(message, decision) === undefined ||
+          decision.sourceRefs?.some(ref => !mappedById.get(ref.entryId)?.unit.messages[ref.messageIndex]) ||
+          decision.action === "deduplicate" && (!calls || !validDedup(decision, calls, mappedById))) return message;
       const replaced = { ...structuredClone(message), content: [{ type: "text" as const, text: decision.text }] };
+      ownedReplacements.set(replaced, { manager: owner, sessionId: session!.sessionId, original: structuredClone(message), replacementKey: key(replaced)! });
       patched[start + messageIndex] = replaced as unknown as T;
       return replaced;
     }) };
   });
   if (memory.slots.length === 0 && !session?.mechanicalFallback) {
-    if (session) anchors.delete(session.sessionId);
+    if (session) clearMemoryAnchors(session.sessionId, owner);
     return patched;
   }
-  const existing = session && !observerMoving() ? anchors.get(session.sessionId) : undefined;
+  const existing = session ? lookupAnchor(session.sessionId, owner) : undefined;
   const mapped = mappedBoundaries(patched, effectiveUnits, key);
   const reuse = existing?.content === content ? reusableIndex(patched, existing, mapped, key) : undefined;
   const index = reuse ?? legalTail(patched);
@@ -754,7 +810,9 @@ export function withEffectiveMemory<T extends LayoutMessage>(messages: readonly 
     // tail has no reusable source provenance; preserve it and rebuild next time.
     const prior = mapped.filter(item => item.end <= index).sort((a, b) => a.end - b.end);
     const last = prior.find(item => item.end === index);
-    anchors.set(session.sessionId, {
+    let bucket = anchors.get(session.sessionId);
+    if (!bucket) anchors.set(session.sessionId, bucket = new Map());
+    bucket.set(owner, {
       content, prefixLength: index,
       prefixEntryIds: prior.map(item => item.unit.entryId),
       ...(last ? { boundary: { entryId: last.unit.entryId, messages: last.unit.messages.map(snapshot) } } : {}),
@@ -768,7 +826,9 @@ export function eligibleUsageEntryIds(entries: readonly SessionEntry[], active: 
   const activeIds = new Set(active.map(entry => entry.entryId));
   const latest = entries.find(entry => entry.type === "compaction");
   const afterCheckpoint = entriesAfterLatestCheckpoint(entries, latest?.id);
-  const windowIds = new Set(afterCheckpoint.map(entry => entry.id));
+  // buildContextEntries keeps source records for K and for omitted entries.
+  // Both can have contributed to a measurement before a subsequent edit.
+  const windowIds = new Set(entries.map(entry => entry.id));
   let startIndex = 0;
   for (const [index, entry] of afterCheckpoint.entries()) {
     if (isManualMemoryEntry(entry) || entry.type === "context_edit" && windowIds.has(entry.targetId)) startIndex = index + 1;

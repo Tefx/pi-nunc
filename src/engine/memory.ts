@@ -201,16 +201,15 @@ const describeRefs = (refs: Iterable<string>): string => {
   return values.slice(0, 4).map(describeRef).join(", ") + (values.length > 4 ? ` (+${values.length - 4} more)` : "");
 };
 
-export function parsePatch(value: unknown, memory: Memory): Patch {
-  requireThat(record(value), "RESPONSE", "Expected a patch object with priority/required arrays and optional add/remove arrays");
-  const fields = ["add", "update", "remove", "priority", "required", "toolResultEdits"];
-  requireThat(keys(value, fields), "RESPONSE", `Unsupported patch fields: ${describeRefs(Object.keys(value).filter(key => !fields.includes(key)))}`);
+export interface MemoryEditsInput { add?: unknown; update?: unknown; remove?: unknown }
+
+type MemoryEdits = Pick<Patch, "add" | "update" | "remove">;
+
+function parseMemoryEdits(value: MemoryEditsInput, memory: Memory): MemoryEdits {
   const additions = "add" in value ? value.add : [];
   const removals = "remove" in value ? value.remove : [];
   requireThat(Array.isArray(additions), "RESPONSE", "add: expected an array if provided");
   requireThat(Array.isArray(removals), "RESPONSE", "remove: expected an array if provided");
-  requireThat(Array.isArray(value.priority), "RESPONSE", "priority: expected an array");
-  requireThat(Array.isArray(value.required), "RESPONSE", "required: expected an array");
   requireThat(value.update === undefined || Array.isArray(value.update), "RESPONSE", "update: expected an array if provided");
   const ids = new Set(memory.slots.map(s => s.id));
   const removed = new Set<string>();
@@ -234,7 +233,6 @@ export function parsePatch(value: unknown, memory: Memory): Patch {
     updated.add(item.id);
     update.push({ id: item.id, text: item.text });
   }
-  const candidates = new Set([...ids].filter(id => !removed.has(id)));
   const added = new Set<string>();
   const add: Patch["add"] = [];
   for (const [index, item] of additions.entries()) {
@@ -243,9 +241,20 @@ export function parsePatch(value: unknown, memory: Memory): Patch {
     requireThat(!ids.has(item.key), "RESPONSE", `${field}.key: collides with existing slot ID ${describeRef(item.key)}`);
     requireThat(!added.has(item.key), "RESPONSE", `${field}.key: duplicate addition key ${describeRef(item.key)}`);
     added.add(item.key);
-    candidates.add(item.key);
     add.push({ key: item.key, text: item.text });
   }
+  return { add, ...(value.update !== undefined ? { update } : {}), remove: [...removed] };
+}
+
+export function parsePatch(value: unknown, memory: Memory): Patch {
+  requireThat(record(value), "RESPONSE", "Expected a patch object with priority/required arrays and optional add/remove arrays");
+  const fields = ["add", "update", "remove", "priority", "required", "toolResultEdits"];
+  requireThat(keys(value, fields), "RESPONSE", `Unsupported patch fields: ${describeRefs(Object.keys(value).filter(key => !fields.includes(key)))}`);
+  requireThat(Array.isArray(value.priority), "RESPONSE", "priority: expected an array");
+  requireThat(Array.isArray(value.required), "RESPONSE", "required: expected an array");
+  const edits = parseMemoryEdits(value, memory);
+  const removed = new Set(edits.remove);
+  const candidates = new Set([...memory.slots.flatMap(slot => removed.has(slot.id) ? [] : [slot.id]), ...edits.add.map(item => item.key)]);
   const allCandidateKeys = new Set(candidates);
   const priority: string[] = [];
   for (const [index, ref] of value.priority.entries()) {
@@ -274,7 +283,36 @@ export function parsePatch(value: unknown, memory: Memory): Patch {
     ? (value.toolResultEdits as ToolResultEdit[])
     : undefined;
 
-  return { add, ...(value.update !== undefined ? { update } : {}), remove: [...removed], priority, required, ...(toolResultEdits !== undefined ? { toolResultEdits } : {}) };
+  return { ...edits, priority, required, ...(toolResultEdits !== undefined ? { toolResultEdits } : {}) };
+}
+
+function assembleMemoryEdits(memory: Memory, edits: MemoryEdits) {
+  const removed = new Set(edits.remove);
+  const allIds = new Set(memory.slots.map(s => s.id));
+  const updates = new Map(edits.update?.map(item => [item.id, item.text]));
+  let nextId = memory.nextId;
+  const candidates = memory.slots
+    .filter(s => !removed.has(s.id))
+    .map(slot => ({ key: slot.id, slot: { ...slot, text: updates.get(slot.id) ?? slot.text } }));
+  for (const addition of edits.add) {
+    let id: string;
+    do {
+      requireThat(integer(nextId + 1, 1), "INPUT", "Memory ID counter exhausted");
+      id = `s${nextId++}`;
+    } while (allIds.has(id));
+    allIds.add(id);
+    candidates.push({ key: addition.key, slot: { id, text: addition.text } });
+  }
+
+  return { nextId, candidates, keyToSlotMap: new Map(candidates.map(c => [c.key, c.slot.id])) };
+}
+
+/** Shared validation and allocation for direct edits, with no capacity selection or side effects.
+ * Use Object.fromEntries for a JSON receipt; arbitrary addition keys are not object setters. */
+export function applyMemoryEdits(memory: Memory, value: MemoryEditsInput): { memory: Memory; keyToSlotMap: Map<string, string> } {
+  validateMemory(memory);
+  const { nextId, candidates, keyToSlotMap } = assembleMemoryEdits(memory, parseMemoryEdits(value, memory));
+  return { memory: { version: 1, nextId, slots: candidates.map(c => c.slot) }, keyToSlotMap };
 }
 
 export interface MemorySelectionBudget { targetTokens: number; hardMaxTokens?: number }
@@ -290,23 +328,7 @@ export function applyPatch(
   requireThat(integer(targetTokens) && (hardMaxTokens === undefined || integer(hardMaxTokens)), "CONFIG", "Invalid memory budget");
   const limit = Math.min(targetTokens, hardMaxTokens ?? Infinity);
   const patch = parsePatch(value, memory);
-  const removed = new Set(patch.remove);
-  const allIds = new Set(memory.slots.map(s => s.id));
-  const updates = new Map(patch.update?.map(item => [item.id, item.text]));
-  let nextId = memory.nextId;
-  const candidates = memory.slots
-    .filter(s => !removed.has(s.id))
-    .map(slot => ({ key: slot.id, slot: { ...slot, text: updates.get(slot.id) ?? slot.text } }));
-  for (const addition of patch.add) {
-    let id: string;
-    do {
-      requireThat(integer(nextId + 1, 1), "INPUT", "Memory ID counter exhausted");
-      id = `s${nextId++}`;
-    } while (allIds.has(id));
-    allIds.add(id);
-    candidates.push({ key: addition.key, slot: { id, text: addition.text } });
-  }
-
+  const { nextId, candidates, keyToSlotMap } = assembleMemoryEdits(memory, patch);
   const requiredKeys = new Set(patch.required);
   // Only an explicit hard limit may reject required; the organizing target is soft.
   const requiredCandidates = candidates.filter(c => requiredKeys.has(c.key));
@@ -338,8 +360,7 @@ export function applyPatch(
   }
 
   const finalSlots = candidates.filter(c => selected.has(c.key)).map(c => c.slot);
-  const retainedSlotMap = new Map(candidates.map(c => [c.key, c.slot.id]));
-  const retainedRequiredSlotIds = patch.required.map(key => retainedSlotMap.get(key)!);
+  const retainedRequiredSlotIds = patch.required.map(key => keyToSlotMap.get(key)!);
 
   return {
     memory: { version: 1, nextId, slots: finalSlots },
@@ -349,7 +370,7 @@ export function applyPatch(
       retainedSlotIds: retainedRequiredSlotIds,
       failed: false,
     },
-    keyToSlotMap: retainedSlotMap,
+    keyToSlotMap,
     retainedKeys: selected,
     patch,
   };

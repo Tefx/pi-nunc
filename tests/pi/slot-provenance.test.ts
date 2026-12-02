@@ -2,6 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtemp, open, rm } from "node:fs/promises";
+import { constants } from "node:fs";
+import { setTimeout as delay } from "node:timers/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
@@ -132,7 +134,15 @@ test("maintenance freezes provenance before asynchronous policy load while later
   f.respond(memoryPatch);
   const compacting = f.runtime.session.compact();
   // The writer opens only after loadPolicy reaches its real asynchronous read.
-  const writer = await open(fifo, "w");
+  const deadline = AbortSignal.timeout(2000);
+  let writer: Awaited<ReturnType<typeof open>>;
+  for (;;) {
+    try { writer = await open(fifo, constants.O_WRONLY | constants.O_NONBLOCK); break; }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENXIO") throw error;
+      await delay(10, undefined, { signal: deadline });
+    }
+  }
   try {
     f.runtime.session.sessionManager.appendMessage({ role: "user", content: "Later D during policy load", timestamp: 4 });
     await writer.writeFile("A scoped preference.");

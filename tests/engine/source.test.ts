@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import { semanticEvidence } from "../../bench/live/scenarios.js";
 import assert from "node:assert/strict";
-import { legalCuts, mainContext, maintain } from "../../src/engine/index.js";
+import { legalCuts, mainContext, maintain, validateInterruptedToolBatch } from "../../src/engine/index.js";
 import { reduceToolBodies } from "../../src/engine/request.js";
 import { chooseCut, messageTokens } from "../../src/engine/accounting.js";
 import type { ActiveEntry } from "../../src/engine/index.js";
@@ -34,6 +34,32 @@ test("complete effective source includes pending latest user, custom messages, f
 test("parallel tool results cannot be separated from their calls, including interleaved custom records", () => {
   const entries = [user("u", "start"), assistant("a", [{ type: "toolCall", id: "x", name: "read", arguments: {} }, { type: "toolCall", id: "y", name: "read", arguments: {} }]), tool("y", "y", "out"), user("injected", "correction"), tool("x", "x", "out"), assistant("next", [{ type: "text", text: "finish" }])];
   assert.deepEqual(legalCuts(entries), [1, 5]);
+});
+
+test("native tool batches reject interruptions even when the archival associations eventually close", () => {
+  const start = user("open", "start").messages[0]!;
+  const call = assistant("call", [{ type: "toolCall", id: "x", name: "read", arguments: {} },
+    { type: "toolCall", id: "y", name: "read", arguments: {} }]).messages[0]!;
+  const first = tool("first", "y", "out").messages[0]!;
+  const last = tool("last", "x", "out").messages[0]!;
+  const next = user("next", "follow up").messages[0]!;
+  const done = assistant("done", [{ type: "text", text: "done" }]).messages[0]!;
+  for (const suffix of [[], [next, last], [done, last]]) {
+    assert.throws(() => validateInterruptedToolBatch([start, call, first, ...suffix]), { code: "INPUT", message: /Unresolved tool calls: x/ });
+  }
+  assert.doesNotThrow(() => validateInterruptedToolBatch([start, call, first, { role: "system", content: "hint", timestamp: 0 }, last, next, call, last, first]));
+});
+
+test("maintenance transcript preserves tool argument parse errors without inventing arguments", async () => {
+  const source = await input();
+  source.active = [user("u", "start"), assistant("call", [{ type: "toolCall", id: "x", name: "read", arguments: {},
+    argumentsError: "Invalid JSON at column 7" }]), tool("result", "x", "reported error")];
+  const result = await maintain(source, async request => {
+    assert.deepEqual(sourceRecords(request.context).find(record => record.entryId === "call")?.messages[0]?.content,
+      source.active[1]!.messages[0]!.content);
+    return answer();
+  });
+  assert(result.ok);
 });
 
 test("host-path retained-boundary restrictions cannot resurrect earlier compactions or override tool legality", async () => {

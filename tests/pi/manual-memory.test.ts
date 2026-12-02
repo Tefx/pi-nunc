@@ -40,17 +40,26 @@ for (const media of [true, false]) test(`read advertises cleanup candidates only
   else assert.deepEqual(details.cleanupCandidates?.map(ref => ref.entryId), [refs[0]]);
 });
 
-test("committed saves isolate observer failures and rejected freeze ignores survive owner settlement", async t => {
+test("committed saves isolate refresh/view failures and freeze settlement requires the owner",  async t => {
   const captured = port();
   const f = await fixture({ extras: captured.extras }); t.after(() => f.close());
-  const surface = createMemorySurface({ pi: captured.pi(), config: () => ({}), onCommitted: () => { throw new Error("Observer failed"); } });
-  assert(surface.beginFreeze()); assert.equal(surface.beginFreeze(), false);
-  surface.endFreeze();
+  const bound = captured.memory();
+  const surface = createMemorySurface({ pi: captured.pi(), config: () => ({}),
+    cleanup: (_ctx, memory) => {
+      if (memory.slots.length) throw new Error("Post-commit view failed");
+      return { enabled: false, scope: [] };
+    }, onCommitted: () => { throw new Error("Observer failed"); } });
+  assert(surface.beginFreeze("owner")); assert.equal(surface.beginFreeze("overlap"), false);
+  assert.equal(surface.endFreeze("overlap"), false);
+  assert.equal(surface.read(captured.ctx()).status.occupied, true);
+  assert(surface.endFreeze("owner"));
   assert.equal(surface.noteForeignFailure(), true, "late overlapping failure remains claimed after owner settlement");
   assert.equal(surface.noteForeignFailure(), false);
   const view = surface.read(captured.ctx());
-  const result = surface.patch(captured.ctx(), { expectedRevision: view.revision, add: [{ key: "task", text: "Committed despite observer failure." }] });
+  const result = surface.patch(captured.ctx(), { expectedRevision: view.revision, add: [{ key: "__proto__", text: "Committed despite observer failure." }] });
   assert(result.ok);
+  assert.deepEqual(result.added, JSON.parse('{"__proto__":"s1"}'));
+  assert.equal(result.revision, bound.read(captured.ctx()).revision);
   assert.equal(project(f.runtime.session.sessionManager.buildContextEntries()).memory.slots[0]?.text, "Committed despite observer failure.");
 });
 
@@ -428,24 +437,22 @@ test("empty text and invalid-config unknown budget do not append", async t => {
   assert.equal(f.runtime.session.sessionManager.getEntries().length, before);
 });
 
-test("native append I/O failure is unconfirmed and does not claim unchanged memory", async t => {
+test("Pi 1.7 rolls back a failed native append, allowing another save without resume", async t => {
   const { f, memory: surface, ctx } = await prepared(t);
   const file = f.runtime.session.sessionFile!;
   const beforeText = surface().read(ctx()).memory.slots[0]!.text;
   await rename(file, file + ".saved"); await mkdir(file);
   const view = surface().read(ctx());
-  const result = surface().replace(ctx(), view.revision, view.memory.slots[0]!.id, "Unconfirmed write");
-  assert.equal(result.ok, false);
-  assert.equal(result.ok ? "" : result.code, "unconfirmed");
-  assert.equal(result.ok ? false : result.view.status.unconfirmed, true);
-  assert.notEqual(JSON.stringify(result.ok ? undefined : result.view.memory), JSON.stringify(view.memory));
-  await rm(file, { recursive: true }); await rename(file + ".saved", file);
-  const reread = surface().read(ctx());
-  assert.equal(reread.status.unconfirmed, true);
-  const again = surface().replace(ctx(), reread.revision, reread.memory.slots[0]!.id, "Follow-up without reconcile");
-  assert.equal(again.ok, false);
-  assert.equal(again.ok ? "" : again.code, "unconfirmed");
-  await f.runtime.switchSession(file);
+  try {
+    const result = surface().replace(ctx(), view.revision, view.memory.slots[0]!.id, "Failed write");
+    assert(!result.ok);
+    assert.equal(result.code, "unconfirmed");
+    assert.equal(result.view.status.unconfirmed, false);
+    assert.deepEqual(result.view.memory, view.memory);
+    assert.equal(result.view.revision, view.revision);
+  } finally {
+    await rm(file, { recursive: true }); await rename(file + ".saved", file);
+  }
   const restored = surface().read(ctx());
   assert.equal(restored.status.unconfirmed, false);
   assert.equal(restored.memory.slots[0]?.text, beforeText);
@@ -456,19 +463,27 @@ test("native append I/O failure is unconfirmed and does not claim unchanged memo
   assert.equal(project(SessionManager.open(file, f.sessionDir).buildContextEntries()).memory.slots[0]?.text, "After session file resume");
 });
 
-test("resource /reload does not clear unconfirmed or persist a follow-up save", async t => {
+test("legacy dirty-leaf fence survives resource reload and skips native maintenance", async t => {
   const captured = port();
   const f = await fixture({ extras: captured.extras });
   t.after(() => f.close());
   f.seed(); f.respond(memoryPatch);
   await f.runtime.session.compact();
+  f.seed("legacy dirty save after mechanical fallback");
+  f.respond(() => fauxAssistantMessage("broken"));
+  await f.runtime.session.compact();
   const file = f.runtime.session.sessionFile!;
-  const beforeText = captured.memory().read(captured.ctx()).memory.slots[0]!.text;
-  await rename(file, file + ".saved"); await mkdir(file);
-  const failed = captured.memory().replace(captured.ctx(), captured.memory().read(captured.ctx()).revision, captured.memory().read(captured.ctx()).memory.slots[0]!.id, "Unconfirmed write");
-  assert.equal(failed.ok, false);
-  assert.equal(failed.ok ? "" : failed.code, "unconfirmed");
-  await rm(file, { recursive: true }); await rename(file + ".saved", file);
+  const before = captured.memory().read(captured.ctx());
+  const beforeText = before.memory.slots[0]!.text;
+  assert(before.mechanicalFallback);
+  // Model the legacy host boundary: the entry was installed before the
+  // append threw. Restore the disk pre-image to leave only the dirty leaf.
+  const manager = f.runtime.session.sessionManager;
+  const oldFile = await readFile(file);
+  const preLeafId = manager.getLeafId();
+  manager.appendCustomEntry(MANUAL_MEMORY_TYPE, { nunc: { version: 1, nextId: 2, slots: [{ id: "s1", text: "Legacy dirty M" }] } });
+  await writeFile(file, oldFile);
+  assert(markUnconfirmed(manager, preLeafId));
   await f.runtime.session.reload({
     beforeSessionStart: () => { bindHostSettings(captured.pi().events, f.settings); },
   });
@@ -476,6 +491,7 @@ test("resource /reload does not clear unconfirmed or persist a follow-up save", 
   assert(fresh);
   const view = fresh.read(captured.ctx());
   assert.equal(view.status.unconfirmed, true);
+  assert.deepEqual(view.mechanicalFallback, before.mechanicalFallback, "a dirty manual write cannot clear a confirmed roll notice");
   const again = fresh.replace(captured.ctx(), view.revision, view.memory.slots[0]!.id, "Follow-up after resource reload");
   assert.equal(again.ok, false);
   assert.equal(again.ok ? "" : again.code, "unconfirmed");
@@ -489,6 +505,8 @@ test("resource /reload does not clear unconfirmed or persist a follow-up save", 
     assert.equal(fresh.read(captured.ctx()).status.unconfirmed, true);
   }
   assert.equal(project(SessionManager.open(file, f.sessionDir).buildContextEntries()).memory.slots[0]?.text, beforeText);
+  manager.setSessionFile(file);
+  assert.equal(fresh.read(captured.ctx()).status.unconfirmed, false, "removal of the dirty entry clears the fence");
 });
 
 for (const targeted of [false, true]) for (const failedResponse of [false, true]) test(`unconfirmed native append during maintenance blocks post-await handoff: targeted=${targeted}, failedResponse=${failedResponse}`, async t => {
@@ -500,13 +518,11 @@ for (const targeted of [false, true]) for (const failedResponse of [false, true]
   const manager = f.runtime.session.sessionManager;
   const file = f.runtime.session.sessionFile!;
   f.respond(async context => {
-    await rename(file, file + ".saved"); await mkdir(file);
-    try {
-      assert.throws(() => captured.pi().appendEntry("other.extension", { note: "unconfirmed append" }), /directory|EISDIR/i);
-      markUnconfirmed(manager, manager.getLeafId()!);
-    } finally {
-      await rm(file, { recursive: true }); await rename(file + ".saved", file);
-    }
+    const oldFile = await readFile(file);
+    const preLeafId = manager.getLeafId();
+    manager.appendCustomEntry("other.extension", { note: "legacy dirty append" });
+    await writeFile(file, oldFile);
+    assert(markUnconfirmed(manager, preLeafId));
     return failedResponse ? fauxAssistantMessage("", { stopReason: "error", errorMessage: "Controlled failure" }) : memoryPatch(context);
   });
   const before = manager.getEntries();

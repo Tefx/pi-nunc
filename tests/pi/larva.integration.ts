@@ -1,15 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, writeFileSync, chmodSync, mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { resolve, join } from "node:path";
 import { tmpdir } from "node:os";
 import { zstdDecompressSync } from "node:zlib";
-import { fauxAssistantMessage, fauxToolCall, type Api, type Model, type Provider } from "@earendil-works/pi-ai";
+import { type Api, type Model, type Provider } from "@earendil-works/pi-ai";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { openaiCodexProvider } from "@earendil-works/pi-ai/providers/openai-codex";
 import { ModelRegistry, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { LARVA_RESOLVE_SYSTEM_PROMPT_EVENT, type AdmissionObservation } from "../../src/pi/admission.js";
-import { applyLastUserTextAppend } from "../../src/pi/payload.js";
+import { applyLastUserTextAppend } from "./append-fixture.js";
 import { memorySurface, type MemorySurface } from "../../src/pi/manual.js";
 import { renderMemory } from "../../src/engine/memory.js";
 import { memoryTokens } from "../../src/engine/accounting.js";
@@ -19,9 +19,9 @@ import { RunnerError } from "../../bench/live/contract.js";
 import { openHost, type NativeHost } from "../../bench/live/host.js";
 import { fixture as liveFixture, repository } from "../live/fixtures.js";
 
-test("actual Larva extension integration", { timeout: 300_000, skip: !process.env.NUNC_LARVA_EXTENSION && "Set NUNC_LARVA_EXTENSION to run actual Larva integration" }, async t => {
-const larvaExtensionPath = process.env.NUNC_LARVA_EXTENSION!;
-assert(existsSync(larvaExtensionPath), `Inaccessible NUNC_LARVA_EXTENSION: ${larvaExtensionPath}`);
+test("actual Larva extension integration", { timeout: 300_000 }, async t => {
+const larvaExtensionPath = process.env.NUNC_LARVA_EXTENSION;
+assert(larvaExtensionPath && existsSync(larvaExtensionPath), `NUNC_LARVA_EXTENSION must point to an accessible Larva extension: ${larvaExtensionPath ?? "<unset>"}`);
 const inherited = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.startsWith("LARVA_")));
 t.after(() => {
   for (const key of Object.keys(process.env)) if (key.startsWith("LARVA_")) delete process.env[key];
@@ -30,56 +30,107 @@ t.after(() => {
 
 // Clean any inherited parent session LARVA_* environment variables to prevent host leakage.
 for (const key of Object.keys(process.env)) {
-  if (key.startsWith("LARVA_") && key !== "LARVA_CLI_ARGV_JSON") {
-    delete process.env[key];
-  }
+  if (key.startsWith("LARVA_")) delete process.env[key];
 }
 
-// Setup task-isolated mock Larva CLI for synthetic persona specs
+// Setup task-isolated LARVA_HOME (config.json + personas/*.md) for real Larva 0.9 PersonaStore
 const isolatedDir = mkdtempSync(join(tmpdir(), "nunc-larva-int-"));
 t.after(() => {
   rmSync(isolatedDir, { recursive: true, force: true });
   assert(!existsSync(isolatedDir), "Isolated test directory must be completely removed");
 });
-const mockLarvaScript = join(isolatedDir, "mock-larva.mjs");
-
+const larvaHome = join(isolatedDir, "larva-home");
+const personasDir = join(larvaHome, "personas");
+mkdirSync(personasDir, { recursive: true, mode: 0o700 });
 writeFileSync(
-  mockLarvaScript,
-  `
-const args = process.argv.slice(2);
-if (args[0] === "resolve") {
-  const id = args[1];
-  const model = id.includes("responses") ? "openai/gpt-4.1" : "openai-codex/gpt-6-astra";
-  console.log(JSON.stringify({
-    data: {
-      id,
-      description: "Synthetic persona " + id,
-      prompt: "You are synthetic persona " + id + ". Specialized instructions active.",
-      model,
-      capabilities: {},
-      model_params: {},
-      can_spawn: true,
-      spec_version: "0.1.0"
-    }
-  }));
-  process.exit(0);
-}
-if (args[0] === "list") {
-  console.log(JSON.stringify({
-    data: [
-      { id: "synth-codex-primary", description: "Primary", prompt: "Primary prompt", model: "openai-codex/gpt-6-astra", capabilities: {}, model_params: {}, can_spawn: true, spec_version: "0.1.0" },
-      { id: "synth-codex-specialist", description: "Specialist", prompt: "Specialist prompt", model: "openai-codex/gpt-6-astra", capabilities: {}, model_params: {}, can_spawn: true, spec_version: "0.1.0" },
-      { id: "synth-responses", description: "Responses", prompt: "Responses prompt", model: "openai/gpt-4.1", capabilities: {}, model_params: {}, can_spawn: true, spec_version: "0.1.0" }
-    ]
-  }));
-  process.exit(0);
-}
-process.exit(1);
-`
+  join(larvaHome, "config.json"),
+  JSON.stringify({
+    default_persona: null,
+    switch_mode: "confirm",
+    subagent: { root_session_spawn: "persona" },
+  }, null, 2),
+  { mode: 0o600 },
 );
-chmodSync(mockLarvaScript, 0o755);
+writeFileSync(join(personasDir, "synth-responses.md"), [
+  "---",
+  "description: Synthetic Responses persona",
+  "model: openai/gpt-4.1",
+  "thinking: off",
+  "can_spawn: true",
+  "---",
+  "You are synthetic persona synth-responses. Specialized instructions active.",
+  "",
+].join("\n"), { mode: 0o600 });
+writeFileSync(join(personasDir, "synth-codex-primary.md"), [
+  "---",
+  "description: Synthetic Codex primary persona",
+  "model: openai-codex/gpt-6-astra",
+  "can_spawn: true",
+  "---",
+  "You are synthetic persona synth-codex-primary. Specialized instructions active.",
+  "",
+].join("\n"), { mode: 0o600 });
+writeFileSync(join(personasDir, "synth-codex-specialist.md"), [
+  "---",
+  "description: Synthetic Codex specialist persona",
+  "model: openai-codex/gpt-6-astra",
+  "can_spawn: false",
+  "---",
+  "You are synthetic persona synth-codex-specialist. Specialized instructions active.",
+  "",
+].join("\n"), { mode: 0o600 });
 
-process.env.LARVA_CLI_ARGV_JSON = JSON.stringify([process.execPath, mockLarvaScript]);
+process.env.LARVA_HOME = larvaHome;
+
+function wireInstructions(body: Record<string, unknown>): string {
+  if (typeof body.instructions === "string") return body.instructions;
+  if (!Array.isArray(body.input)) return "";
+  const parts: string[] = [];
+  for (const item of body.input) {
+    if (!item || typeof item !== "object") continue;
+    const record = item as Record<string, unknown>;
+    if (record.role !== "developer" && record.role !== "system") break;
+    if (typeof record.content === "string") {
+      parts.push(record.content);
+    } else if (Array.isArray(record.content)) {
+      for (const block of record.content) {
+        if (block && typeof block === "object" && typeof (block as Record<string, unknown>).text === "string") {
+          parts.push((block as Record<string, unknown>).text as string);
+        }
+      }
+    }
+  }
+  return parts.join("\n\n");
+}
+
+function wireToolNames(body: Record<string, unknown>): string[] {
+  const names: string[] = [];
+  if (Array.isArray(body.tools)) {
+    for (const tool of body.tools) {
+      if (tool && typeof tool === "object") {
+        const record = tool as Record<string, unknown>;
+        if (typeof record.name === "string") names.push(record.name);
+        else if (record.function && typeof record.function === "object" && typeof (record.function as Record<string, unknown>).name === "string") {
+          names.push((record.function as Record<string, unknown>).name as string);
+        }
+      }
+    }
+  }
+  if (Array.isArray(body.input)) {
+    for (const item of body.input) {
+      if (!item || typeof item !== "object") continue;
+      const record = item as Record<string, unknown>;
+      if ((record.type === "additional_tools" || record.type === "tool_search_output") && Array.isArray(record.tools)) {
+        for (const tool of record.tools) {
+          if (tool && typeof tool === "object" && typeof (tool as Record<string, unknown>).name === "string") {
+            names.push((tool as Record<string, unknown>).name as string);
+          }
+        }
+      }
+    }
+  }
+  return names;
+}
 
 
 // Helper for Codex SSE stream
@@ -113,7 +164,7 @@ await t.test("real loader loads user-supplied Larva v1 and resolves system promp
 
   const f = await fixture({
     extensions: [larvaExtensionPath],
-    flagValues: [["larva-agent-persona-switch", "auto"]],
+    flagValues: [["larva-mode", "auto"]],
     extras: [{
       name: "watch-admission",
       factory(pi) {
@@ -142,17 +193,18 @@ await t.test("real loader loads user-supplied Larva v1 and resolves system promp
     stream: (m, context, options) => provider.stream(m as Model<"openai-responses">, context, { ...options, ...bound } as Parameters<typeof provider.stream>[2]),
     streamSimple: (m, context, options) => provider.streamSimple(m as Model<"openai-responses">, context, { ...options, ...bound }),
   };
+  await f.credentials.modify("openai", async () => ({ type: "api_key", key: "offline-test-key" }));
   new ModelRegistry(f.modelRuntime).registerProvider(wrapped);
-  await f.modelRuntime.setRuntimeApiKey("openai", "offline-test-key");
+  await f.modelRuntime.refresh();
   await f.runtime.session.setModel(model);
 
   await f.runtime.session.prompt("/larva-persona synth-responses");
   await f.runtime.session.prompt("Execute task via native Responses serializer");
 
   assert.equal(bodies.length, 1);
-  const wireInput = JSON.stringify(bodies[0]?.input);
-  assert(wireInput.includes("synth-responses"));
-  assert(wireInput.includes("Specialized instructions active"));
+  const instr = wireInstructions(bodies[0]!);
+  assert(instr.includes("synth-responses"));
+  assert(instr.includes("Specialized instructions active"));
 
   const main = admissions.filter(a => a.kind === "main").at(-1);
   assert(main);
@@ -166,7 +218,7 @@ await t.test("stable actual Larva state leaves target instructions unchanged in 
 
   const f = await fixture({
     extensions: [larvaExtensionPath],
-    flagValues: [["larva-agent-persona-switch", "auto"]],
+    flagValues: [["larva-mode", "auto"]],
     extras: [{
       name: "watch-admission",
       factory(pi) {
@@ -205,12 +257,12 @@ await t.test("stable actual Larva state leaves target instructions unchanged in 
 
   await f.runtime.session.prompt("/larva-persona synth-codex-primary");
 
-  // Turn 1: establishes receipt under stable Larva persona
+  // Turn 1: establishes receipt under stable Larva persona in Pi 1.7 Codex input[] instructions
   await f.runtime.session.prompt("Turn 1 Codex prompt");
   assert.equal(bodies.length, 1);
-  assert(typeof bodies[0]?.instructions === "string");
-  assert(bodies[0]!.instructions.includes("synth-codex-primary"));
-  assert(bodies[0]!.instructions.includes("Specialized instructions active"));
+  const instr1 = wireInstructions(bodies[0]!);
+  assert(instr1.includes("synth-codex-primary"));
+  assert(instr1.includes("Specialized instructions active"));
 
   const turn1 = admissions.filter(a => a.kind === "main").at(-1);
   assert(turn1);
@@ -221,7 +273,7 @@ await t.test("stable actual Larva state leaves target instructions unchanged in 
   // Turn 2: stable state repeat must reuse receipt and keep payload instructions unchanged
   await f.runtime.session.prompt("Turn 2 Codex prompt with unchanged Larva state");
   assert.equal(bodies.length, 2);
-  assert.equal(bodies[1]!.instructions, bodies[0]!.instructions);
+  assert.equal(wireInstructions(bodies[1]!), instr1);
 
   const turn2 = admissions.filter(a => a.kind === "main").at(-1);
   assert(turn2);
@@ -231,7 +283,7 @@ await t.test("stable actual Larva state leaves target instructions unchanged in 
   assert.equal(turn2.estimateReason, "matching-receipt");
 });
 
-await t.test("temporary borrow and automatic restoration with adjacent M writes, continuation and idle callback on native Codex serializer", async t => {
+await t.test("temporary borrow and automatic restoration with grant/revoke/grant tool narrowing, adjacent M writes, continuation and idle callback on native Codex serializer", async t => {
   const admissions: AdmissionObservation[] = [];
   const bodies: Record<string, unknown>[] = [];
   let piRef: ExtensionAPI | undefined;
@@ -242,7 +294,7 @@ await t.test("temporary borrow and automatic restoration with adjacent M writes,
 
   const f = await fixture({
     extensions: [larvaExtensionPath],
-    flagValues: [["larva-agent-persona-switch", "auto"]],
+    flagValues: [["larva-mode", "auto"]],
     extras: [{
       name: "watch-admission",
       factory(pi) {
@@ -333,26 +385,25 @@ await t.test("temporary borrow and automatic restoration with adjacent M writes,
 
   assert.equal(surfaceRef!.patch(ctxRef!, { expectedRevision: surfaceRef!.read(ctxRef!).revision, add: [{ key: "initial", text: "M1 before borrow" }] }).ok, true);
 
-  // Step 1: Start turn 1 that triggers tool call to larva_persona_switch
-  const settled1 = withTimeout(new Promise<void>(resolve => settledResolvers.push(resolve)), 15000, "Turn 1 settle timeout");
+  // Step 1: Start turn 1 that triggers tool call to larva_persona_switch (continue_task: true runs Turn 2 before agent_settled)
+  const settled1 = withTimeout(new Promise<void>(resolve => settledResolvers.push(resolve)), 15000, "Turn 1+2 settle timeout");
   await f.runtime.session.prompt("Calculate task requiring specialized borrow");
+  await withTimeout(continuationPromise, 15000, "Continuation delivery timeout");
   await settled1;
 
-  // Step 2: Await turn 2 continuation delivery and settling via actual lifecycle events
-  const settled2 = withTimeout(new Promise<void>(resolve => settledResolvers.push(resolve)), 15000, "Turn 2 settle timeout");
-  await withTimeout(continuationPromise, 15000, "Continuation delivery timeout");
-  await settled2;
+  // Turn 1 assertions: grant (can_spawn: true)
+  assert(wireToolNames(bodies[0]!).includes("larva_subagent"), "primary persona must have larva_subagent granted");
 
-  // Turn 2 assertions (Continuation):
+  // Turn 2 assertions (Continuation): revoke + post-freeze narrowing (can_spawn: false)
   assert.equal(borrowedWrite, true);
   assert.equal(bodies.length, 2);
   assert.equal((bodies[0]!.input as unknown[]).filter(item => JSON.stringify(item).includes("M1 before borrow")).length, 1);
   assert.equal((bodies[1]!.input as unknown[]).filter(item => JSON.stringify(item).includes("M2 after actual borrow")).length, 1);
-  const contBody = bodies[1]!;
-  assert(typeof contBody.instructions === "string");
-  assert(contBody.instructions.includes("synth-codex-specialist"));
-  assert(contBody.instructions.includes("larva_persona_switch_continuation"));
-  assert(contBody.instructions.includes("Switched from synth-codex-primary to synth-codex-specialist"));
+  assert(!wireToolNames(bodies[1]!).includes("larva_subagent"), "borrowed specialist (can_spawn: false) must revoke and narrow larva_subagent on the wire");
+  const contInstr = wireInstructions(bodies[1]!);
+  assert(contInstr.includes("synth-codex-specialist"));
+  assert(contInstr.includes("persona-switch-continuation"));
+  assert(contInstr.includes("Switched from synth-codex-primary to synth-codex-specialist"));
 
   // Check Nunc admission for continuation turn
   const contAdmission = admissions.filter(a => a.kind === "main" && a.outcome === "delegate" && a.payload)[1];
@@ -361,21 +412,21 @@ await t.test("temporary borrow and automatic restoration with adjacent M writes,
   assert.equal(contAdmission.payload?.mode, "identity");
 
   assert.equal(surfaceRef!.patch(ctxRef!, { expectedRevision: surfaceRef!.read(ctxRef!).revision, update: [{ id: "s1", text: "M3 after automatic restoration" }] }).ok, true);
-  // Step 3: Trigger idle callback, proving lease automatically restored to synth-codex-primary and continuation expired
+  // Step 3: Trigger idle callback, proving lease automatically restored to synth-codex-primary, continuation expired, and larva_subagent re-granted
   assert(piRef);
   const settled3 = withTimeout(new Promise<void>(resolve => settledResolvers.push(resolve)), 15000, "Idle turn settle timeout");
   piRef.sendMessage({ customType: "idle-callback", content: "Idle ping", display: true }, { triggerTurn: true, deliverAs: "steer" });
   await settled3;
 
   assert.equal(bodies.length, 3);
-  const idleBody = bodies[2]!;
-  assert(typeof idleBody.instructions === "string");
-  assert(idleBody.instructions.includes("synth-codex-primary"));
-  assert.doesNotMatch(idleBody.instructions, /synth-codex-specialist/);
-  assert.doesNotMatch(idleBody.instructions, /larva_persona_switch_continuation/);
+  assert(wireToolNames(bodies[2]!).includes("larva_subagent"), "restored primary persona must re-grant larva_subagent");
+  const idleInstr = wireInstructions(bodies[2]!);
+  assert(idleInstr.includes("synth-codex-primary"));
+  assert.doesNotMatch(idleInstr, /synth-codex-specialist/);
+  assert.doesNotMatch(idleInstr, /persona-switch-continuation/);
 
   // Wire instructions for idle turn strictly equals the Turn 1 primary wire instructions
-  assert.equal(idleBody.instructions, bodies[0]!.instructions);
+  assert.equal(idleInstr, wireInstructions(bodies[0]!));
 
   // Check Nunc admission for idle callback turn: restored primary prompt resolved and receipt reused
   const idleAdmission = admissions.filter(a => a.kind === "main" && a.outcome === "delegate").at(-1);
@@ -386,7 +437,7 @@ await t.test("temporary borrow and automatic restoration with adjacent M writes,
   assert.equal(idleAdmission.receiptBreakdown?.currentMTokens, memoryTokens(surfaceRef!.read(ctxRef!).memory.slots));
   assert.equal(idleAdmission.receiptBreakdown?.retainedOldMMargin, true);
   assert.equal(idleAdmission.receiptBreakdown?.observedU, 145);
-  assert.equal((idleBody.input as unknown[]).filter(item => JSON.stringify(item).includes("M3 after automatic restoration")).length, 1);
+  assert.equal((bodies[2]!.input as unknown[]).filter(item => JSON.stringify(item).includes("M3 after automatic restoration")).length, 1);
 });
 
 await t.test("real resource reload invalidates old resolver listener and native maintenance stays isolated", async t => {
@@ -396,7 +447,7 @@ await t.test("real resource reload invalidates old resolver listener and native 
 
   const f = await fixture({
     extensions: [larvaExtensionPath],
-    flagValues: [["larva-agent-persona-switch", "auto"]],
+    flagValues: [["larva-mode", "auto"]],
     bus(b) {
       capturedBus = b;
       const origEmit = b.emit;
@@ -411,6 +462,20 @@ await t.test("real resource reload invalidates old resolver listener and native 
   t.after(async () => {
     await f.close();
   });
+
+  const provider = openaiCodexProvider();
+  const model = provider.getModels().find(m => m.id === "gpt-6-astra")!;
+  assert(model);
+  const credential = oauthFixture();
+  await f.credentials.modify(model.provider, async () => credential);
+  const bound = { apiKey: credential.access, fetch: async () => codexSSE(model.id, "Reload test."), transport: "sse" as const, maxRetries: 0 as const };
+  const nativeModel = (m: Model<any>): Model<"openai-codex-responses"> => ({ ...m, api: "openai-codex-responses" });
+  new ModelRegistry(f.modelRuntime).registerProvider({
+    ...provider,
+    stream: (m, context, options) => provider.stream(nativeModel(m), context, { ...options, ...bound } as Parameters<typeof provider.stream>[2]),
+    streamSimple: (m, context, options) => provider.streamSimple(nativeModel(m), context, { ...options, ...bound }),
+  });
+  await f.runtime.session.setModel(model);
 
   await f.runtime.session.prompt("/larva-persona synth-codex-primary");
 
@@ -451,7 +516,7 @@ await t.test("genuine late change at before_provider_request validates and charg
 
   const f = await fixture({
     extensions: [larvaExtensionPath],
-    flagValues: [["larva-agent-persona-switch", "auto"]],
+    flagValues: [["larva-mode", "auto"]],
     extras: [{
       name: "late-hook",
       factory(pi) {
@@ -484,8 +549,9 @@ await t.test("genuine late change at before_provider_request validates and charg
       fetch: async () => responsesSSE(model.id, "Answer with late hook.", { inputTokens: 128 }),
     }),
   };
+  await f.credentials.modify("openai", async () => ({ type: "api_key", key: "offline-test-key" }));
   new ModelRegistry(f.modelRuntime).registerProvider(wrapped);
-  await f.modelRuntime.setRuntimeApiKey("openai", "offline-test-key");
+  await f.modelRuntime.refresh();
   await f.runtime.session.setModel(model);
 
   await f.runtime.session.prompt("/larva-persona synth-responses");
@@ -509,7 +575,7 @@ await t.test("real Pi/Larva/Nunc joint loop: model-tool M mutation, native seria
   const f = await fixture({
     extensions: [larvaExtensionPath],
     flagValues: [
-      ["larva-agent-persona-switch", "auto"],
+      ["larva-mode", "auto"],
       ["nunc-memory-tools", "true"],
     ],
     extras: [{
@@ -551,6 +617,7 @@ await t.test("real Pi/Larva/Nunc joint loop: model-tool M mutation, native seria
   }
 
   let sendCount = 0;
+  let wireReadRevision = "";
   const transport: typeof fetch = async (resource, init) => {
     sendCount++;
     const request = new Request(resource, init);
@@ -564,15 +631,26 @@ await t.test("real Pi/Larva/Nunc joint loop: model-tool M mutation, native seria
       return toolCallSSE(model.id, "nunc_memory_read", {}, "call-read-1");
     }
     if (sendCount === 2) {
-      // Prompt 1, turn 2: Read output received, call nunc_memory_patch to add note
-      const currentRev = surfaceRef.read(ctxRef).revision;
+      // Prompt 1, turn 2: Parse revision directly from real wire function_call_output for call-read-1
+      const inputItems = Array.isArray(body.input) ? body.input as Array<Record<string, unknown>> : [];
+      const readOutput = inputItems.find(item => item.type === "function_call_output" && item.call_id === "call-read-1");
+      assert(readOutput && typeof readOutput.output === "string", "wire input[] must carry nunc_memory_read output");
+      const parsedRead = JSON.parse(readOutput.output) as { revision?: string };
+      assert(typeof parsedRead.revision === "string" && parsedRead.revision.length > 0, "wire-parsed nunc_memory_read must expose revision");
+      wireReadRevision = parsedRead.revision;
       return toolCallSSE(model.id, "nunc_memory_patch", {
-        expectedRevision: currentRev,
+        expectedRevision: wireReadRevision,
         add: [{ key: "task-goal", text: "Verified joint Larva Nunc integration note" }],
       }, "call-patch-1");
     }
     if (sendCount === 3) {
-      // Prompt 1, turn 3: Patch output received, complete turn 1
+      // Prompt 1, turn 3: Verify wire-parsed nunc_memory_patch output revision advanced
+      const inputItems = Array.isArray(body.input) ? body.input as Array<Record<string, unknown>> : [];
+      const patchOutput = inputItems.find(item => item.type === "function_call_output" && item.call_id === "call-patch-1");
+      assert(patchOutput && typeof patchOutput.output === "string", "wire input[] must carry nunc_memory_patch output");
+      const parsedPatch = JSON.parse(patchOutput.output) as { ok?: boolean; revision?: string };
+      assert.equal(parsedPatch.ok, true);
+      assert(typeof parsedPatch.revision === "string" && parsedPatch.revision !== wireReadRevision);
       return codexSSE(model.id, "Memory updated successfully.");
     }
     // Prompt 2 (turn 2): Return completion
@@ -627,9 +705,8 @@ await t.test("real Pi/Larva/Nunc joint loop: model-tool M mutation, native seria
   assert(wireMessages.some(m => JSON.stringify(m).includes("nunc_memory_read")));
   assert(wireMessages.some(m => JSON.stringify(m).includes("nunc_memory_patch")));
 
-  // Instructions must include Larva persona instructions
-  assert(typeof wireBody2.instructions === "string");
-  assert(wireBody2.instructions.includes("synth-codex-primary"));
+  // Instructions in Codex input[] must include Larva persona instructions
+  assert(wireInstructions(wireBody2).includes("synth-codex-primary"));
 
   // Check Nunc admission for Prompt 2: must reuse receipt!
   const main2 = admissions.filter(a => a.kind === "main" && a.outcome === "delegate").at(-1)!;
@@ -641,7 +718,7 @@ await t.test("real Pi/Larva/Nunc joint loop: model-tool M mutation, native seria
   assert.equal(main2.receiptBreakdown?.retainedOldMMargin, true);
 });
 
-await t.test("real Pi/Larva/Nunc joint loop: persona switch/restore with adjacent/overlapping M writes, proving F/R/M shared snapshot and receipt invalidation/re-establishment", async t => {
+await t.test("real Pi/Larva/Nunc joint loop: persona switch/restore with grant/revoke/grant and adjacent/overlapping M writes, proving F/R/M shared snapshot and receipt invalidation/re-establishment", async t => {
   const admissions: AdmissionObservation[] = [];
   const bodies: Record<string, unknown>[] = [];
   const settledResolvers: Array<() => void> = [];
@@ -651,7 +728,7 @@ await t.test("real Pi/Larva/Nunc joint loop: persona switch/restore with adjacen
   const f = await fixture({
     extensions: [larvaExtensionPath],
     flagValues: [
-      ["larva-agent-persona-switch", "auto"],
+      ["larva-mode", "auto"],
       ["nunc-memory-tools", "true"],
     ],
     extras: [{
@@ -698,7 +775,7 @@ await t.test("real Pi/Larva/Nunc joint loop: persona switch/restore with adjacen
   new ModelRegistry(f.modelRuntime).registerProvider(wrapped);
   await f.runtime.session.setModel(model);
 
-  // Initial persona: synth-codex-primary
+  // Initial persona: synth-codex-primary (can_spawn: true)
   await f.runtime.session.prompt("/larva-persona synth-codex-primary");
 
   // Step 1: Write M1 under primary persona
@@ -709,14 +786,15 @@ await t.test("real Pi/Larva/Nunc joint loop: persona switch/restore with adjacen
   });
   assert(p1.ok);
 
-  // Turn 1: Prompt 1 sends with primary persona and M1
+  // Turn 1: Prompt 1 sends with primary persona, granted larva_subagent, and M1
   const settled1 = withTimeout(new Promise<void>(resolve => settledResolvers.push(resolve)), 15000, "Turn 1 settle timeout");
   await f.runtime.session.prompt("Prompt 1 under primary");
   await settled1;
 
   assert.equal(sendCount, 1);
   const wire1 = bodies[0]!;
-  assert(typeof wire1.instructions === "string" && wire1.instructions.includes("synth-codex-primary"));
+  assert(wireInstructions(wire1).includes("synth-codex-primary"));
+  assert(wireToolNames(wire1).includes("larva_subagent"), "Turn 1 must grant larva_subagent");
   assert.equal((wire1.input as unknown[]).filter(item => JSON.stringify(item).includes("Primary persona note M1")).length, 1);
 
   // Turn 2: Follow-up prompt under same primary persona and same M1 -> reuses receipt 1!
@@ -729,7 +807,7 @@ await t.test("real Pi/Larva/Nunc joint loop: persona switch/restore with adjacen
   assert.equal(adm2.estimator, "pi-usage-backed");
   assert.equal(adm2.estimateReason, "matching-receipt");
 
-  // Step 2: Persona switch to specialist AND overlapping M update to M2
+  // Step 2: Persona switch to specialist (can_spawn: false -> revoke) AND overlapping M update to M2
   await f.runtime.session.prompt("/larva-persona synth-codex-specialist");
   const v1 = surfaceRef.read(ctxRef);
   const p2 = surfaceRef.patch(ctxRef, {
@@ -745,7 +823,8 @@ await t.test("real Pi/Larva/Nunc joint loop: persona switch/restore with adjacen
 
   assert.equal(sendCount, 3);
   const wire3 = bodies[2]!;
-  assert(typeof wire3.instructions === "string" && wire3.instructions.includes("synth-codex-specialist"));
+  assert(wireInstructions(wire3).includes("synth-codex-specialist"));
+  assert(!wireToolNames(wire3).includes("larva_subagent"), "Turn 3 must revoke larva_subagent");
   assert.equal((wire3.input as unknown[]).filter(item => JSON.stringify(item).includes("Specialist persona note M2")).length, 1);
 
   // Check Nunc admission for Prompt 3: systemPrompt changed, so cannot reuse receipt 2!
@@ -763,7 +842,7 @@ await t.test("real Pi/Larva/Nunc joint loop: persona switch/restore with adjacen
   assert.equal(adm4.estimator, "pi-usage-backed");
   assert.equal(adm4.estimateReason, "matching-receipt");
 
-  // Step 3: Restore persona back to primary
+  // Step 3: Restore persona back to primary (can_spawn: true -> re-grant)
   await f.runtime.session.prompt("/larva-persona synth-codex-primary");
 
   // Turn 5: Prompt 5 sends under restored primary persona
@@ -773,7 +852,8 @@ await t.test("real Pi/Larva/Nunc joint loop: persona switch/restore with adjacen
 
   assert.equal(sendCount, 5);
   const wire5 = bodies[4]!;
-  assert(typeof wire5.instructions === "string" && wire5.instructions.includes("synth-codex-primary"));
+  assert(wireInstructions(wire5).includes("synth-codex-primary"));
+  assert(wireToolNames(wire5).includes("larva_subagent"), "Turn 5 must re-grant larva_subagent");
   assert.equal((wire5.input as unknown[]).filter(item => JSON.stringify(item).includes("Specialist persona note M2")).length, 1);
 
   // Reuses the earlier compatible receipt from Turn 2 (with deltaR covering Turns 3 and 4)!
@@ -800,7 +880,7 @@ await t.test("real Pi/Larva/Nunc: idle M, compact engine-to-native-terminal excl
   const f = await fixture({
     extensions: [larvaExtensionPath],
     flagValues: [
-      ["larva-agent-persona-switch", "auto"],
+      ["larva-mode", "auto"],
       ["nunc-memory-tools", "true"],
     ],
     extras: [{
@@ -888,7 +968,7 @@ await t.test("real Pi/Larva/Nunc: idle M, compact engine-to-native-terminal excl
   assert.equal(sendCount, 2);
   const idleBody = bodies[1]!;
   // Wire body instructions must have restored primary persona
-  assert(typeof idleBody.instructions === "string" && idleBody.instructions.includes("synth-codex-primary"));
+  assert(wireInstructions(idleBody).includes("synth-codex-primary"));
   assert.equal((idleBody.input as unknown[]).filter(item => JSON.stringify(item).includes("Persistent note across idle and reload")).length, 1);
 
   // Step 3: Maintenance freeze mutual exclusion THROUGH terminal
@@ -957,6 +1037,105 @@ await t.test("real Pi/Larva/Nunc: idle M, compact engine-to-native-terminal excl
   assert.equal(sendCount, 7);
 });
 
+await t.test("mid-conversation SystemMessage.sections updates and late post-freeze tool narrowing on Codex", async t => {
+  const admissions: AdmissionObservation[] = [];
+  const bodies: Record<string, unknown>[] = [];
+  let activeSection = "Section alpha initial";
+  let narrowLateTool = false;
+
+  const f = await fixture({
+    extensions: [larvaExtensionPath],
+    flagValues: [["larva-mode", "auto"]],
+    extras: [{
+      name: "sections-and-narrowing",
+      factory(pi) {
+        pi.events.on("nunc:admission", val => admissions.push(val as AdmissionObservation));
+        pi.on("context", event => {
+          const sectionMsg = {
+            role: "system",
+            content: "",
+            sections: { task_focus: activeSection },
+            timestamp: Date.now(),
+          };
+          const firstNonSystem = event.messages.findIndex(m => m.role !== "system");
+          const updated = firstNonSystem === -1
+            ? [...event.messages, sectionMsg]
+            : [...event.messages.slice(0, firstNonSystem), sectionMsg, ...event.messages.slice(firstNonSystem)];
+          return { messages: updated as typeof event.messages };
+        });
+        pi.on("before_provider_request", ({ payload }) => {
+          if (!narrowLateTool || !payload || typeof payload !== "object") return;
+          const record = payload as Record<string, unknown>;
+          const nextTools = Array.isArray(record.tools)
+            ? record.tools.filter((tool: any) => tool?.name !== "read")
+            : undefined;
+          const nextInput = Array.isArray(record.input)
+            ? record.input.map((item: any) => (
+              item && typeof item === "object" && (item.type === "additional_tools" || item.type === "tool_search_output") && Array.isArray(item.tools)
+                ? { ...item, tools: item.tools.filter((tool: any) => tool?.name !== "read") }
+                : item
+            ))
+            : undefined;
+          return {
+            ...record,
+            ...(nextTools ? { tools: nextTools } : {}),
+            ...(nextInput ? { input: nextInput } : {}),
+          };
+        });
+      },
+    }],
+  });
+  t.after(async () => {
+    await f.close();
+  });
+
+  const provider = openaiCodexProvider();
+  const model = provider.getModels().find(m => m.id === "gpt-6-astra")!;
+  assert(model);
+
+  const transport: typeof fetch = async (resource, init) => {
+    const request = new Request(resource, init);
+    const bytes = Buffer.from(await request.arrayBuffer());
+    const decoded = request.headers.get("content-encoding") === "zstd" ? zstdDecompressSync(bytes) : bytes;
+    const body = JSON.parse(decoded.toString("utf8")) as Record<string, unknown>;
+    bodies.push(body);
+    return codexSSE(model.id, "Section turn complete.");
+  };
+
+  const credential = oauthFixture();
+  await f.credentials.modify(model.provider, async () => credential);
+  const bound = { apiKey: credential.access, fetch: transport, transport: "sse" as const, maxRetries: 0 as const };
+  const nativeModel = (m: Model<any>): Model<"openai-codex-responses"> => ({ ...m, api: "openai-codex-responses" });
+  const wrapped: Provider = {
+    ...provider,
+    stream: (m, context, options) => provider.stream(nativeModel(m), context, { ...options, ...bound } as Parameters<typeof provider.stream>[2]),
+    streamSimple: (m, context, options) => provider.streamSimple(nativeModel(m), context, { ...options, ...bound }),
+  };
+  new ModelRegistry(f.modelRuntime).registerProvider(wrapped);
+  await f.runtime.session.setModel(model);
+
+  await f.runtime.session.prompt("/larva-persona synth-codex-primary");
+
+  await f.runtime.session.prompt("Turn 1 with initial section");
+  assert.equal(bodies.length, 1);
+  assert(wireInstructions(bodies[0]!).includes("Section alpha initial"));
+  assert(wireInstructions(bodies[0]!).includes("synth-codex-primary"));
+
+  activeSection = "Section beta updated";
+  narrowLateTool = true;
+  await f.runtime.session.prompt("Turn 2 with updated section and late tool narrowing");
+  assert.equal(bodies.length, 2);
+  const instr2 = wireInstructions(bodies[1]!);
+  assert(instr2.includes("Section beta updated"));
+  assert(!instr2.includes("Section alpha initial"));
+  assert(instr2.includes("synth-codex-primary"));
+  assert(!wireToolNames(bodies[1]!).includes("read"), "late post-freeze tool narrowing must remove read on the wire");
+
+  const main2 = admissions.filter(a => a.kind === "main").at(-1)!;
+  assert.equal(main2.outcome, "delegate");
+  assert.equal(main2.resolution, "resolved");
+});
+
 await t.test("actual Larva default persona cannot keep an unauthorized model after native RPC startup restore", { timeout: 90000 }, async t => {
   const { StockFixture } = await import(join(repository, "scripts/stock-driver.mjs"));
   const f = await new StockFixture().setup({ timeoutMs: 80000, compaction: { enabled: false } });
@@ -965,33 +1144,37 @@ await t.test("actual Larva default persona cannot keep an unauthorized model aft
   const cost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
   const authorized: Model<Api> = { id: "nunc-native", name: "nunc-native", provider: "groq", api: "openai-completions", baseUrl: f.endpoint, reasoning: false, input: ["text", "image"], contextWindow: 60000, maxTokens: 20000, cost };
   const other: Model<Api> = { id: "nunc-small", name: "nunc-small", provider: "groq", api: "openai-completions", baseUrl: f.endpoint, reasoning: false, input: ["text"], contextWindow: 52000, maxTokens: 12000, cost };
-  const mockCli = join(f.state, "mock-larva.mjs");
-  writeFileSync(mockCli, `const args = process.argv.slice(2);
-if (args[0] === "resolve") {
-  console.log(JSON.stringify({ data: { id: args[1], description: "Isolated default persona", prompt: "Synthetic default persona with a non-authorized model.", model: "groq/nunc-small", capabilities: {}, model_params: {}, can_spawn: true, spec_version: "0.1.0" } }));
-  process.exit(0);
-}
-if (args[0] === "list") {
-  console.log(JSON.stringify({ data: [{ id: "synth-other", description: "Isolated default persona", prompt: "Synthetic default persona with a non-authorized model.", model: "groq/nunc-small", capabilities: {}, model_params: {}, can_spawn: true, spec_version: "0.1.0" }] }));
-  process.exit(0);
-}
-process.exit(1);
-`);
-  chmodSync(mockCli, 0o755);
   const input = await liveFixture();
   input.mode = "controlled";
   input.target.stateRoot = join(f.state, "nunc-live-larva-startup-model");
   input.models = [{ provider: authorized.provider, id: authorized.id, contextWindow: authorized.contextWindow, maxTokens: authorized.maxTokens, baseUrl: authorized.baseUrl }];
   input.resolvedModels = [authorized];
-  input.overrides = [{ requirement: "stable-memory-larva", reason: "Actual read-only Larva defaultPersona differs from explicit CLI model", extension: larvaExtensionPath }];
+  input.overrides = [];
   input.effective = {
     source: "standalone-defaults", provider: authorized.provider, model: authorized.id, thinking: "off", transport: "sse",
     compaction: { enabled: false, reserveTokens: 36000, keepRecentTokens: 1 },
-    settings: { larva: { defaultPersona: "synth-other", cliArgv: [process.execPath, mockCli] } },
+    settings: {},
   };
+  const childLarvaHome = join(input.target.stateRoot, "home", ".larva");
+  mkdirSync(join(childLarvaHome, "personas"), { recursive: true, mode: 0o700 });
+  writeFileSync(join(childLarvaHome, "config.json"), JSON.stringify({
+    default_persona: "synth-other",
+    switch_mode: "auto",
+    subagent: { root_session_spawn: "persona" },
+  }), { mode: 0o600 });
+  writeFileSync(join(childLarvaHome, "personas", "synth-other.md"), [
+    "---",
+    "description: Isolated default persona",
+    "model: groq/nunc-small",
+    "thinking: off",
+    "can_spawn: true",
+    "---",
+    "Synthetic default persona with a non-authorized model.",
+    "",
+  ].join("\n"), { mode: 0o600 });
   const caseRoot = join(input.target.stateRoot, "c2");
   mkdirSync(join(caseRoot, "task", ".pi"), { recursive: true, mode: 0o700 });
-  writeFileSync(join(caseRoot, "task", ".pi", "settings.json"), JSON.stringify({ larva: { defaultPersona: "synth-other", cliArgv: [process.execPath, mockCli] } }), { mode: 0o600 });
+  writeFileSync(join(caseRoot, "task", ".pi", "settings.json"), JSON.stringify({}), { mode: 0o600 });
   const probePath = join(caseRoot, "probe-startup-model.mjs");
   writeFileSync(probePath, `import { writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -1003,7 +1186,7 @@ export default function (pi) {
 `);
   host = await openHost({
     repository, input, selection: input.scenarios[0]!, caseRoot, modelTargets: [authorized], deadline: Date.now() + 70000,
-    signal: t.signal, group: "native", testExtensions: [probePath],
+    signal: t.signal, group: "native", testExtensions: [larvaExtensionPath, probePath],
     controlledModels: { providers: { groq: { baseUrl: f.endpoint, apiKey: "isolated-nunc-fixture", models: [{ ...authorized, provider: undefined, cost: undefined }, { ...other, provider: undefined, cost: undefined }] } } },
   });
   const state = await host.command("get_state") as { model?: { provider?: string; id?: string } };

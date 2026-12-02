@@ -414,7 +414,9 @@ test("combined seam for all 4 native mapping families: stock Pi session tool loo
 
     spec = adapter.setup(transport);
     const cred = spec.isCodex ? oauthFixture() : undefined;
-    const bound = { apiKey: cred ? cred.access : "offline-key", fetch: transport, transport: "sse" as const, maxRetries: 0 as const };
+    // This oracle checks associations in a full native replay, not a vendor's
+    // continuation protocol (which may transmit only the unacknowledged tail).
+    const bound = { apiKey: cred ? cred.access : "offline-key", fetch: transport, transport: "sse" as const, maxRetries: 0 as const, disableContinuation: true };
     const wrapped: Provider = {
       ...spec.provider,
       stream: (m, ctx, opt) => spec.provider.stream(m as never, ctx, { ...opt, ...bound } as never),
@@ -504,19 +506,21 @@ test("negative matrix for all 4 native mapping families: both stream and streamS
       streamSimple: (m, ctx, opt) => spec.provider.streamSimple(m as never, ctx, { ...opt, ...bound } as never),
     };
 
-    let injectOrphan = false;
+    let invalid: "orphan" | "interrupted" | undefined;
     const f = await fixture({
       extras: [{
         name: `test-injector-${adapter.name}`,
         factory(pi) {
-          (pi as any).on("context", (event: { messages: unknown[] }) => {
-            if (!injectOrphan) return;
-            return {
-              messages: [
-                ...event.messages,
-                { role: "toolResult", toolCallId: "orphan-id", toolName: "read", isError: false, content: [{ type: "text", text: "orphan" }], timestamp: 10 },
-              ],
-            };
+          pi.on("context", event => {
+            if (!invalid) return;
+            const call = fauxToolCall("read", {}, { id: "interrupted-id" });
+            const result = { role: "toolResult" as const, toolCallId: invalid === "orphan" ? "orphan-id" : call.id,
+              toolName: "read", isError: false, content: [{ type: "text" as const, text: "result" }], timestamp: 12 };
+            return { messages: invalid === "orphan" ? [...event.messages, result] : [
+              ...event.messages, { ...fauxAssistantMessage(call, { stopReason: "toolUse" }),
+                api: spec.model.api, provider: spec.model.provider, model: spec.model.id },
+              { role: "user", content: "interruption before the result", timestamp: 11 }, result,
+            ] };
           });
         },
       }],
@@ -539,13 +543,13 @@ test("negative matrix for all 4 native mapping families: both stream and streamS
     assert.equal(a1?.stopReason, "stop");
     assert.equal(a1?.errorMessage, undefined);
 
-    // 2. Negative delivery: inject orphan tool result and verify local rejection with zero additional HTTP sends
-    injectOrphan = true;
-    await f.runtime.session.prompt("Negative prompt with orphan");
-    assert.equal(httpCalls, 1, `zero additional HTTP calls after invalid association rejection on ${adapter.name}`);
-    const a2 = f.runtime.session.messages.findLast(m => m.role === "assistant");
-    assert.equal(a2?.role, "assistant");
-    assert.equal(a2?.stopReason, "error");
-    assert.match(a2?.errorMessage || "", /Orphan|Nunc local INPUT/);
+    for (const scenario of ["orphan", "interrupted"] as const) {
+      invalid = scenario;
+      await f.runtime.session.prompt(`Negative prompt with ${scenario} batch`);
+      assert.equal(httpCalls, 1, `zero additional HTTP calls after ${scenario} rejection on ${adapter.name}`);
+      const stopped = f.runtime.session.messages.findLast(m => m.role === "assistant");
+      assert(stopped?.role === "assistant" && stopped.stopReason === "error");
+      assert.match(stopped.errorMessage ?? "", scenario === "orphan" ? /Orphan/ : /Unresolved tool calls: interrupted-id/);
+    }
   }
 });

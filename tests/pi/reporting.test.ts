@@ -178,7 +178,7 @@ test("detailsLines distinguishes no-model, unknown, uncapped none, and known zer
 });
 
 test("ContextSurface uncapped model marks extraction cap none rather than unknown", () => {
-  const uncapped = { ...model, api: "openai-codex-responses" as const };
+  const uncapped = { ...model, api: "openai-codex-responses" as const, compat: { supportsMaxOutputTokens: false } };
   const session = { getSessionId: () => "s", getLeafId: () => "l", getSessionFile: () => undefined, getBranch: () => [{ id: "l" }], buildContextEntries: () => [] };
   const ctx = { model: uncapped, sessionManager: session, getSystemPrompt: () => "sys" } as unknown as ExtensionContext;
   const memory = {
@@ -187,6 +187,7 @@ test("ContextSurface uncapped model marks extraction cap none rather than unknow
     delete: () => ({ ok: false as const, code: "invalid" as const, message: "no", view: memory.read() }),
   };
   const host = {
+    on() {},
     events: { on(_name: string, _fn: (value: unknown) => void) {}, emit(name: string, value: unknown) { if (name === "nunc:context-bind" && typeof value === "function") value(surface); } },
   };
   const surface = createContextSurface({
@@ -202,7 +203,7 @@ test("ContextSurface uncapped model marks extraction cap none rather than unknow
   assert.notEqual(view.current.budget.extractionInputLimit, null);
   const none = capLabel(view.current.budget.extractionOutputCapKnown, view.current.budget.extractionOutputCapTokens, view.current.model === null);
   assert.equal(none, "none");
-  const capped = surface.read({ ...ctx, model: { ...model, api: "openai-responses" } });
+  const capped = surface.read({ ...ctx, model: { ...model, api: "openai-codex-responses" } });
   assert.equal(capped.current.budget.extractionOutputCapKnown, false);
   assert.equal(capped.current.budget.extractionOutputCapTokens, null);
   assert.equal(capped.current.budget.extractionOutputDesiredTokens, 8192);

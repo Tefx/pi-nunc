@@ -7,9 +7,9 @@ import { xaiProvider } from "@earendil-works/pi-ai/providers/xai";
 import { estimateContextTokens, estimateTextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { ModelRegistry, type InlineExtension } from "@earendil-works/pi-coding-agent";
 import { EngineError } from "../../src/engine/validation.js";
-import { SYNTHETIC_LAST_USER_APPEND, SYNTHETIC_LAST_USER_APPEND_B } from "../../src/pi/payload.js";
+import { applyLastUserTextAppend, SYNTHETIC_LAST_USER_APPEND, SYNTHETIC_LAST_USER_APPEND_B } from "./append-fixture.js";
 import {
-  applyLastUserTextAppend, authorizePayload, classifyPayloadChange, jsonView, lastUserTextAppend, payloadMode,
+  authorizePayload, classifyPayloadChange, jsonView, lastUserTextAppend, payloadMode,
 } from "../../src/pi/payload.js";
 import { model } from "../engine/fixtures.js";
 import { responsesSSE, fixture } from "./fixtures.js";
@@ -108,6 +108,7 @@ test("last-user append wraps Completions string content and Responses array pref
   const delta = authorize(responses, added.payload);
   assert(delta.categories.includes("input"));
   assert.equal(delta.imagesAdded, 0);
+  assert.equal(delta.append.ok, true);
 
   const twice = applyLastUserTextAppend(wrapped.payload, SYNTHETIC_B);
   assert.equal(twice.changed, true);

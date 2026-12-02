@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { openrouterProvider } from "@earendil-works/pi-ai/providers/openrouter";
 import { ModelRegistry } from "@earendil-works/pi-coding-agent";
-import type { Api, Model } from "@earendil-works/pi-ai";
+import type { Model } from "@earendil-works/pi-ai";
 import { fixture } from "./fixtures.js";
 import { answer } from "../engine/fixtures.js";
 import { requestTokens, textTokens } from "../../src/engine/accounting.js";
@@ -19,13 +19,13 @@ for (const [output, metadata] of [["auto", undefined], [8192, undefined], ["auto
   } }] });
   t.after(() => f.close());
   const registry = new ModelRegistry(f.modelRuntime), native = openrouterProvider();
-  const model: Model<Api> = { id: "guarded-defaults", name: "Controlled native serializer", provider: "openrouter", api: "openai-completions", baseUrl: "https://openrouter.ai/api/v1", reasoning: false, input: ["text"], contextWindow: 50000, maxTokens: 32768, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
+  const model: Model<"openai-completions"> = { id: "guarded-defaults", name: "Controlled native serializer", provider: "openrouter", api: "openai-completions", baseUrl: "https://openrouter.ai/api/v1", reasoning: false, input: ["text"], contextWindow: 50000, maxTokens: 32768, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
   await f.credentials.modify("openrouter", async () => ({ type: "api_key", key: "fictional-offline-key" }));
   const bodies: Record<string, unknown>[] = [], contexts: Parameters<typeof requestTokens>[0][] = [];
   registry.registerProvider({ ...native, getModels: () => [model], stream: (selected, context, options) => {
     contexts.push(structuredClone(context));
     assert.equal(selected.api, "openai-completions");
-    return native.stream({ ...selected, api: "openai-completions" }, context, { ...options, fetch: async (_resource, init) => {
+    return native.stream<"openai-completions">({ ...(selected as Model<"openai-completions">) }, context, { ...options, fetch: async (_resource, init) => {
       const body = JSON.parse(String(init?.body)) as Record<string, unknown>; bodies.push(body);
       assert.equal(Object.hasOwn(body, "metadata"), false, "No omitted metadata object exists in the native request");
       const patch = JSON.stringify({ add: [{ key: "material", text: "Alice owns the blue house." }], remove: [], priority: ["material"], required: ["material"] });
@@ -34,7 +34,7 @@ for (const [output, metadata] of [["auto", undefined], [8192, undefined], ["auto
         { id: "controlled", object: "chat.completion.chunk", model: model.id, choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 100, completion_tokens: 40, total_tokens: 140 } },
       ];
       return new Response(chunks.map(c => `data: ${JSON.stringify(c)}\n\n`).join("") + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
-    } } as Parameters<typeof native.stream>[2]);
+    } } as Parameters<typeof native.stream<"openai-completions">>[2]);
   } });
   await f.runtime.session.setModel(model);
   const manager = f.runtime.session.sessionManager;

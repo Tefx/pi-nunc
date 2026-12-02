@@ -1,17 +1,62 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
-import { isDeepStrictEqual } from "node:util";
-import { createAssistantMessageEventStream, getCurrentSystemPrompt, getCurrentTools, getInitialSystemMessage, normalizeContext, type Api, type AssistantMessage, type Context, type Model, type Provider, type SimpleStreamOptions, type SystemMessage, type TranscriptContext } from "@earendil-works/pi-ai";
-import type { ExtensionAPI, ExtensionContext, ModelRegistry } from "@earendil-works/pi-coding-agent";
-import type { MechanicalFallbackInfo, Complete, EngineConfig, Memory, ActiveEntry } from "../engine/index.js";
+import { isDeepStrictEqual, types } from "node:util";
+import { createAssistantMessageEventStream, getCurrentSystemPrompt, getCurrentTools, getInitialSystemMessage, InMemoryCredentialStore, lazyStream, normalizeContext, type Api, type AssistantMessage, type Context, type Model, type Provider, type SimpleStreamOptions, type SystemMessage, type TranscriptContext } from "@earendil-works/pi-ai";
+import { ModelRuntime, type ExtensionAPI, type ExtensionContext, type ModelRegistry } from "@earendil-works/pi-coding-agent";
+import { validateInterruptedToolBatch, type MechanicalFallbackInfo, type Complete, type EngineConfig, type Memory } from "../engine/index.js";
 import { inputLimit, isSystemMessage, mainAdmissionLimit, memoryTokens, messageTokens, outputFloor, requestTokens, textTokens, usableAssistantUsageTokens } from "../engine/accounting.js";
 import { renderMemoryWithFallback } from "../engine/memory.js";
 import { carrierIndexIn, isNuncCarrier, peekMemoryAnchor } from "./projection.js";
-import { EngineError, integer, legalCuts, record } from "../engine/validation.js";
-import { omitsRouteOutputCap } from "../engine/pi-model.js";
-import { authorizePayload, classifyPayloadChange, codexSystemInstructionRewrite, jsonView, lastUserTextAppend, outputCapPaths, outputCapState, payloadMode, type PayloadObservation } from "./payload.js";
+import { EngineError, engineErrorCode, integer, record } from "../engine/validation.js";
+import { omitsRouteOutputCap, recordMaintenanceWireOutputCap } from "../engine/pi-model.js";
+import { authorizePayload, jsonView, outputCapPaths, type PayloadObservation } from "./payload.js";
 
-type Installation = { wrapper: Provider; original?: Provider; legacy?: NonNullable<ReturnType<ModelRegistry["getRegisteredProviderConfig"]>> };
+type Installation = {
+  wrapper: Provider;
+  original: Provider | undefined;
+  legacy: ReturnType<ModelRegistry["getRegisteredProviderConfig"]>;
+  owners: Map<Admission, ExtensionContext>;
+};
+// The registered wrapper witnesses runtime identity even across two public
+// ModelRegistry facades. No access to the registry's private runtime is needed.
+const interposer = Symbol.for("pi-nunc.provider-interposer.v1");
+function installedInterposer(provider: Provider | undefined): Installation | undefined {
+  if (!provider || !(interposer in provider)) return;
+  const entry = (provider as Provider & { [interposer]: Installation })[interposer];
+  if (entry.wrapper === provider) return entry;
+}
+
+function declarativeHeaders(legacy: Installation["legacy"]) {
+  const models = legacy?.models?.filter(model => (model.type ?? "chat") === "chat" && Object.keys(model.headers ?? {}).length);
+  if (!models?.length) return;
+  // Registering a native provider removes Pi's declarative layer. Resolve its
+  // per-model headers with the public runtime in isolation: no real credentials,
+  // disk configuration, network, or custom auth/stream hooks in this resolver.
+  const provider = "nunc-header-resolution";
+  const apiKey = "nunc-header-resolution";
+  let resolver: Promise<ModelRuntime> | undefined;
+  const modelIds = new Set(models.map(model => model.id));
+  return (model: Model<Api>, context: Context | TranscriptContext, options: Parameters<Provider["stream"]>[2],
+    send: (model: Model<Api>, context: Context | TranscriptContext, options: Parameters<Provider["stream"]>[2]) => ReturnType<Provider["stream"]>) => {
+    if (!modelIds.has(model.id)) return send(model, context, options);
+    return lazyStream(model, async () => {
+      resolver ??= ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null, refreshOnCreate: false }).then(runtime => {
+        runtime.registerProvider(provider, { ...(legacy?.api ? { api: legacy.api } : {}),
+          baseUrl: "https://invalid.example", apiKey, models });
+        return runtime;
+      });
+      const runtime = await resolver;
+      options?.signal?.throwIfAborted();
+      const resolved = await runtime.getAuth({ ...model, provider }, { apiKey,
+        ...(options?.env ? { env: options.env } : {}), ...(options?.signal ? { signal: options.signal } : {}) });
+      if (!resolved) throw new EngineError("CONFIG", "Declarative model headers could not be resolved");
+      const headers = new Map(Object.entries(resolved.auth.headers ?? {}).map(([key, value]) => [key.toLowerCase(), [key, value]]));
+      for (const [key, value] of Object.entries(options?.headers ?? {})) headers.set(key.toLowerCase(), [key, value]);
+      return send(model, context, { ...options, headers: Object.fromEntries(headers.values()) });
+    }, undefined, options?.signal);
+  };
+}
+
 type CallRecord = {
   context: Context | TranscriptContext;
   effectiveContext?: Context | TranscriptContext | undefined;
@@ -143,7 +188,8 @@ function hasCoupledThinkingBudget(body: unknown): boolean {
   if (!record(body)) return false;
   const positive = (v: unknown) => typeof v === "number" && v > 0;
   const thinking = record(body.thinking) ? body.thinking : {};
-  if (positive(thinking.budget_tokens)) return true;
+  if (positive(thinking.budget_tokens) || record(body.additionalModelRequestFields) &&
+      record(body.additionalModelRequestFields.thinking) && positive(body.additionalModelRequestFields.thinking.budget_tokens)) return true;
   for (const container of [body, thinking]) {
     if (["thinking_budget", "thinking_token_budget", "thinking_budget_tokens"].some(key => positive(container[key]))) return true;
   }
@@ -171,9 +217,11 @@ function cloneWithOutputCap(body: unknown, cap: number): unknown {
   return next;
 }
 
+type MaintenanceScope = { request: Parameters<Complete>[0]; used: boolean; wireOutputCap?: number | null };
+
 /** Admission owns no session or queue mutations. Captured native transport owns I/O. */
 export class Admission {
-  private readonly maintenance = new AsyncLocalStorage<{ request: Parameters<Complete>[0]; used: boolean }>();
+  private readonly maintenance = new AsyncLocalStorage<MaintenanceScope>();
   /** One delegated request: same Context/model/signal/mode, each wrapper visited at most once as inner pass-through. */
   private readonly call = new AsyncLocalStorage<CallRecord>();
   private readonly installed = new Map<string, Installation>();
@@ -214,7 +262,9 @@ export class Admission {
     }));
     if (candidates.size !== 1) return;
     const binding = [...candidates][0]!;
-    if (binding.sessionId !== options.sessionId || binding.signal !== options.signal || !isDeepStrictEqual(binding.model, model)) return;
+    if (binding.sessionId !== options.sessionId || binding.signal !== options.signal ||
+        !(isDeepStrictEqual(binding.model, model) || binding.model.api === "pi-virtual" &&
+          binding.model.id === ctx.model?.id && binding.model.provider === ctx.model.provider)) return;
     if (!this.matchesProjection(context, binding)) return;
     for (const m of binding.messages) {
       this.activeProjections.delete(m);
@@ -226,58 +276,115 @@ export class Admission {
   }
   private matchesProjection(context: Context | TranscriptContext, binding: BoundProjection): boolean {
     if (context.messages.length === binding.messages.length && context.messages.every((message, i) =>
-      binding.identities.has(binding.messages[i]!) ? message === binding.messages[i]
-        : isDeepStrictEqual(jsonView(message), binding.convertedSnapshots[i]))) {
-      return true;
+      matches(message, i))) return true;
+    let i = 0;
+    for (const message of context.messages) {
+      if (isSystemMessage(message)) continue;
+      while (i < binding.messages.length && isSystemMessage(binding.messages[i]!)) i++;
+      if (i === binding.messages.length || !matches(message, i++)) return false;
     }
-    const contextConv = context.messages.filter(m => !isSystemMessage(m));
-    const bindingConv = binding.messages.filter(m => !isSystemMessage(m));
-    if (contextConv.length === bindingConv.length && contextConv.every((message, i) =>
-      binding.identities.has(bindingConv[i]!) ? message === bindingConv[i]
-        : isDeepStrictEqual(jsonView(message), binding.convertedSnapshots[binding.messages.indexOf(bindingConv[i]!)]))) {
-      return true;
+    while (i < binding.messages.length && isSystemMessage(binding.messages[i]!)) i++;
+    return i === binding.messages.length;
+
+    function matches(message: Context["messages"][number], index: number): boolean {
+      const original = binding.messages[index]!;
+      return binding.identities.has(original) ? message === original : isDeepStrictEqual(jsonView(message), binding.convertedSnapshots[index]);
     }
-    return false;
   }
   private readonly rejected = new Map<string, AbortSignal>();
-  constructor(private readonly pi: ExtensionAPI, private readonly config: (ctx: ExtensionContext, model: Model<Api>) => EngineConfig, private readonly onLayout?: (event: AdmissionLayoutEvent) => void) {}
+  constructor(private readonly pi: ExtensionAPI, private readonly config: (ctx: ExtensionContext, model: Model<Api>) => EngineConfig, private readonly onLayout?: (event: AdmissionLayoutEvent) => void) {
+    // Pi retains its pre-interposer Context, not our resolved/authorized request.
+    // The decision event offers no means to substitute the authorized Context.
+    pi.on?.("cache_warming_decision", () => ({ action: "stop" }));
+  }
 
   complete(call: Complete): Complete {
     return request => {
       // ModelRuntime normalization retains this array identity, including for
       // legacy prompt/tools and empty transcripts.
       const normalized = { ...request, context: normalizeContext(request.context) };
-      return this.maintenance.run({ request: normalized, used: false }, () => call(normalized));
+      const scope: MaintenanceScope = { request: normalized, used: false };
+      return this.maintenance.run(scope, async () => {
+        const response = await call(normalized);
+        const cap = scope.wireOutputCap;
+        if (cap !== undefined && record(response) && response.role === "assistant") recordMaintenanceWireOutputCap(response, cap);
+        return response;
+      });
     };
   }
   ensure(ctx: ExtensionContext): void {
     if (!ctx.model) return;
-    const id = ctx.model.provider;
+    // Pi routes before the context hook, but exposes the virtual selection in
+    // ExtensionContext. A router may select any physical model in the catalog.
+    const ids = ctx.model.api === "pi-virtual"
+      ? new Set(ctx.modelRegistry.getAll().filter(model => model.api !== "pi-virtual" && ctx.modelRegistry.hasConfiguredAuth(model)).map(model => model.provider))
+      : [ctx.model.provider];
+    for (const id of ids) this.install(ctx, id);
+  }
+  private install(ctx: ExtensionContext, id: string): void {
+    const registry = ctx.modelRegistry;
+    const original = registry.getRegisteredNativeProvider(id);
     const previous = this.installed.get(id);
-    if (previous && ctx.modelRegistry.getRegisteredNativeProvider(id) === previous.wrapper) return;
-    // Another public registration replaced us. Capture its current registration;
-    // never restore a stale predecessor over a later owner's provider.
-    const delegate = ctx.modelRegistry.getProvider(id);
+    const existing = installedInterposer(original);
+    if (existing) {
+      if (previous && previous !== existing) { previous.owners.delete(this); this.invalidateUsage(); }
+      existing.owners.set(this, ctx);
+      this.installed.set(id, existing);
+      return;
+    }
+    // A public registration displaced the interposer. Reuse its participants,
+    // but capture the new native registration for dispatch and restoration.
+    const delegate = registry.getProvider(id);
     if (!delegate) throw new EngineError("CONFIG", `Provider unavailable: ${id}`);
-    if (previous) this.invalidateUsage();
-    const original = ctx.modelRegistry.getRegisteredNativeProvider(id);
-    const legacy = ctx.modelRegistry.getRegisteredProviderConfig(id);
+    const legacy = registry.getRegisteredProviderConfig(id);
+    const owners = previous?.owners ?? new Map<Admission, ExtensionContext>();
+    const dispatch = (model: Model<Api>, context: Context | TranscriptContext, options: Parameters<Provider["stream"]>[2], simple: boolean) => {
+      const sessionId = options && "sessionId" in options ? options.sessionId : undefined;
+      for (const [owner, current] of owners) {
+        if (simple ? options?.signal && options.signal === current.signal && sessionId === current.sessionManager.getSessionId()
+          : owner.matchesMaintenance(context)) {
+          return owner.dispatch(current, wrapper, delegate, model, context, options, simple, Boolean(legacy?.streamSimple));
+        }
+      }
+      // An independent SDK call (or a wrapper retained after shutdown) has no
+      // session ownership. Do not guess which session should admit or log it.
+      const normalized = normalizeContext(context);
+      if (owners.size === 1) owners.keys().next().value?.observe({ kind: "unknown", outcome: "delegate" });
+      return simple ? delegate.streamSimple(model, normalized, options as SimpleStreamOptions) : delegate.stream(model, normalized, options);
+    };
+    const headers = declarativeHeaders(legacy);
+    const dispatchWithHeaders = (model: Model<Api>, context: Context | TranscriptContext, options: Parameters<Provider["stream"]>[2], simple: boolean) =>
+      headers ? headers(model, context, options, (m, c, o) => dispatch(m, c, o, simple)) : dispatch(model, context, options, simple);
     const wrapper: Provider = {
       ...delegate,
-      stream: (model, context, options) => this.dispatch(ctx, wrapper, delegate, model, context, options, false, Boolean(legacy?.streamSimple)),
-      streamSimple: (model, context, options) => this.dispatch(ctx, wrapper, delegate, model, context, options, true, Boolean(legacy?.streamSimple)),
+      stream: (model, context, options) => dispatchWithHeaders(model, context, options, false),
+      streamSimple: (model, context, options) => dispatchWithHeaders(model, context, options, true),
     };
-    this.installed.set(id, { wrapper, ...(original ? { original } : {}), ...(legacy ? { legacy } : {}) });
-    this.pi.registerProvider(wrapper);
+    const entry = { wrapper, original, legacy, owners };
+    Object.defineProperty(wrapper, interposer, { value: entry });
+    registry.registerProvider(wrapper);
+    owners.set(this, ctx);
+    for (const owner of owners.keys()) {
+      if (previous) owner.invalidateUsage();
+      owner.installed.set(id, entry);
+    }
   }
-  close(ctx: ExtensionContext): void {
+  close(_ctx: ExtensionContext): void {
     for (const [id, entry] of this.installed) {
-      if (ctx.modelRegistry.getRegisteredNativeProvider(id) !== entry.wrapper) continue;
-      if (entry.original) this.pi.registerProvider(entry.original);
-      else if (entry.legacy) { this.pi.unregisterProvider(id); ctx.modelRegistry.registerProvider(id, entry.legacy); }
-      else this.pi.unregisterProvider(id);
+      const registry = entry.owners.get(this)?.modelRegistry;
+      entry.owners.delete(this);
+      if (entry.owners.size || registry?.getRegisteredNativeProvider(id) !== entry.wrapper) continue;
+      if (entry.original) registry.registerProvider(entry.original);
+      else {
+        registry.unregisterProvider(id);
+        if (entry.legacy) registry.registerProvider(id, entry.legacy);
+      }
     }
     this.installed.clear(); this.rejected.clear(); this.cancelledRun = false; this.invalidateUsage();
+  }
+  private matchesMaintenance(context: Context | TranscriptContext): boolean {
+    const request = this.maintenance.getStore()?.request;
+    return request !== undefined && (request.context === context || request.context.messages === context.messages);
   }
   /** Only errors constructed here are candidates for cancellation precedence. */
   finalized(message: AssistantMessage): AssistantMessage | undefined {
@@ -426,14 +533,14 @@ export class Admission {
     };
   }
   private remember(receipt: MainReceipt): void {
-    const dup = this.receipts.findIndex(existing => existing.rCount === receipt.rCount && existing.systemPrompt === receipt.systemPrompt && isDeepStrictEqual(existing.model, receipt.model) && isDeepStrictEqual(existing.tools, receipt.tools));
+    const dup = this.receipts.findIndex(existing => isDeepStrictEqual(existing, receipt));
     if (dup >= 0) this.receipts.splice(dup, 1);
     this.receipts.push(receipt);
     while (this.receipts.length > MAIN_RECEIPT_LIMIT) this.receipts.shift();
   }
-  private watchCompletion(stream: { result: () => Promise<AssistantMessage> }, snapshot: MainSnapshot): void {
+  private watchCompletion(stream: { result: () => Promise<AssistantMessage> }, snapshot: MainSnapshot, stillOwned: () => boolean): void {
     void stream.result().then(message => {
-      if (snapshot.generation !== this.generation || !snapshot.payloadBound) return;
+      if (snapshot.generation !== this.generation || !snapshot.payloadBound || !stillOwned()) return;
       if (!this.assistantUsageUsable(message, snapshot.model)) return;
       const response = this.responseView(message);
       if (snapshot.cleanupAnchor) this.lastSentMemory = snapshot.cleanupAnchor;
@@ -569,10 +676,7 @@ export class Admission {
 
   private enter(ctx: ExtensionContext, wrapper: Provider, delegate: Provider, model: Model<Api>, context: Context | TranscriptContext, options: SimpleStreamOptions | Parameters<Provider["stream"]>[2], simple: boolean, legacyStream: boolean, binding?: BoundProjection) {
     const scope = this.maintenance.getStore();
-    const matchesMaintenanceContext = scope && (
-      scope.request.context === context ||
-      scope.request.context.messages === context.messages
-    );
+    const matchesMaintenanceContext = this.matchesMaintenance(context);
     const ownedMaintenance = !simple && scope && !scope.used && matchesMaintenanceContext &&
       scope.request.signal === options?.signal && scope.request.outputTokens === options?.maxTokens &&
       scope.request.model.id === model.id && scope.request.model.provider === model.provider;
@@ -592,6 +696,7 @@ export class Admission {
     let clampInput: ((payload: unknown, growth: number) => number) | undefined;
     let clampConfig: EngineConfig | undefined;
     let projection: AdmissionLayoutEvent["projection"];
+    let delegated = false;
     let effectiveContext = normalizeContext(context);
     try {
       if (kind === "unknown") {
@@ -610,20 +715,21 @@ export class Admission {
       if (legacyStream) throw new EngineError("CONFIG", "Legacy stream overrides are unsupported; select a native Provider without a legacy stream override");
       if (model.samplingParams && Object.keys(model.samplingParams).length || model.samplingParamsByThinkingLevel && Object.keys(model.samplingParamsByThinkingLevel).length || options?.samplingParams && Object.keys(options.samplingParams).length) throw new EngineError("CONFIG", "Raw sampling payload overrides are unsupported");
       if (kind === "maintenance" && !ownedMaintenance) throw new EngineError("INPUT", "Nunc maintenance request already used or changed binding");
+      // The wire validator checks shape and associations in replay order.
+      // The archival legalCuts scan would count calls in assistants Pi skips.
+      validateInterruptedToolBatch(context.messages);
       if (kind === "main") {
         // Stock TUI flushes its compaction queue even after Escape. Reject any
         // resulting request until this run settles; leave scheduling/UI to Pi.
         if (this.cancelledRun) throw new EngineError("CANCELLED", "User cancelled native maintenance; no main transport before run settlement");
-        if (ctx.model?.id !== model.id || ctx.model.provider !== model.provider) throw new EngineError("CONFIG", "Selected model does not match the current session model");
+        if (model.api === "pi-virtual" || ctx.model?.api !== "pi-virtual" &&
+            (ctx.model?.id !== model.id || ctx.model.provider !== model.provider)) throw new EngineError("CONFIG", "Selected model does not match the current session model");
         const config = this.config(ctx, model);
         const currentTools = getCurrentTools(effectiveContext.messages);
         // Keep stock Pi output sizing. outputTokens reports an upper bound;
         // nativeOutputReserve is admission headroom, not a simultaneous output cap.
         if (options?.maxTokens !== undefined) throw new EngineError("CONFIG", "Main maxTokens overrides are unsupported; use stock model defaults");
         outputTokens = config.main.outputTokens;
-        // Validate projected media/blocks/associations, without inventing source IDs.
-        const conversationMessages = context.messages.filter(m => !isSystemMessage(m));
-        if (conversationMessages.length) legalCuts(conversationMessages.map((m, i) => ({ entryId: String(i), sourceRole: m.role as ActiveEntry["sourceRole"], messages: [m] })));
         if (!model.input.includes("image") && context.messages.some(m => Array.isArray(m.content) && m.content.some(b => b.type === "image"))) throw new EngineError("UNSUPPORTED_INPUT", "Current model does not support images");
         if ("systemPrompt" in context && context.systemPrompt !== undefined && typeof context.systemPrompt !== "string") throw new EngineError("INPUT", "System prompt must be a string or undefined");
 
@@ -663,7 +769,7 @@ export class Admission {
           const body = record(payload) ? payload : {};
           const size = (value: unknown) => value === undefined ? 0 : JSON.stringify(value).length;
           const googleConfig = record(body.config) ? body.config : {};
-          const chars = ["messages", "input", "contents", "system", "instructions", "systemInstruction", "tools", "functions"]
+          const chars = ["messages", "input", "contents", "context", "system", "instructions", "system_instruction", "systemInstruction", "tools", "toolConfig", "functions"]
             .reduce((n, key) => n + size(body[key]), 0)
             + ["systemInstruction", "tools", "functions"].reduce((n, key) => n + size(googleConfig[key]), 0);
           return Math.max(estimateTokens, chars) + config.main.extraInputTokens
@@ -719,7 +825,7 @@ export class Admission {
             generation: this.generation,
             payloadBound: true,
             ...(binding && deliveredMemoryIndex !== undefined && selected.hasM ? (() => {
-              const anchor = peekMemoryAnchor(ctx.sessionManager.getSessionId());
+              const anchor = peekMemoryAnchor(ctx.sessionManager.getSessionId(), ctx.sessionManager);
               return anchor?.content === renderMemoryWithFallback(binding.memory.slots, binding.mechanicalFallback) && anchor.prefixEntryIds.length
                 ? { cleanupAnchor: { sessionId: ctx.sessionManager.getSessionId(), memory: structuredClone(binding.memory), prefixEntryIds: anchor.prefixEntryIds } }
                 : {};
@@ -749,6 +855,8 @@ export class Admission {
       // Pi composes before_provider_request in load order and returns the current
       // payload object when handlers return undefined. Compare JSON bytes, not
       // prototypes; re-check only capacity-relevant growth/output/illegal fields.
+      const stillOwned = () => this.generation === generation && this.installed.get(model.provider) === installation &&
+        ctx.modelRegistry.getRegisteredNativeProvider(model.provider) === wrapper;
       let payloadObserved = false;
       const forwarded = { ...options, onPayload: async (payload: unknown, selected: Model<Api>) => {
         payloadObserved = true;
@@ -759,57 +867,45 @@ export class Admission {
           const before = jsonView(payload);
           const replacement = await onPayload?.(payload, selected);
           options?.signal?.throwIfAborted();
-          if (this.generation !== generation || this.installed.get(model.provider) !== installation || ctx.modelRegistry.getRegisteredNativeProvider(model.provider) !== wrapper) {
+          if (!stillOwned()) {
             throw new EngineError("CANCELLED", "Request ownership changed during payload preparation");
           }
           const final = replacement === undefined ? payload : replacement;
-          const after = jsonView(final);
-          const cap = outputCapState(after);
-          budgetObservation.outputCapTokens = cap.kind === "value" ? cap.value : null;
-          const delta = classifyPayloadChange(before, after, payloadMode(before, after, replacement, payload), kind === "maintenance" && ["google-vertex", "google-generative-ai"].includes(selected.api));
-          if (snapshot && delta.categories.some(c => c !== "output")) snapshot.payloadBound = false;
-          const rewrite = kind === "main" ? codexSystemInstructionRewrite(selected, before, after) : { ok: false } as const;
-          const append = rewrite.ok ? rewrite.append : lastUserTextAppend(before, after);
-          observation = rewrite.ok
-            ? { mode: delta.mode, categories: delta.categories, transform: "codex-system-instructions" }
-            : append.ok ? { mode: delta.mode, categories: delta.categories, transform: "last-user-text-append" }
-            : { mode: delta.mode, categories: delta.categories };
-          const chargedTokens = Math.max(delta.grewTokens, delta.inputGrewTokens, append.ok ? append.addedTokens : 0, rewrite.ok ? rewrite.addedTokens : 0);
-          const payloadGrowth = {
-            grewTokens: delta.grewTokens,
-            inputGrewTokens: delta.inputGrewTokens,
-            chargedTokens,
-            append: append.ok,
-            ...(append.ok ? { addedTokens: append.addedTokens, addedText: append.addedText } : {}),
-          };
-          finalInputTokens = inputTokens! + chargedTokens;
-          if (budgetObservation.plannedInputLimit !== undefined) budgetObservation.inputExceededPlan = finalInputTokens > budgetObservation.plannedInputLimit;
-          layout = { ctx, model, context: effectiveContext, payloadGrowth, initialMetadataTokens, ...(projection ? { projection } : {}) };
-          authorizePayload({ model: selected, uncapped: omitsRouteOutputCap(selected, ctx.modelRegistry), delta, before, after: final, inputTokens: inputTokens!, inputLimit: limit!, enforceInputLimit, authorizedOutput: outputTokens!, context: effectiveContext, allowSystemInstructionRewrite: kind === "main", allowGoogleMaintenanceJsonSchema: kind === "maintenance" });
-          // Authorization must see hook mutations before any output-only mitigation.
-          let sent = final;
-          if (kind === "main" && clampConfig && clampInput && !omitsRouteOutputCap(model, ctx.modelRegistry) && cap.kind === "value" && !hasCoupledThinkingBudget(after)) {
-            const prior = record(before) ? before : {};
-            const next = record(after) ? after : {};
-            const growthChars = Object.keys(next).reduce((sum, key) => sum + Math.max(0,
-              (JSON.stringify(next[key]) ?? "").length - (JSON.stringify(prior[key]) ?? "").length), 0);
-            const conservativeInput = clampInput(before, Math.max(chargedTokens, growthChars));
-            const reserve = model.contextWindow - clampConfig.triggerTokens;
-            const safeFloor = Math.min(cap.value, Math.max(outputFloor(model), reserve, Math.min(32768, Math.floor(model.contextWindow * 0.25))));
-            const remaining = Math.floor(model.contextWindow - conservativeInput - clampConfig.main.safetyTokens);
-            if (conservativeInput + cap.value > model.contextWindow && remaining >= safeFloor) {
-              const desiredCap = Math.max(safeFloor, remaining);
-              sent = cloneWithOutputCap(final, desiredCap);
-              budgetObservation.outputCapTokens = desiredCap;
-            }
-          }
-          this.observe({ kind, outcome: "delegate", ...budgetObservation, inputTokens: finalInputTokens, inputLimit: limit!, outputTokens: outputTokens!, payload: observation }, layout);
-          return sent === final ? replacement : sent;
+          const uncapped = omitsRouteOutputCap(selected, ctx.modelRegistry);
+          let clampTo: number | undefined;
+          authorizePayload({ model: selected, uncapped, before, after: final, replacement: { value: replacement, original: payload },
+            inputTokens: inputTokens!, inputLimit: limit!, enforceInputLimit, authorizedOutput: outputTokens!, context: effectiveContext,
+            allowSystemInstructionRewrite: kind === "main", allowGoogleMaintenanceJsonSchema: kind === "maintenance",
+            inspect: ({ delta, observation: payloadObservation, append, chargedTokens, body }) => {
+              const cap = delta.outputAfter;
+              budgetObservation.outputCapTokens = cap ?? null;
+              if (snapshot && delta.categories.some(c => c !== "output")) snapshot.payloadBound = false;
+              observation = payloadObservation;
+              layout = { ...layout, payloadGrowth: {
+                grewTokens: delta.grewTokens, inputGrewTokens: delta.inputGrewTokens, chargedTokens, append: append.ok,
+                ...(append.ok ? { addedTokens: append.addedTokens, addedText: append.addedText } : {}),
+              } };
+              finalInputTokens = inputTokens! + chargedTokens;
+              if (budgetObservation.plannedInputLimit !== undefined) budgetObservation.inputExceededPlan = finalInputTokens > budgetObservation.plannedInputLimit;
+              if (kind !== "main" || !clampConfig || !clampInput || uncapped || cap === undefined || hasCoupledThinkingBudget(body)) return;
+              const conservativeInput = clampInput(before, Math.max(chargedTokens, delta.grewChars));
+              const reserve = model.contextWindow - clampConfig.triggerTokens;
+              const safeFloor = Math.min(cap, Math.max(outputFloor(model), reserve, Math.min(32768, Math.floor(model.contextWindow * 0.25))));
+              const remaining = Math.floor(model.contextWindow - conservativeInput - clampConfig.main.safetyTokens);
+              if (conservativeInput + cap > model.contextWindow && remaining >= safeFloor) clampTo = remaining;
+            },
+          });
+          // Record only the authorized wire cap, not the initial planning estimate.
+          if (ownedMaintenance) scope.wireOutputCap = budgetObservation.outputCapTokens ?? null;
+          // Apply output-only mitigation only to a hook result that passed authorization.
+          if (clampTo !== undefined) budgetObservation.outputCapTokens = clampTo;
+          this.observe({ kind, outcome: "delegate", ...budgetObservation, inputTokens: finalInputTokens, inputLimit: limit!, outputTokens: outputTokens!, ...(observation ? { payload: observation } : {}) }, layout);
+          return clampTo === undefined ? replacement : cloneWithOutputCap(final, clampTo);
         } catch (error) {
-          const code = options?.signal?.aborted ? "CANCELLED" : error instanceof EngineError ? error.code : "CONFIG";
-          const aborted = options?.signal?.aborted === true || code === "CANCELLED";
+          const code = options?.signal?.aborted ? "CANCELLED" : engineErrorCode(error) ?? "CONFIG";
+          const aborted = code === "CANCELLED";
           const capacity = kind === "main" && code === "CAPACITY" && !aborted;
-          const errorMessage = `${capacity ? "context_length_exceeded: " : ""}Nunc local ${code}; request=${randomUUID()}; ${error instanceof Error ? error.message : "Request rejected"}`;
+          const errorMessage = `${capacity ? "context_length_exceeded: " : ""}Nunc local ${code}; request=${randomUUID()}; ${types.isNativeError(error) ? error.message : "Request rejected"}`;
           if (capacity && options?.signal) this.rejected.set(errorMessage, options.signal);
           this.observe({ kind, outcome: "reject", code, ...budgetObservation, inputTokens: finalInputTokens, inputLimit: limit!, outputTokens: outputTokens!, ...(observation ? { payload: observation } : {}) }, this.generation === generation ? layout : undefined);
           throw new EngineError(code, errorMessage);
@@ -819,27 +915,33 @@ export class Admission {
       // raw stream options differ only in API-specific fields and never enter it.
       const currentRecord = this.call.getStore();
       if (currentRecord) currentRecord.effectiveContext = effectiveContext;
+      delegated = true;
       const stream = simple ? delegate.streamSimple(model, effectiveContext, forwarded as SimpleStreamOptions) : delegate.stream(model, effectiveContext, forwarded);
       // Providers without a serialized-payload hook (for example Pi's faux
       // provider) have only the Context gate. Report them after completion,
       // never speculatively before a hook can fail.
       const observeCompletion = (message?: AssistantMessage) => {
-        if (payloadObserved || this.generation !== generation || this.installed.get(model.provider) !== installation ||
-            ctx.modelRegistry.getRegisteredNativeProvider(model.provider) !== wrapper) return;
+        if (payloadObserved || !stillOwned()) return;
         const cancelled = options?.signal?.aborted || message?.stopReason === "aborted";
         const failed = cancelled || message === undefined || message.stopReason === "error";
-        this.observe({ kind, outcome: failed ? "reject" : "delegate", ...(failed ? { code: cancelled ? "CANCELLED" : "RESPONSE" } : {}),
+        this.observe({ kind, outcome: "delegate", ...(failed ? { code: cancelled ? "CANCELLED" : "RESPONSE" } : {}),
           ...budgetObservation, inputTokens: inputTokens!, inputLimit: limit!, outputTokens: outputTokens! },
           { ctx, model, context: effectiveContext, initialMetadataTokens, ...(projection ? { projection } : {}) });
       };
       void stream.result().then(message => observeCompletion(message), () => observeCompletion());
-      if (snapshot) this.watchCompletion(stream, snapshot);
+      if (snapshot) this.watchCompletion(stream, snapshot, stillOwned);
       return stream;
     } catch (error) {
-      const aborted = options?.signal?.aborted === true || error instanceof EngineError && error.code === "CANCELLED";
-      const code = aborted ? "CANCELLED" : error instanceof EngineError ? error.code : "INPUT";
+      if (delegated) {
+        this.observe({ kind, outcome: "delegate", code: options?.signal?.aborted ? "CANCELLED" : "RESPONSE", ...budgetObservation },
+          { ctx, model, context: effectiveContext, initialMetadataTokens, ...(projection ? { projection } : {}) });
+        return lazyStream(model, async () => { throw error; }, undefined, options?.signal);
+      }
+      const failure = engineErrorCode(error);
+      const aborted = options?.signal?.aborted === true || failure === "CANCELLED";
+      const code = aborted ? "CANCELLED" : failure ?? "INPUT";
       const capacity = kind === "main" && code === "CAPACITY" && !aborted;
-      const errorMessage = `${capacity ? "context_length_exceeded: " : ""}Nunc local ${code}; request=${randomUUID()}; ${error instanceof Error ? error.message : "Request rejected"}`;
+      const errorMessage = `${capacity ? "context_length_exceeded: " : ""}Nunc local ${code}; request=${randomUUID()}; ${types.isNativeError(error) ? error.message : "Request rejected"}`;
       if (capacity && options?.signal) this.rejected.set(errorMessage, options.signal);
       const message: AssistantMessage = { role: "assistant", content: [], api: model.api, provider: model.provider, model: model.id, timestamp: Date.now(), stopReason: aborted ? "aborted" : "error", errorMessage, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
       const stream = createAssistantMessageEventStream();

@@ -1,11 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { open, writeFile } from "node:fs/promises";
+import { open, unlink, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { setTimeout as delay } from "node:timers/promises";
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
-import { initTheme, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { zstdDecompressSync } from "node:zlib";
+import { initTheme, ModelRegistry, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { KeybindingsManager, TUI_KEYBINDINGS, type TUI } from "@earendil-works/pi-tui";
-import { fauxAssistantMessage } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, type Model, type Provider } from "@earendil-works/pi-ai";
+import { openaiCodexProvider } from "@earendil-works/pi-ai/providers/openai-codex";
 import { answer, input } from "../engine/fixtures.js";
 import { maintenanceCalibrationRecord } from "../../src/engine/calibration.js";
 import { requestTokens, unknownUsage } from "../../src/engine/accounting.js";
@@ -16,26 +20,68 @@ import { memorySurface } from "../../src/pi/manual.js";
 import { bindHostSettings } from "../../src/pi/index.js";
 import { MANUAL_MEMORY_TYPE, project, sealDecisions } from "../../src/pi/projection.js";
 import type { NuncOverlay } from "../../src/ui/overlay.js";
-import { fixture, memoryPatch } from "./fixtures.js";
+import { fixture, memoryPatch, responsesSSE } from "./fixtures.js";
+import { oauthFixture } from "./oauth-fixture.js";
 
 initTheme();
 test("actual UI cleanup preserves user-selected M across response and cancellation outcomes", async t => {
   let ctx: ExtensionContext | undefined, api: ExtensionAPI | undefined;
-  let responseObserved = Promise.withResolvers<void>();
+  let responseObserved = Promise.withResolvers<unknown>();
   const admissions: AdmissionObservation[] = [];
   const f = await fixture({ diskSettings: true, globalSettings: { nunc: { memoryTools: true } },
     extras: [{ name: "capture-ui-cleanup-update", factory(pi) {
       api = pi; pi.on("session_start", (_event, current) => { ctx = current; });
-      pi.events.on("nunc:ui-cleanup-usage", () => responseObserved.resolve());
+      pi.on("model_select", (_event, current) => { ctx = current; });
+      pi.events.on("nunc:ui-cleanup-usage", value => responseObserved.resolve(value));
       pi.events.on("nunc:admission", value => admissions.push(value as AdmissionObservation));
     } }] });
   t.after(() => f.close());
-  for (const updateMode of ["nonempty", "empty", "legacy", "calibrated", "errorMessage", "endTurn", "deferred", "responseModel", "toolCall", "invalid-json", "hung-cancel", "hung-timeout", "policy-cancel", "policy-timeout"] as const) await t.test(updateMode, { timeout: 5000 }, async t => {
+  for (const updateMode of ["nonempty", "empty", "legacy", "calibrated", "errorMessage", "endTurn", "deferred", "responseModel", "toolCall", "invalid-json", "hung-cancel", "hung-timeout", "policy-cancel", "policy-timeout", "wire-omitted", "wire-narrowed"] as const) await t.test(updateMode, { timeout: 5000 }, async t => {
   await f.runtime.newSession();
   assert(api);
   bindHostSettings(api.events, f.settings, { uiCleanupTimeoutMs: updateMode.endsWith("timeout") ? 200 : 60_000 });
-  responseObserved = Promise.withResolvers<void>();
+  responseObserved = Promise.withResolvers<unknown>();
   const callsBefore = f.calls.length;
+  const wireTest = updateMode === "wire-omitted" || updateMode === "wire-narrowed";
+  const wireCaps: unknown[] = [];
+  let cleanupResponse: string | undefined;
+  if (wireTest) {
+    const provider = openaiCodexProvider();
+    const selected = provider.getModels().find(model => model.id === "gpt-6-astra");
+    assert(selected && selected.compat?.supportsMaxOutputTokens !== false);
+    await f.credentials.modify(selected.provider, async () => oauthFixture());
+    await writeFile(f.configFile, JSON.stringify({ ...f.config, extraction: { outputTokens: 8192 } }));
+    t.after(() => writeFile(f.configFile, JSON.stringify(f.config)));
+    const fetch: typeof globalThis.fetch = async (resource, init) => {
+      const request = new Request(resource, init);
+      const bytes = Buffer.from(await request.arrayBuffer());
+      const json = request.headers.get("content-encoding") === "zstd" ? zstdDecompressSync(bytes) : bytes;
+      const body = JSON.parse(json.toString()) as Record<string, unknown>;
+      if (cleanupResponse === undefined) return responsesSSE(selected.id, "Anchor established.");
+      assert(json.toString().includes("Edited by user."));
+      wireCaps.push(body.max_output_tokens);
+      return responsesSSE(selected.id, cleanupResponse, { outputTokens: updateMode === "wire-omitted" ? 12000 : 4097 });
+    };
+    const wrapped: Provider = { ...provider,
+      streamSimple: (model, context, options) => provider.streamSimple(model as Model<"openai-codex-responses">, context, { ...options, fetch }),
+      stream: (model, context, options) => {
+        const route = model as Model<"openai-codex-responses">;
+        // Pi 1.4 omitted the cap without an opt-out flag on the catalog model.
+        const serializerModel = updateMode === "wire-omitted" ? { ...route, compat: { ...route.compat, supportsMaxOutputTokens: false } } : route;
+        return provider.stream(serializerModel, context, { ...options, fetch,
+          onPayload: body => {
+            if (updateMode === "wire-omitted") return options?.onPayload?.(body, route);
+            assert(body !== null && typeof body === "object" && "max_output_tokens" in body);
+            assert.equal(body.max_output_tokens, 8192);
+            const narrowed = { ...body, max_output_tokens: 4096 };
+            return Promise.resolve(options?.onPayload?.(narrowed, route)).then(authorized => authorized ?? narrowed);
+          },
+        } as Parameters<typeof provider.stream>[2]);
+      },
+    };
+    new ModelRegistry(f.modelRuntime).registerProvider(wrapped);
+    await f.runtime.session.setModel(selected);
+  }
   assert(ctx && api);
   const surface = memorySurface(api)!;
   const created = surface.patch(ctx, { expectedRevision: surface.read(ctx).revision,
@@ -88,6 +134,10 @@ test("actual UI cleanup preserves user-selected M across response and cancellati
     await writeFile(f.configFile, JSON.stringify({ ...f.config, policyFile: policy }));
   }
   const proposalText = `${slot.text} Edited by user.`;
+  const patch = JSON.stringify({ add: [], remove: [], priority: [slot.id], required: [],
+    ...(updateMode === "legacy" ? {} : { update: updateMode === "nonempty" ? [{ id: slot.id, text: "Unauthorized model revision." }] : [] }),
+    toolResultEdits: [{ entryId: resultEntry.entryId, messageIndex: 0, action: "omit", memoryRefs: [slot.id] }] });
+  if (wireTest) cleanupResponse = patch;
   const cleanupStarted = Promise.withResolvers<void>();
   const releaseCleanup = Promise.withResolvers<void>();
   t.after(() => releaseCleanup.resolve());
@@ -95,9 +145,7 @@ test("actual UI cleanup preserves user-selected M across response and cancellati
     cleanupStarted.resolve();
     if (updateMode === "hung-cancel" || updateMode === "hung-timeout") await releaseCleanup.promise;
     assert(JSON.stringify(context.messages).includes(proposalText), "cleanup model must receive the user's proposed M");
-    const response = fauxAssistantMessage(JSON.stringify({ add: [], remove: [], priority: [slot.id], required: [],
-      ...(updateMode === "legacy" ? {} : { update: updateMode === "nonempty" ? [{ id: slot.id, text: "Unauthorized model revision." }] : [] }),
-      toolResultEdits: [{ entryId: resultEntry.entryId, messageIndex: 0, action: "omit", memoryRefs: [slot.id] }] }));
+    const response = fauxAssistantMessage(patch);
     if (updateMode === "invalid-json") response.content = [{ type: "text", text: '{"secret":"PRIVATE_RESPONSE_SNIPPET", broken' }];
     if (updateMode === "errorMessage") response.errorMessage = "Provider reported failure";
     if (updateMode === "endTurn") Object.assign(response, { endTurn: false });
@@ -134,7 +182,23 @@ test("actual UI cleanup preserves user-selected M across response and cancellati
   if (policyPending) {
     // The writer opens only after the actual policy reader arrives. Withhold
     // bytes and EOF until cancellation/timeout has settled the save.
-    const writer = await open(policy, "w");
+    const deadline = performance.now() + 1_000;
+    const writer = await (async () => {
+      for (;;) {
+        try { return await open(policy, constants.O_WRONLY | constants.O_NONBLOCK); }
+        catch (error) {
+          if (!(error instanceof Error) || !("code" in error) || error.code !== "ENXIO") throw error;
+          if (performance.now() >= deadline) {
+            // Unlink while holding both ends so a reader racing this deadline
+            // cannot leave an uninterruptible open behind after test cleanup.
+            const drain = await open(policy, constants.O_RDWR | constants.O_NONBLOCK);
+            try { await unlink(policy); } finally { await drain.close(); }
+            assert.fail("Policy reader did not open its FIFO");
+          }
+          await delay(10);
+        }
+      }
+    })();
     policyReadStarted = true;
     try {
       assert.equal(overlay.layerName, "saving");
@@ -182,7 +246,7 @@ test("actual UI cleanup preserves user-selected M across response and cancellati
     overlay.dispose(); done.resolve(null); await opened;
     return;
   }
-  await responseObserved.promise;
+  const usage = await responseObserved.promise;
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(overlay.layerName, "browse");
   if (updateMode === "hung-timeout") {
@@ -190,7 +254,7 @@ test("actual UI cleanup preserves user-selected M across response and cancellati
     await new Promise(resolve => setImmediate(resolve));
   }
   assert.equal(surface.read(ctx).memory.slots[0]?.text, proposalText);
-  const validCleanup = updateMode === "empty" || updateMode === "legacy" || updateMode === "calibrated";
+  const validCleanup = updateMode === "empty" || updateMode === "legacy" || updateMode === "calibrated" || updateMode === "wire-omitted";
   assert.equal(project(manager.buildContextEntries()).cleanup.length, updateMode === "calibrated" ? 2 : validCleanup ? 1 : 0);
   if (updateMode === "calibrated") {
     const observation = admissions.findLast(row => row.kind === "maintenance" && row.outcome === "delegate");
@@ -203,7 +267,13 @@ test("actual UI cleanup preserves user-selected M across response and cancellati
     assert.match(overlay.render(120).join("\n"), /Cleanup (?:did not complete|response changed frozen memory)/);
     assert(JSON.stringify(project(manager.buildContextEntries()).active).includes("Eligible original evidence."));
   }
-  assert.equal(f.calls.length - callsBefore, 2, "one anchor request and one cleanup request, no retry");
+  if (wireTest) {
+    const narrowed = updateMode === "wire-narrowed";
+    assert.deepEqual(wireCaps, [narrowed ? 4096 : undefined], "one serialized cleanup request, no retry");
+    assert.partialDeepStrictEqual(usage, { status: "response", outputReserveTokens: 8192,
+      outputCapTokens: narrowed ? 4096 : null, usage: { output: narrowed ? 4097 : 12000 } });
+    if (narrowed) assert.match(overlay.render(120).join("\n"), /CAPACITY/);
+  } else assert.equal(f.calls.length - callsBefore, 2, "one anchor request and one cleanup request, no retry");
   overlay.dispose(); done.resolve(null); await opened;
   });
 });

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mainContext, maintain, memoryTokens, observeUsage, requestTokens } from "../../src/engine/index.js";
 import { answer, input, responder, usage, user } from "./fixtures.js";
 import { estimateTextAndImageContentTokens } from "@earendil-works/pi-ai/utils/estimate";
-import { messageTokens } from "../../src/engine/accounting.js";
+import { inputLimit, mainAdmissionLimit, messageTokens } from "../../src/engine/accounting.js";
 
 test("image accounting uses Pi per-image estimates or an explicit override for user and tool messages", () => {
   const image = { type: "image" as const, data: "AAAA", mimeType: "image/png" };
@@ -179,8 +179,9 @@ test("zero advisory from stale historical F and advisory above hard cap preserve
   assert.equal(denied.observations.required?.failed, true);
 });
 
-test("Pi uncapped Codex/Responses output and Responses' minimum are reflected in preflight", async () => {
+test("Codex opt-out and the Responses output floor are reflected in preflight", async () => {
   const source = await input(); source.model.api = "openai-codex-responses";
+  source.model.compat = { supportsMaxOutputTokens: false };
   const planned = await maintain(source, responder()); assert(planned.ok); assert.equal(planned.observations.accounting!.outputCapTokens, null);
   source.config.main.outputTokens = source.model.maxTokens; source.config.extraction.outputTokens = source.model.maxTokens;
   const reserved = await maintain(source, responder()); assert(reserved.ok, reserved.ok ? "" : reserved.message);
@@ -190,6 +191,21 @@ test("Pi uncapped Codex/Responses output and Responses' minimum are reflected in
   const optedOut = await maintain(source, responder()); assert(optedOut.ok); assert.equal(optedOut.observations.accounting!.outputCapTokens, null);
   delete source.model.compat; source.config.extraction.outputTokens = 1;
   const floored = await maintain(source, responder()); assert(!floored.ok); assert.equal(floored.code, "CONFIG");
+});
+
+test("an infeasible advisory reserve does not veto main, but extraction and explicit limits still bind", async () => {
+  const source = await input();
+  const main = { outputTokens: source.model.maxTokens, safetyTokens: 512, extraInputTokens: 0 };
+  source.model.contextWindow = source.model.maxTokens;
+  assert.equal(inputLimit(source.model, main), 0);
+  assert.equal(mainAdmissionLimit(source.model, main), source.model.contextWindow - 1);
+  assert.throws(() => mainAdmissionLimit(source.model, { ...main, inputLimit: 512 }), /configured input capacity/);
+  source.config.main = main;
+  source.config.extraction.outputTokens = source.model.maxTokens;
+  const result = await maintain(source, async () => assert.fail("infeasible extraction cannot dispatch"));
+  assert(!result.ok);
+  assert.equal(result.code, "CAPACITY");
+  assert.equal(result.observations.requests, 0);
 });
 
 test("normal trigger advice never rejects an executable complete extraction", async () => {

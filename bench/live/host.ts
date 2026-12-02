@@ -15,7 +15,7 @@ export function liveExtensionFlags(repository: string, input: RunInput): string[
   const larva = input.overrides?.find(o => o.requirement === "stable-memory-larva");
   if (larva) {
     requireValue(typeof larva.extension === "string" && existsSync(larva.extension), "EXTENSION", "Explicit Larva extension is unavailable");
-    flags.push("-e", larva.extension, "--larva-agent-persona-switch", "manual");
+    flags.push("-e", larva.extension, "--larva-mode", "manual");
   }
   return flags;
 }
@@ -65,7 +65,7 @@ export interface HostOptions {
   targetRepos?: { native?: string | undefined; current?: string | undefined; candidate?: string | undefined } | undefined;
   /** Test-only native models.json overlay; it replaces the service endpoint, never the host or Provider. */
   controlledModels?: unknown;
-  /** Test-only child replacement. Production always uses the locked stock Pi CLI. */
+  /** Test-only child replacement. Production uses the locked Pi RPC mode. */
   testCommand?: { command: string; args: string[] } | undefined;
   /** Test-only extra `-e` paths after the production composition. */
   testExtensions?: string[] | undefined;
@@ -162,7 +162,7 @@ export function superviseProcess(command: string, args: string[], options: Spawn
     if (signal.aborted) stop();
   });
 }
-/** A protocol client and read-only native session view. Stock Pi owns every write/run/retry. */
+/** A protocol client and read-only native session view. Pi owns every session write/run/retry. */
 export class NativeHost {
   readonly session = this;
   readonly sessionManager = {
@@ -247,13 +247,14 @@ export class NativeHost {
     const productRepository = o.group === "current" ? o.targetRepos?.current ?? o.input.comparison?.targets.current.repository ?? o.repository
       : o.targetRepos?.candidate ?? o.input.comparison?.targets.candidate.repository ?? o.repository;
     const productExtension = o.group === "native" ? undefined : join(productRepository, "dist/src/index.js");
-    await writeFile(binding, JSON.stringify({ productExtension, input: o.input, models: o.modelTargets, deadline: o.deadline, events, ledger: join(state, "calls.jsonl"), cwd, caseKey, selection: o.selection, taskFiles: o.taskFiles, larvaCompaction, boundaries, boundaryCompleted: o.boundaryCompleted, verification: o.verification, guidanceControls: o.guidanceControls, memoryLayout: o.selection.id === "m1" && o.selection.variant === "moving" ? "moving" : "stable", priorLedgers: o.priorLedgers ?? [] }), { mode: 0o600 });
+    const hostRepo = o.group === "current" ? productRepository : o.group === "native" ? o.targetRepos?.native ?? o.input.comparison?.targets.native.repository ?? o.repository : o.repository;
+    const settingsOnlyReload = hostRepo === o.repository;
+    await writeFile(binding, JSON.stringify({ productExtension, settingsOnlyReload, input: o.input, models: o.modelTargets, deadline: o.deadline, events, ledger: join(state, "calls.jsonl"), cwd, caseKey, selection: o.selection, taskFiles: o.taskFiles, larvaCompaction, boundaries, boundaryCompleted: o.boundaryCompleted, verification: o.verification, guidanceControls: o.guidanceControls, memoryLayout: o.selection.id === "m1" && o.selection.variant === "moving" ? "moving" : "stable", priorLedgers: o.priorLedgers ?? [] }), { mode: 0o600 });
     this.eventsFile = events;
     const model = o.modelTargets[0]; requireValue(model, "MODEL", "No authorized model");
-    const hostRepo = o.group === "current" ? (o.targetRepos?.current ?? o.input.comparison?.targets?.current?.repository ?? o.repository) : (o.group === "native" ? (o.targetRepos?.native ?? o.input.comparison?.targets?.native?.repository ?? o.repository) : o.repository);
     const packageDir = join(hostRepo, "node_modules/@earendil-works/pi-coding-agent");
-    const manifest = JSON.parse(readFileSync(join(packageDir, "package.json"), "utf8")) as { bin: { pi: string } };
-    const cli = join(packageDir, manifest.bin.pi);
+    const entrypoint = settingsOnlyReload ? join(hostRepo, "dist/bench/live/rpc-host.js") : join(packageDir,
+      (JSON.parse(readFileSync(join(packageDir, "package.json"), "utf8")) as { bin: { pi: string } }).bin.pi);
     let groupHasMemoryTools = false;
     if (memoryToolsEnabled) {
       if (o.group === "candidate" || o.group === undefined) {
@@ -273,7 +274,7 @@ export class NativeHost {
 
     const tools = groupHasMemoryTools ? "read,write,edit,bash,nunc_memory_read,nunc_memory_patch" : "read,write,edit,bash";
     const memoryToolsFlags = groupHasMemoryTools ? ["--nunc-memory-tools"] : [];
-    const args = o.testCommand?.args ?? [cli, "--offline", "--approve", "--mode", "rpc", "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files", "--provider", model.provider, "--model", model.id, "--thinking", o.input.effective?.thinking ?? "off", "--tools", tools, "--system-prompt", "Carry out the user's tasks using the available file tools. Work only in the current task directory. Preserve unfinished work when the topic changes. If evidence is insufficient, state uncertainty.", ...memoryToolsFlags, ...liveExtensionFlags(o.repository, o.input), ...(o.testExtensions ?? []).flatMap(path => ["-e", path]), ...(o.group === "native" ? [] : ["--nunc-config", config]), "--session-dir", join(o.caseRoot, "sessions"), ...(o.sessionFile ? ["--session", o.sessionFile] : [])];
+    const args = o.testCommand?.args ?? [entrypoint, "--offline", "--approve", "--mode", "rpc", "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files", "--provider", model.provider, "--model", model.id, "--thinking", o.input.effective?.thinking ?? "off", "--tools", tools, "--system-prompt", "Carry out the user's tasks using the available file tools. Work only in the current task directory. Preserve unfinished work when the topic changes. If evidence is insufficient, state uncertainty.", ...memoryToolsFlags, ...liveExtensionFlags(o.repository, o.input), ...(o.testExtensions ?? []).flatMap(path => ["-e", path]), ...(o.group === "native" ? [] : ["--nunc-config", config]), "--session-dir", join(o.caseRoot, "sessions"), ...(o.sessionFile ? ["--session", o.sessionFile] : [])];
     this.child = spawn(o.testCommand?.command ?? process.execPath, args, { cwd, env: { ...(o.controlledModels ? childEnvironment(state) : nativeEnvironment(state)), ...(larvaCompaction ? { LARVA_PI_COMPACTION_CONFIG_FILE: larvaCompaction.configFile } : {}), NUNC_LIVE_OBSERVER: binding }, detached: this.detached, stdio: ["pipe", "pipe", "pipe"] });
     this.pid = this.child.pid;
     this.child.stdin.on("error", () => this.abort());
@@ -405,7 +406,11 @@ export class NativeHost {
     const settings = JSON.parse(readFileSync(settingsPath, "utf8"));
     await writeFile(settingsPath, JSON.stringify({ ...settings, compaction: config.compaction }), { mode: 0o600 });
     if (this.options.group !== "native") await writeFile(join(this.options.caseRoot, "nunc-config.json"), JSON.stringify(config.nunc), { mode: 0o600 });
+    const start = this.events.length;
     await this.command("prompt", { message: "/nunc-observer-reload" });
+    // Pi reports a failed extension command as an event, not an RPC error.
+    requireValue(!this.events.slice(start).some(e => e.type === "extension_error" && e.extensionPath === "command:nunc-observer-reload"),
+      "PREPARATION", "Native settings reload failed");
     await this.refresh();
   }
   async releaseBoundary(decision: { firstKeptEntryId?: string; stop?: string; restored?: boolean; deferred?: boolean }): Promise<void> {

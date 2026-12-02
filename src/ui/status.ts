@@ -1,6 +1,6 @@
 import { VERSION } from "@earendil-works/pi-coding-agent";
 import type { PlanningEstimate } from "../engine/types.js";
-import type { ContextView, CurrentContext, LastMainContext, LastMaintenanceContext } from "../pi/context.js";
+import type { ContextLayout, ContextView, CurrentContext, LastMainContext, LastMaintenanceContext } from "../pi/context.js";
 
 export type FooterTone = "dim" | "accent" | "warning" | "error";
 export interface CompactFooterInput {
@@ -102,7 +102,7 @@ export function budgetLines(current: CurrentContext): string[] {
     `Memory/input plan: ${quantity(b.plannedInputLimit, noModel)}`,
     `Maintenance input plan: ${quantity(b.extractionInputLimit, noModel)}`,
     `M occupancy / organizing target: ${memoryOccupancy(current)}`,
-    `M maintenance target: ${quantity(b.memoryLimit, noModel)} (historical F estimate)`,
+    `M planning limit: ${quantity(b.memoryLimit, noModel)} (historical F estimate)`,
     `M planning reserve: ${quantity(b.memoryReserveTokens ?? null, noModel)} (includes current M)`,
     ...(b.memoryHardLimit != null ? [`Explicit memory hard limit ${thousands(b.memoryHardLimit)} may block maintenance; migrate to memory.targetTokens for elastic required retention.`] : []),
     "Active patches reject growth beyond target/explicit hard limit; automatic maintenance retains required over target.",
@@ -119,18 +119,25 @@ export function budgetLines(current: CurrentContext): string[] {
 
 export function maintenanceLines(last: LastMaintenanceContext | undefined): string[] {
   if (!last) return ["No maintenance record in this context."];
-  const engine = last.engine ?? "pending";
+  const engine = last.engine ?? (last.native === "pending" ? "pending" : "not observed");
   const lines = [
     `Model: ${last.model.provider}/${last.model.id} (${last.model.api})`,
     `Observed: ${new Date(last.observedAt).toISOString()}`,
     `Scope: last-maintenance · ${last.reason ?? "unknown reason"}`,
     `Engine: ${engine} · native ${last.native}${last.invalidated ? " · invalidated" : ""}`,
     `Response stop reason: ${last.stopReason ?? "unknown"}`,
-    last.candidate ? `Engine candidate: ${last.candidate.memory.slots.length} slots @ ${last.candidate.firstKeptEntryId}` : "Engine candidate: none",
+    last.candidate ? `${last.fallback ? "Mechanical" : "Engine"} candidate: ${last.candidate.memory.slots.length} slots @ ${last.candidate.firstKeptEntryId}` : "Engine candidate: none",
     last.native === "saved" && last.after
       ? `Native save: saved · after ${last.after.memory.slots.length} slots`
       : `Native save: ${last.native}${last.native === "saved" ? "" : " (candidate success is not a native save)"}`,
   ];
+  const cleanup = last.candidate?.cleanup;
+  if (cleanup) {
+    lines.push(`Tool-result cleanup (${last.after ? "saved checkpoint" : "candidate; not saved"}): ${cleanup.persisted} persisted / ${cleanup.applied} applied · ${cleanup.unavailable.length} unavailable`);
+    const reasons = new Map<string, number>();
+    for (const { reason } of cleanup.unavailable) reasons.set(reason, (reasons.get(reason) ?? 0) + 1);
+    for (const [reason, count] of reasons) lines.push(`Cleanup unavailable: ${reason} (${count})`);
+  }
   if (last.fallback && last.native === "saved") lines.push(`Mechanical fallback: active (${last.fallback.code}: ${last.fallback.message})`);
   if (last.target) {
     const t = last.target;
@@ -148,9 +155,12 @@ export function maintenanceLines(last: LastMaintenanceContext | undefined): stri
       `Over-plan records: input ${a.inputExceededPlan ? "yes" : "no"} / output ${a.outputExceededPlan ? "yes" : "no"}`,
     );
     if (a.mainAfterTokens != null && a.growthTokens != null) lines.push(`Candidate post-compaction runway: input ${thousands(a.mainAfterTokens)} / trigger ${thousands(a.effectiveTrigger)} · growth ${thousands(a.growthTokens)}${a.growthTokens < 0.35 * a.effectiveTrigger ? " · narrow" : ""} (forecast, not a native save)`);
-    if (a.memoryReserveTokens !== undefined) {
-      lines.push(`Memory: target ${thousands(a.memoryLimit)} · reserved ${thousands(a.memoryReserveTokens)} · saved ${a.memoryTokens === null ? "pending" : thousands(a.memoryTokens)}${a.memoryTargetExceeded ? " · over target; required retained" : ""}`,
-        `Memory hard limit: ${a.memoryHardLimit == null ? "none (elastic maintenance)" : `${thousands(a.memoryHardLimit)} (explicit; may block maintenance)`}`);
+    lines.push(`Memory organizing target: ${a.organizingTarget === undefined ? "not recorded" : thousands(a.organizingTarget)}`,
+      `Memory planning limit: ${thousands(a.memoryLimit)}${a.memoryReserveTokens === undefined ? "" : ` · reserved ${thousands(a.memoryReserveTokens)}`}`,
+      `Memory hard limit: ${a.memoryHardLimit == null ? "none (elastic maintenance)" : `${thousands(a.memoryHardLimit)} (explicit; may block maintenance)`}`);
+    if (a.memoryTokens !== null) {
+      const label = last.after && last.engine === "ok" && !last.fallback ? "Saved checkpoint M" : "Candidate M (not saved)";
+      lines.push(`${label}: ${thousands(a.memoryTokens)} tokens${a.memoryTargetExceeded ? " · over target; required retained" : ""}`);
     }
     if (a.planning) {
       lines.push(...planningLines(a.planning.before, "Main-before planning"), ...planningLines(a.planning.kept, "Kept-history planning"));
@@ -170,8 +180,9 @@ export function lastMainLines(last: LastMainContext | undefined): string[] {
   ];
   if (last.resolution) lines.push(`Resolution: ${last.resolution}${last.resolutionDetail ? ` (${last.resolutionDetail})` : ""}`);
   if (last.estimator) lines.push(`Estimator: ${last.estimator}`);
-  if (last.layout.memoryIndex !== undefined) lines.push(`Memory request index: ${last.layout.memoryIndex}`);
-  else if ((last.layout.memory?.slots.length ?? 0) > 0 || (last.layout.memory?.tokens ?? 0) > 0) lines.push("Memory request index: unknown");
+  const position = memoryIndexLine(last.layout, "last-main");
+  if (position) lines.push(position);
+  if (last.layout.systemToolDeltaTokens) lines.push(`Transcript system/tool adjustment: ${thousands(last.layout.systemToolDeltaTokens)} tok`);
   if (last.receiptBreakdown) {
     const b = last.receiptBreakdown;
     const oldMText = b.retainedOldMMargin ? ` (includes retained old M estimate ~${thousands(b.oldMTokensEstimate ?? 0)})` : "";
@@ -187,9 +198,23 @@ export function lastMainLines(last: LastMainContext | undefined): string[] {
     ...(last.outputCapTokens === undefined ? [] : [`output cap ${last.outputCapTokens === null ? "none" : thousands(last.outputCapTokens)}`]),
     ...(last.initialMetadataTokens === undefined ? [] : [`initialMetadataTokens ${last.initialMetadataTokens}`]),
     last.layout.unavailable ? "layout unavailable (unknown)" : `${last.layout.messageCount} messages / ${last.layout.blockCount} blocks · heuristic ${last.layout.heuristic.tokens ?? "unknown"}${last.layout.heuristic.unknown ? " + unknown" : " tok"}`,
-    last.outcome === "reject" ? "Local reject is not a send." : "Delegate is not HTTP success.",
+    last.streamFailure ? "Provider stream failed after delegation; transport delivery is unknown." :
+      last.outcome === "reject" && last.code === "CANCELLED" ? "Cancelled; transport delivery is not established." :
+      last.outcome === "reject" ? "Local reject is not a send." : "Delegate is not HTTP success.",
   );
   return lines;
+}
+
+export function memoryIndexLine(layout: ContextLayout, scope: "current" | "last-main"): string | undefined {
+  if (layout.memoryIndex === undefined && !layout.memory?.slots.length && !layout.memory?.tokens) return;
+  const space = scope === "last-main" ? "normalized request transcript" : "R projection insertion point";
+  return `Memory index (${space}, zero-based): ${layout.memoryIndex ?? "unknown"}`;
+}
+
+export function cleanupLines(cleanup: CurrentContext["cleanup"]): string[] {
+  if (!cleanup) return [];
+  return [`Tool-result cleanup: ${cleanup.enabled ? "on" : "off"} · ${cleanup.saved} saved / ${cleanup.applied} applied · ${cleanup.unavailable.length} unavailable`,
+    ...(cleanup.unavailable.length ? [`Unavailable saved cleanup references: ${cleanup.unavailable.join(", ")}`] : [])];
 }
 
 function diagnosticLines(notes: readonly DiagnosticNote[]): string[] {
@@ -207,7 +232,7 @@ export function detailsLines(input: {
   const summary = [
     `Memory: ${current.layout.memory?.slots.length ?? current.contextLayout.slotCount} slots`,
     ...(current.mechanicalFallback ? [`Mechanical fallback: active (${current.mechanicalFallback.code}: ${current.mechanicalFallback.message})`] : []),
-    ...(current.cleanup ? [`Tool-result cleanup: ${current.cleanup.enabled ? "on" : "off"} · ${current.cleanup.saved} saved / ${current.cleanup.applied} applied · ${current.cleanup.unavailable.length} unavailable`] : []),
+    ...cleanupLines(current.cleanup),
     `Occupied: ${current.occupied ? "yes" : "no"}`,
     `Unconfirmed: ${current.unconfirmed ? "yes" : "no"}`,
     `Current warning: ${input.currentWarning ? firstLine(input.currentWarning) : "none"}`,

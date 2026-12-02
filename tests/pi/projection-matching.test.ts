@@ -73,4 +73,7 @@ test("own cleanup replacement is restored when disabled and applied again withou
   const foreign = { ...original, content: [{ type: "text" as const, text: "foreign rewrite" }] };
   const retained = withEffectiveMemory([foreign], memory, session);
   assert.equal(result(retained), foreign);
+  const sameBytes = structuredClone(result(cleaned)!);
+  const notOwned = withEffectiveMemory([sameBytes], memory, { ...session, enabled: false });
+  assert.equal(result(notOwned), sameBytes, "byte-identical foreign replacements are not ours to restore");
 });

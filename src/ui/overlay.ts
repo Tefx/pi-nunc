@@ -48,13 +48,18 @@ export interface OverlayHost {
   diagnostics?: () => { notes: readonly DiagnosticNote[]; warning?: string };
   done: () => void;
   onFailure?: (message: string) => void;
-  onSuccess?: () => void;
-  onWarning?: (message: string) => void;
+  onSuccess?: (view: MemoryView) => void;
+  onWarning?: (message: string, view: MemoryView) => void;
   prepareSave?: (ctx: ExtensionContext, proposal: Memory, signal: AbortSignal) => Promise<{ edits?: unknown; warning?: string; stale?: boolean }>;
 }
 
 const ANSI_RESET = "\x1b[0m";
 const ANSI_SGR_RE = /\x1b\[([0-9;:]*)m/g;
+// Preserve styling and line layout, but never let source text control the terminal.
+function previewText(text: string): string {
+  return text.replace(/\r\n?/g, "\n").replace(/\t/g, "    ").replace(/\x1b\[[0-9;:]*m|[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, control =>
+    control.length > 1 ? control : control === "\x1b" ? "␛" : "�");
+}
 
 function windowEditorLines(lines: string[], budget: number): string[] {
   if (lines.length <= budget) return lines;
@@ -119,18 +124,20 @@ export class NuncOverlay implements Focusable {
   private previewWidth = 80;
   private error: string | undefined;
   private closed = false;
+  private done: (() => void) | undefined;
   private _focused = true;
   private listHeight = 4;
   private nodes = new Map<string, CtxNode>();
 
   constructor(host: OverlayHost) {
     this.host = host;
+    this.done = host.done;
     this.mdTheme = makeMarkdownTheme(host.theme);
     this.search = new Input({ prompt: "", placeholder: "Search…", placeholderStyle: text => this.host.theme.fg("muted", text) });
     this.search.focused = true;
     this.memoryView = host.memory.read(host.ctx);
     try {
-      this.contextView = host.context.read(host.ctx);
+      this.contextView = host.context.read(host.ctx, this.memoryView);
     } catch (error) {
       this.contextView = { current: { scope: "current", sessionId: this.memoryView.revision, leafId: null, model: null, revision: this.memoryView.revision, occupied: this.memoryView.status.occupied, unconfirmed: this.memoryView.status.unconfirmed, contextLayout: this.memoryView.contextLayout, layout: { system: { text: "", tokens: 0 }, tools: { count: 0, names: [], tokens: 0, unknown: false, definitions: [] }, messages: [], messageCount: 0, blockCount: 0, packagingTokens: 0, extraInputTokens: 0, heuristic: { tokens: 0, unknown: true }, associations: [] }, budget: { ...unknownBudget(this.memoryView.budget.tokens, this.memoryView.budget.unknown), memoryLimit: this.memoryView.budget.limit } } };
       this.error = error instanceof Error ? error.message : "Inspector read failed";
@@ -164,11 +171,12 @@ export class NuncOverlay implements Focusable {
   draftText(): string | undefined { return this.editor?.getExpandedText() ?? this.editor?.getText(); }
   editRevision(): string | undefined { return this.editBasis?.revision; }
 
-  sync(): void {
+  sync(snapshot?: MemoryView | { error: string }): void {
     if (this.closed) return;
     try {
-      this.memoryView = this.host.memory.read(this.host.ctx);
-      this.contextView = this.host.context.read(this.host.ctx);
+      if (snapshot && "error" in snapshot) throw new Error(snapshot.error);
+      this.memoryView = snapshot ?? this.host.memory.read(this.host.ctx);
+      this.contextView = this.host.context.read(this.host.ctx, this.memoryView);
       if (this.layer === "browse") this.rebuildList();
       else if (this.modal.kind === "confirm-delete" && !this.revisionApplies(this.modal.revision)) {
         this.error = "Saved memory changed before delete confirmation; cancel and review before deleting.";
@@ -182,8 +190,9 @@ export class NuncOverlay implements Focusable {
   }
 
   dispose(): void {
-    if (this.modal.kind === "saving") this.modal.controller.abort();
+    if (this.closed) return;
     this.closed = true;
+    if (this.modal.kind === "saving") this.modal.controller.abort();
     this.search.focused = false;
     if (this.editor) this.editor.focused = false;
     this.modal = { kind: "browse" };
@@ -237,22 +246,17 @@ export class NuncOverlay implements Focusable {
 
   render(width: number): string[] {
     const renderWidth = Math.max(1, Math.floor(width));
-    if (renderWidth < 8) return [truncateToWidth("Nunc", renderWidth)];
     const rows = Number.isFinite(this.host.tui.terminal?.rows) ? this.host.tui.terminal.rows : 24;
-    const availHeight = Math.max(1, rows - 2);
-    const maxAllowed = Math.max(6, Math.min(Math.floor(rows * 0.9), availHeight));
+    const maxAllowed = Math.min(Math.floor(rows * 0.9), rows - 2);
+    if ((this.layer === "browse" && maxAllowed < 5) || renderWidth < 8) {
+      const item = this.layer === "browse" ? this.list.getSelectedItem() : undefined;
+      return [truncateToWidth(item ? `→ ${item.label}` : "Nunc", renderWidth, "")];
+    }
     const withShadow = renderWidth >= 10 && maxAllowed >= 11;
     const boxWidth = withShadow ? renderWidth - 1 : renderWidth;
     const contentWidth = Math.max(1, boxWidth - 4);
     const outerChrome = 2 + (withShadow ? 1 : 0);
     const innerBudget = Math.max(3, maxAllowed - outerChrome);
-    const errorHeight = this.error ? Math.min(2, wrapTextWithAnsi(this.error.replace(/\r\n?/g, "\n"), contentWidth).length) : 0;
-    const dividerHeight = innerBudget - errorHeight >= 5 ? 1 : 0;
-    const listHeight = Math.max(0, Math.min(8, Math.floor(innerBudget / 3), innerBudget - errorHeight - 4 - dividerHeight));
-    if (this.layer === "browse" && this.listHeight !== listHeight) {
-      this.listHeight = listHeight;
-      this.rebuildList();
-    }
     const title = this.host.theme.fg("accent", this.host.theme.bold("Nunc"));
     const topTitle = truncateToWidth(`─ ${title} `, boxWidth - 2);
     const topMiddle = `${topTitle}${"─".repeat(Math.max(0, boxWidth - 2 - visibleWidth(topTitle)))}`;
@@ -438,8 +442,9 @@ export class NuncOverlay implements Focusable {
     }
     try {
       this.memoryView = this.host.memory.read(this.host.ctx);
-      if (this.memoryView.status.occupied || this.memoryView.status.unconfirmed) {
-        this.fail("Maintenance has not finished native commit; draft was not saved.", untrimmed);
+      const blocked = this.writeBlock();
+      if (blocked) {
+        this.fail(`${blocked}; draft was not saved.`, untrimmed);
         return;
       }
       if (!this.revisionApplies(basis.revision)) {
@@ -451,9 +456,9 @@ export class NuncOverlay implements Focusable {
         return;
       }
       const nextTokens = memoryTokens(this.memoryView.memory.slots.map(slot => slot.id === slotId ? { ...slot, text: untrimmed } : slot));
-      const { tokens, limit } = this.memoryView.budget;
-      if (nextTokens > tokens && (this.memoryView.budget.unknown || limit !== null && nextTokens > limit)) {
-        this.fail("Manual memory growth exceeds the current budget; draft was not saved.", untrimmed);
+      const { tokens, limit, unknown } = this.memoryView.budget;
+      if (nextTokens > tokens && (unknown || limit !== null && nextTokens > limit)) {
+        this.fail(`Memory budget: ${thousands(nextTokens)} candidate tokens / ${limit === null ? "unknown" : thousands(limit)} limit; draft was not saved.`, untrimmed);
         return;
       }
       if (!this.host.prepareSave) {
@@ -521,14 +526,13 @@ export class NuncOverlay implements Focusable {
       // Retain the acknowledged view from result.
     }
     try {
-      this.contextView = this.host.context.read(this.host.ctx);
+      this.contextView = this.host.context.read(this.host.ctx, this.memoryView);
     } catch (error) {
       warning = [warning, error instanceof Error && error.message ? error.message : "Inspector read failed"].filter(Boolean).join("; ");
     }
     this.transition({ kind: "browse" });
-    if (warning) this.host.onWarning?.(warning);
-    else this.host.onSuccess?.();
-    // onWarning may synchronously refresh/sync; retain every commit diagnostic locally too.
+    if (warning) this.host.onWarning?.(warning, this.memoryView);
+    else this.host.onSuccess?.(this.memoryView);
     this.error = warning;
     try {
       this.host.tui.requestRender();
@@ -560,8 +564,9 @@ export class NuncOverlay implements Focusable {
       this.fail("Saved memory changed before delete confirmation; cancel and review before deleting.");
       return;
     }
-    if (this.memoryView.status.occupied || this.memoryView.status.unconfirmed) {
-      this.fail("Memory is occupied or save is unconfirmed; delete was not started.");
+    const blocked = this.writeBlock();
+    if (blocked) {
+      this.fail(`${blocked}; delete was not started.`);
       return;
     }
     const slots = this.memoryView.memory.slots;
@@ -594,10 +599,18 @@ export class NuncOverlay implements Focusable {
     return revisionApplies(revision, manager.getSessionId(), manager.getLeafId(), manager.buildContextEntries(), manager.getBranch());
   }
 
-  private close(): void {
-    if (this.closed) return;
+  private writeBlock(): string | undefined {
+    const { occupied, unconfirmed } = this.memoryView.status;
+    if (unconfirmed) return "Save unconfirmed: resume or switch to this session file before writing";
+    if (occupied) return "Maintenance has not finished native commit";
+  }
+
+  close(): void {
+    // Pi can dispose a hidden/reset overlay before settling its custom promise.
+    const done = this.done;
+    this.done = undefined;
     this.dispose();
-    this.host.done();
+    done?.();
   }
 
   private hit(data: string, id: Keybinding): boolean {
@@ -630,8 +643,9 @@ export class NuncOverlay implements Focusable {
 
   private contextItems(): SelectItem[] {
     this.nodes = buildContextNodes(this.contextView, this.host.diagnostics?.().notes ?? []);
+    while (this.contextPath.length && !this.nodes.has(this.contextPath.at(-1)!)) this.contextPath.pop();
     const parent = this.contextPath.at(-1);
-    const ids = parent ? this.nodes.get(parent)?.children ?? [] : [...CONTEXT_ROOT_IDS];
+    const ids = parent ? this.nodes.get(parent)!.children : CONTEXT_ROOT_IDS;
     const query = this.search.getValue().trim().toLowerCase();
     return ids.map(id => this.nodes.get(id)).filter((node): node is CtxNode => {
       if (!node) return false;
@@ -646,7 +660,9 @@ export class NuncOverlay implements Focusable {
   }
 
   private makeList(items: SelectItem[]): SelectList {
-    const list = new SelectList(items, this.listHeight, this.selectTheme(), { minPrimaryColumnWidth: 6, maxPrimaryColumnWidth: 28 });
+    const list = new SelectList(items.map(item => ({ ...item, label: previewText(item.label),
+      ...(item.description ? { description: previewText(item.description) } : {}) })), this.listHeight,
+    this.selectTheme(), { minPrimaryColumnWidth: 6, maxPrimaryColumnWidth: 28 });
     list.onSelectionChange = item => {
       if (this.tab === "slots") this.preferredSlot = item.value;
       this.previewOffset = 0;
@@ -669,34 +685,45 @@ export class NuncOverlay implements Focusable {
   private renderBrowse(contentWidth: number, innerBudget: number): string[] {
     const theme = this.host.theme;
     const hint = theme.fg("dim", this.hintLine());
-    const error = this.error ? wrapTextWithAnsi(theme.fg("error", this.error.replace(/\r\n?/g, "\n")), contentWidth).slice(0, 2) : [];
-    const dividerHeight = innerBudget - error.length >= 5 ? 1 : 0;
+    const header = [this.tabLine()];
+    if (innerBudget > 12) header.push(this.readyLine());
+    if (innerBudget >= 4) {
+      const filterPrefix = "Search ";
+      const inputWidth = Math.max(1, contentWidth - visibleWidth(filterPrefix));
+      header.push(`${filterPrefix}${this.search.render(inputWidth)[0] ?? ""}`);
+    }
+    const room = innerBudget - header.length - 1; // Keep the hint and at least one item row.
+    const error = this.errorLines(contentWidth, Math.max(0, Math.min(2, room - 1)));
+    const dividerHeight = room - error.length >= 4 ? 1 : 0;
+    const listHeight = Math.max(1, Math.min(8, Math.floor(innerBudget / 3), room - error.length - dividerHeight - 1));
+    if (this.listHeight !== listHeight) {
+      this.listHeight = listHeight;
+      this.rebuildList();
+    }
     const empty = this.emptyLine();
-    const listLines = empty ? [theme.fg("warning", empty)] : this.list.render(contentWidth);
-    const filterPrefix = "Search ";
-    const inputWidth = Math.max(1, contentWidth - visibleWidth(filterPrefix));
-    const tabs = [this.tabLine()];
-    const ready = innerBudget > 12 ? [this.readyLine()] : [];
-    const search = [`${filterPrefix}${this.search.render(inputWidth)[0] ?? ""}`];
-    const list = listLines.slice(0, this.listHeight);
-    while (list.length < this.listHeight) list.push("");
-    const reserved = tabs.length + ready.length + search.length + list.length + dividerHeight + error.length + 1;
-    this.previewViewport = Math.max(1, innerBudget - reserved);
-    const preview = this.previewLines(contentWidth, this.previewViewport);
+    const list = empty ? [theme.fg("warning", empty)] : this.list.render(contentWidth).slice(0, listHeight);
+    while (list.length < listHeight) list.push("");
+    const previewRows = room - list.length - dividerHeight - error.length;
+    this.previewViewport = Math.max(1, previewRows);
+    const preview = previewRows > 0 ? this.previewLines(contentWidth, previewRows) : [];
     const position = this.previewTotal > this.previewViewport
       ? truncateToWidth(` ${this.previewOffset + 1}–${Math.min(this.previewTotal, this.previewOffset + this.previewViewport)} / ${this.previewTotal} ─`, contentWidth, "") : "";
     const divider = dividerHeight ? [theme.fg("border", "─".repeat(Math.max(0, contentWidth - visibleWidth(position))) + position)] : [];
-    return this.fit([...tabs, ...ready, ...search, ...list, ...divider, ...preview, ...error, hint], innerBudget);
+    return this.fit([...header, ...list, ...divider, ...preview, ...error, hint], innerBudget);
+  }
+
+  private errorLines(width: number, limit: number): string[] {
+    return this.error && limit > 0 ? wrapTextWithAnsi(this.host.theme.fg("error", previewText(this.error)), width).slice(0, limit) : [];
   }
 
   private renderEditor(contentWidth: number, innerBudget: number): string[] {
     const theme = this.host.theme;
     const hint = theme.fg("dim", this.layer === "saving" ? `Saving… · ${this.keyLabel("tui.select.cancel")} cancel entire save` :
       `${this.keyLabel("tui.input.submit")} save · ${this.keyLabel("tui.select.cancel")} cancel · ${this.keyLabel("tui.input.newLine")} newline`);
-    const error = this.error ? wrapTextWithAnsi(theme.fg("error", this.error.replace(/\r\n?/g, "\n")), contentWidth).slice(0, Math.max(0, innerBudget - 4)) : [];
+    const error = this.errorLines(contentWidth, Math.max(0, innerBudget - 3));
     const notice = wrapTextWithAnsi(theme.fg("muted", UNLOAD_LIMIT), contentWidth).slice(0, Math.max(0, innerBudget - error.length - 4));
     const reserved = notice.length + error.length + 1;
-    const editorBudget = Math.max(3, innerBudget - reserved);
+    const editorBudget = Math.max(2, innerBudget - reserved);
     this.editorRows = editorBudget;
     const editorLines = this.editor ? this.editor.render(contentWidth) : [];
     const windowed = windowEditorLines(editorLines, editorBudget);
@@ -708,9 +735,9 @@ export class NuncOverlay implements Focusable {
     const id = this.modal.kind === "confirm-delete" ? this.modal.slotId : this.preferredSlot ?? this.list.getSelectedItem()?.value ?? "";
     const slot = this.memoryView.memory.slots.find(item => item.id === id);
     const title = this.layer === "confirm-delete" ? `Delete ${id}?` : "Discard unsaved edits?";
-    const summary = this.layer === "confirm-delete" ? (slot?.text.replace(/\s+/g, " ").trim() ?? "") : "Edited text is kept until you confirm discard.";
+    const summary = this.layer === "confirm-delete" ? previewText(slot?.text ?? "").replace(/\s+/g, " ").trim() : "Edited text is kept until you confirm discard.";
     const hint = theme.fg("dim", `${this.keyLabel("tui.select.confirm")} confirm · ${this.keyLabel("tui.select.cancel")} back`);
-    const error = this.error ? wrapTextWithAnsi(theme.fg("error", this.error.replace(/\r\n?/g, "\n")), contentWidth).slice(0, 2) : [];
+    const error = this.errorLines(contentWidth, Math.min(2, innerBudget - 3));
     return this.fit([
       this.tabLine(),
       theme.fg("warning", title),
@@ -746,10 +773,10 @@ export class NuncOverlay implements Focusable {
       view.status.occupied ? "maintenance" : undefined,
       this.layer === "saving" ? "saving…" : undefined,
       view.cleanup ? `cleanup ${view.cleanup.enabled ? "on" : "off"} · ${view.cleanup.saved} saved / ${view.cleanup.applied} applied` : undefined,
-      view.cleanup?.unavailable.length ? `${view.cleanup.unavailable.length} cleanup sources unavailable` : undefined,
+      view.cleanup?.unavailable.length ? `${view.cleanup.unavailable.length} cleanup decisions unavailable` : undefined,
       view.status.unconfirmed ? "save unconfirmed" : undefined,
       view.mechanicalFallback ? "mechanical fallback" : undefined,
-      warning ? `warning ${firstLine(warning, 80)}` : undefined,
+      warning ? `warning ${previewText(firstLine(warning, 80))}` : undefined,
     ].filter(Boolean).join(" · ");
     const base = `Ready · ${view.memory.slots.length} slots · ${m}`;
     return theme.fg("dim", flags ? `${base} · ${flags}` : base);
@@ -772,17 +799,17 @@ export class NuncOverlay implements Focusable {
       const slot = this.memoryView.memory.slots.find(item => item.id === id);
       if (!slot) return [theme.fg("muted", " ")];
       const header = this.slotHeader(slot.id, this.memoryView.slotProvenance, contentWidth);
-      const md = new Markdown(slot.text.replace(/\r\n?/g, "\n"), 0, 0, this.mdTheme);
+      const md = new Markdown(previewText(slot.text), 0, 0, this.mdTheme);
       return [header, ...md.render(contentWidth)];
     }
     const node = this.currentNode();
     if (!node || !node.preview) return [theme.fg("muted", " ")];
     if (node.jumpSlot) {
       const header = this.slotHeader(node.jumpSlot, this.contextView.current.layout.memory?.slotProvenance, contentWidth);
-      const md = new Markdown(node.preview.replace(/\r\n?/g, "\n"), 0, 0, this.mdTheme);
+      const md = new Markdown(previewText(node.preview), 0, 0, this.mdTheme);
       return [header, ...md.render(contentWidth)];
     }
-    return node.preview.split(/\r\n?|\n/).flatMap(line => wrapTextWithAnsi(line, contentWidth));
+    return previewText(node.preview).split("\n").flatMap(line => wrapTextWithAnsi(line, contentWidth));
   }
 
   private slotHeader(id: string, provenance: MemoryView["slotProvenance"], width: number): string {

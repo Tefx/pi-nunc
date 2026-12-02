@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { applyToolResultCleanup } from "./cleanup.js";
-import type { ActiveEntry, MaintenanceCalibrationRecord, MaintenanceCandidate, MaintenanceInput, MaintenanceResult, ProviderOverflow } from "./types.js";
+import type { ActiveEntry, MaintenanceCalibrationRecord, MaintenanceCandidate, MaintenanceInput, MaintenanceResult, Omission, ProviderOverflow } from "./types.js";
 import { mainPlanningEstimate, messagePlanningEstimate, usableAssistantUsageTokens } from "./accounting.js";
 import { integer, nonempty, record } from "./validation.js";
 
@@ -18,11 +19,17 @@ function limitsDigest(input: Snapshot): string {
   const { toolResults: _mode, headTailChars: _chars, ...extraction } = input.config.extraction;
   return digest({ contextWindow: input.model.contextWindow, maxTokens: input.model.maxTokens, extraction, imageTokens: input.config.imageTokens });
 }
-function contextDigest(input: Snapshot): string {
+export function effectiveExtractionSource(input: Snapshot): ActiveEntry[] {
+  return input.config.toolResultCleanup !== false && input.priorCleanup?.length
+    ? applyToolResultCleanup(input.active, input.priorCleanup) : input.active;
+}
+function contextDigest(input: Snapshot, source: readonly ActiveEntry[]): string {
   const { toolResults: _mode, headTailChars: _chars, ...extraction } = input.config.extraction;
   // Cleanup eligibility and B/K placement can grow with a legal source append.
-  // Neither changes the original source prefix; including them would cause a blind full resend.
-  return digest({ fixed: { systemPrompt: input.fixed.systemPrompt, tools: input.fixed.tools }, memory: input.memory, policy: input.policy,
+  // Neither changes the cleaned source prefix; including them would cause a blind full resend.
+  // Older refusal digests no longer match this binding, but measurements retain their v1 authority.
+  return digest({ source, baseUrl: input.model.baseUrl, thinking: input.thinking,
+    fixed: { systemPrompt: input.fixed.systemPrompt, tools: input.fixed.tools }, memory: input.memory, policy: input.policy,
     config: { ...input.config, extraction }, ...(input.target ? { target: input.target } : {}) });
 }
 const ids = (value: unknown): value is string[] => Array.isArray(value) && value.length > 0 && value.every(nonempty) && new Set(value).size === value.length;
@@ -32,7 +39,7 @@ function valid(value: unknown): value is MaintenanceCalibrationRecord {
       !ids(value.sourceEntryIds) || !hash(value.sourceDigest) || !hash(value.limitsDigest)) return false;
   const overflow = value.providerOverflow, measurement = value.measurement;
   if (overflow !== undefined && (!record(overflow) || overflow.provider !== value.provider || overflow.api !== value.api || overflow.modelId !== value.modelId ||
-      !["full", "reduced"].includes(String(overflow.mode)) || !ids(overflow.sourceEntryIds) ||
+      (overflow.mode !== "full" && overflow.mode !== "reduced") || !ids(overflow.sourceEntryIds) ||
       JSON.stringify(overflow.sourceEntryIds) !== JSON.stringify(value.sourceEntryIds) || !hash(value.contextDigest) ||
       (overflow.mode === "reduced" && !integer(value.headTailChars, 1)) || !integer(overflow.estimatedInputTokens) ||
       !integer(overflow.extractionInputLimit, 1) || !integer(overflow.outputReserveTokens, 1) ||
@@ -47,7 +54,9 @@ function valid(value: unknown): value is MaintenanceCalibrationRecord {
 /** Chronological selected-branch records in, at most three latest applicable records out.
  * Keep full/reduced refusals and measurement independently: an unknown-usage refusal must not erase either predecessor. */
 export function selectMaintenanceCalibration(input: Snapshot, records: readonly unknown[] = input.calibration ?? []): MaintenanceCalibrationRecord[] {
-  const limits = limitsDigest(input), context = contextDigest(input);
+  const limits = limitsDigest(input);
+  let effective: readonly ActiveEntry[] | undefined;
+  const contexts = new Map<number, string>();
   let full: MaintenanceCalibrationRecord | undefined, reduced: MaintenanceCalibrationRecord | undefined, measured: MaintenanceCalibrationRecord | undefined;
   // Digests are per prefix, not leaf ID. Appending state or later delivered D leaves the old prefix applicable.
   const prefixes = new Map<number, string>();
@@ -59,9 +68,16 @@ export function selectMaintenanceCalibration(input: Snapshot, records: readonly 
     if (!prefix) { prefix = digest(input.active.slice(0, length)); prefixes.set(length, prefix); }
     if (prefix !== value.sourceDigest) continue;
     if (value.measurement) measured = value;
+    if (!value.providerOverflow) continue;
+    let context = contexts.get(length);
+    if (!context) {
+      effective ??= effectiveExtractionSource(input);
+      context = contextDigest(input, effective.slice(0, length));
+      contexts.set(length, context);
+    }
     if (value.contextDigest !== context) continue;
-    if (value.providerOverflow?.mode === "full") full = value;
-    if (value.providerOverflow?.mode === "reduced" && value.headTailChars === input.config.extraction.headTailChars) reduced = value;
+    if (value.providerOverflow.mode === "full") full = value;
+    if (value.providerOverflow.mode === "reduced" && value.headTailChars === input.config.extraction.headTailChars) reduced = value;
   }
   // Drop an inapplicable refusal from a still-applicable measurement record (and vice versa).
   return [...new Set([full, reduced, measured])].filter((value): value is MaintenanceCalibrationRecord => value !== undefined)
@@ -81,7 +97,7 @@ export interface ActiveUsageObservation {
 }
 
 /** Current-prefix provider usage bounds heuristic error without becoming persisted maintenance evidence. */
-export function activeUsageObservation(input: Snapshot, selectedSource: readonly ActiveEntry[] = input.active): ActiveUsageObservation | undefined {
+export function activeUsageObservation(input: Snapshot, reducedSource?: readonly ActiveEntry[]): ActiveUsageObservation | undefined {
   const eligible = input.eligibleUsageEntryIds === undefined ? undefined : new Set(input.eligibleUsageEntryIds);
   if (!eligible && input.active.some(entry => entry.outputUsageUnavailable)) return undefined;
   let latestPrefixTimestamp = Number.NEGATIVE_INFINITY;
@@ -114,18 +130,24 @@ export function activeUsageObservation(input: Snapshot, selectedSource: readonly
   const visibleUsageTokens = Math.max(0, anchor.usageTokens - anchorPlan.additionalTokens);
   const fullPrefixTokens = fullPlan.visibleTokens;
   const rawUndercount = Math.max(0, visibleUsageTokens - fullPrefixTokens);
-  const undercountTokens = rawUndercount === 0 || fullPrefixTokens <= 0 || selectedSource === input.active
+  const undercountTokens = rawUndercount === 0 || fullPrefixTokens <= 0 || reducedSource === undefined
     ? rawUndercount
-    : Math.ceil(rawUndercount * Math.min(1, mainPlanningEstimate(input.fixed, input.memory.slots, prefixEntries(selectedSource),
+    : Math.ceil(rawUndercount * Math.min(1, mainPlanningEstimate(input.fixed, input.memory.slots, prefixEntries(reducedSource),
       input.model, input.config.imageTokens, input.config.main.extraInputTokens).visibleTokens / fullPrefixTokens));
   return { entryIndex: anchor.entryIndex, messageIndex: anchor.messageIndex, rawUndercountTokens: rawUndercount, undercountTokens };
 }
 
-export function maintenanceFeedback(input: Snapshot, selectedSource: readonly ActiveEntry[] = input.active, candidateExtractionTokens?: number) {
+export function maintenanceFeedback(input: Snapshot, selectedSource?: readonly ActiveEntry[],
+  candidateExtractionTokens?: number, omissions?: readonly Omission[]) {
+  // The current planner supplies exact omissions. Older callers (including the
+  // historical benchmark adapter) supplied only the resulting source projection.
+  const unreduced = omissions !== undefined ? omissions.length === 0
+    : selectedSource === undefined || isDeepStrictEqual(selectedSource, effectiveExtractionSource(input));
+  const reducedSource = unreduced ? undefined : selectedSource;
   const selected = selectMaintenanceCalibration(input);
   const measuredRecord = selected.findLast(value => value.measurement);
   const measurement = measuredRecord?.measurement;
-  const activeObs = activeUsageObservation(input, selectedSource);
+  const activeObs = activeUsageObservation(input, reducedSource);
   const rawMaintenanceUndercountTokens = measurement?.undercountTokens ?? 0;
   let maintenanceUndercountTokens = 0;
   if (measuredRecord && measurement && measurement.undercountTokens > 0) {
@@ -133,12 +155,12 @@ export function maintenanceFeedback(input: Snapshot, selectedSource: readonly Ac
       measuredRecord.sourceEntryIds.some((id, index) => measurement.sourceEntryIds[index] !== id);
     if (rebound && activeObs !== undefined && activeObs.entryIndex >= measuredRecord.sourceEntryIds.length) {
       maintenanceUndercountTokens = activeObs.undercountTokens;
-    } else if (selectedSource === input.active) {
+    } else if (reducedSource === undefined) {
       maintenanceUndercountTokens = measurement.undercountTokens;
     } else {
       const measuredIds = new Set(measurement.sourceEntryIds);
       const survivingActive = input.active.filter(entry => measuredIds.has(entry.entryId));
-      const survivingSelected = selectedSource.filter(entry => measuredIds.has(entry.entryId));
+      const survivingSelected = reducedSource.filter(entry => measuredIds.has(entry.entryId));
       if (survivingSelected.length > 0 && measurement.estimatedInputTokens > 0) {
         const candidateTokens = !rebound && survivingActive.length === measurement.sourceEntryIds.length &&
           input.active.length === measurement.sourceEntryIds.length && candidateExtractionTokens !== undefined
@@ -172,7 +194,7 @@ export function maintenanceCalibrationRecord(input: Snapshot, result: Maintenanc
   const active = committed ? committed.kept : input.active;
   return { version: 1, provider: input.model.provider, api: input.model.api, modelId: input.model.id,
     sourceEntryIds: active.map(entry => entry.entryId), sourceDigest: digest(active), limitsDigest: limitsDigest(input),
-    ...(providerOverflow ? { providerOverflow, contextDigest: contextDigest(input),
+    ...(providerOverflow ? { providerOverflow, contextDigest: contextDigest(input, effectiveExtractionSource(input)),
       ...(providerOverflow.mode === "reduced" ? { headTailChars: input.config.extraction.headTailChars } : {}) } : {}),
     ...(measurement ? { measurement } : {}) };
 }

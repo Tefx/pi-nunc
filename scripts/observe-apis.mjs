@@ -28,7 +28,8 @@ try {
   assert.equal(f.requests.length, 4);
   assert(!JSON.stringify(f.requests.at(-1).payload).includes(old)); assert(JSON.stringify(f.requests.at(-1).payload).includes(recent));
   if (api === 'openai-codex-responses') {
-    assert(f.requests.every(r => r.payload.model === 'gpt-6-astra' && r.payload.max_output_tokens === undefined));
+    assert(f.requests.every(r => r.payload.model === 'gpt-6-astra' &&
+      Number.isSafeInteger(r.payload.max_output_tokens) && r.payload.max_output_tokens >= 16), 'Pi 1.7 Codex serializes a valid output cap');
     assert(f.requests.some(r => r.encoding === 'zstd'), 'native Codex compression stayed intact');
   }
   const entries = (await p.command('get_entries')).entries;

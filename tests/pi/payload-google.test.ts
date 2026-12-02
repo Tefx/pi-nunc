@@ -11,7 +11,7 @@ import { PATCH_RESPONSE_JSON_SCHEMA } from "../../src/engine/memory.js";
 import { piComplete } from "../../src/engine/pi-model.js";
 import { messageTokens, textTokens } from "../../src/engine/accounting.js";
 import type { AdmissionObservation } from "../../src/pi/admission.js";
-import { authorizePayload, classifyPayloadChange, jsonView, payloadMode } from "../../src/pi/payload.js";
+import { authorizePayload, classifyPayloadChange, jsonView, payloadMode, payloadOutputCeiling } from "../../src/pi/payload.js";
 import { fixture } from "./fixtures.js";
 
 function googleSSE(content: string | { functionCall: { id: string; name: string; args: Record<string, unknown> } }, usage: {
@@ -148,6 +148,7 @@ for (const providerFactory of [googleProvider, googleVertexProvider]) {
       const model = { ...catalog, baseUrl: `http://127.0.0.1:${address.port}/${google.id === "google-vertex" ? "v1" : "v1beta"}` };
       const admissions: AdmissionObservation[] = [];
       const nativeEstimates: number[] = [];
+      const nativeCaps: Array<number | undefined> = [];
       let toolRuns = 0;
       const f = await fixture({
         enabled,
@@ -156,6 +157,7 @@ for (const providerFactory of [googleProvider, googleVertexProvider]) {
           execute: async () => { toolRuns++; return { content: [{ type: "text", text: "probe-ok" }], details: {} }; } }],
         extras: [{ name: "google-capacity-observer", factory(pi) {
           pi.events.on("nunc:admission", value => admissions.push(value as AdmissionObservation));
+          pi.on("before_provider_request", event => { nativeCaps.push(payloadOutputCeiling(event.payload)); });
         } }],
       });
       t.after(() => f.close());
@@ -198,7 +200,8 @@ for (const providerFactory of [googleProvider, googleVertexProvider]) {
           assert.equal(near.inputExceededPlan, true);
           assert.equal(cap, 1, "native serializer floors output when its own estimate exceeds the window");
         } else {
-          assert.equal(nativeEstimates[1]! + cap + 4096, 1048576, "native serializer retains its context-sized output and safety margin");
+          assert.equal(cap, nativeCaps[1], "Nunc leaves the native context-clamped cap unchanged");
+          assert(nativeEstimates[1]! + cap + 4096 <= model.contextWindow, "the native cap preserves at least its fixed safety margin");
         }
         const texts = bodies[2]!.contents.flatMap(c => c.parts.flatMap(p => p.text ? [p.text] : []));
         assert.equal(texts.filter(text => text === "Continue").length, 1);
@@ -305,7 +308,8 @@ test("piComplete clones Google payloads and preserves native thinking", async ()
   const catalog = googleProvider().getModels().find(m => m.id === "gemini-2.5-flash"); assert(catalog);
   let seen = false;
   await piComplete({ complete: async (_model, _context, options) => {
-    const payload = { config: { thinkingConfig: { thinkingBudget: 1234 }, maxOutputTokens: 128 }, contents: [] };
+    assert.deepEqual(options && "thinking" in options && options.thinking, { enabled: true, budgetTokens: 24576 });
+    const payload = { config: { thinkingConfig: { thinkingBudget: 24576 }, maxOutputTokens: 32768 }, contents: [] };
     const original = structuredClone(payload);
     const after = await options?.onPayload?.(payload, catalog) as typeof payload & { config: { responseMimeType: string; responseJsonSchema: unknown } };
     assert.deepEqual(payload, original); assert.notEqual(after, payload);
@@ -315,6 +319,6 @@ test("piComplete clones Google payloads and preserves native thinking", async ()
     assert.equal(Object.hasOwn(options!, "reasoningEffort"), false);
     seen = true;
     return fauxAssistantMessage("");
-  } }, "high")({ model: catalog, context: { messages: [] }, outputTokens: 128, signal: new AbortController().signal });
+  } }, "high")({ model: catalog, context: { messages: [] }, outputTokens: 32768, signal: new AbortController().signal });
   assert(seen);
 });

@@ -240,14 +240,9 @@ test("sourceRefs must point to fully retained non-omitted messages", () => {
     semanticEdits: edits,
   });
 
-  // t1 succeeds because t3 is in retainedEntries and not omitted
-  // Wait, t3 proposed an edit in candidateSemanticEdits, so t3 was proposed to be replaced!
-  // Therefore, t1's sourceRef to t3 fails because t3 is also being edited in this batch!
-  // And t3's sourceRef to t2 fails because t2 is retired.
-  assert.equal(result.applied.length, 0);
-  assert.equal(result.skipped.length, 2);
-  assert.equal(result.skipped[0]!.reason, "missing_source_dependency");
-  assert.equal(result.skipped[1]!.reason, "missing_source_dependency");
+  // The edit of t3 is locally invalid; t3 stays full and t1 can rely on it.
+  assert.deepEqual(result.applied.map(d => d.entryId), ["t1"]);
+  assert.deepEqual(result.skipped.map(s => [s.entryId, s.reason]), [["t3", "missing_source_dependency"]]);
 });
 
 test("mutual source dependencies in same batch are both skipped", () => {
@@ -696,6 +691,9 @@ test("losslessCompactJson validates JSON syntax before stripping whitespace and 
   assert.equal(losslessCompactJson('{ "value": 1 2 }'), null);
   assert.equal(losslessCompactJson('{\n  "unclosed": "string\n}'), null);
   assert.equal(losslessCompactJson('not json at all'), null);
+  assert.equal(losslessCompactJson('\u00a0{ "validInside": true }'), null, "non-JSON whitespace must not rescue invalid syntax");
+  assert.equal(losslessCompactJson('\ufeff[ 1 ]'), null);
+  assert.equal(losslessCompactJson('\t{"a":1}\r\n'), '{"a":1}', "outer JSON whitespace alone is removable");
 
   // Valid JSON with large integer > Number.MAX_SAFE_INTEGER (9007199254740993)
   const largeIntJson = '{\n  "value": 9007199254740993\n}';
@@ -1119,16 +1117,17 @@ test("sourceRefs enforces final full-source condition and rejects mechanically r
   assert.equal(t2Skip.reason, "missing_source_dependency");
 });
 
-test("malformed edit plus valid edit on same target both trigger duplicate_edit rejection", () => {
+test("locally invalid edits do not conflict with a valid edit for the same target", () => {
   const t1 = tool("t1", "c1", "Long tool output text ".repeat(20));
   const active = [t1];
   const memBefore: Memory = { version: 1, slots: [], nextId: 1 };
   const memAfter: Memory = { version: 1, slots: [{ id: "s1", text: "Goal" }], nextId: 2 };
 
-  // One valid edit and one malformed edit (unknown field) on the same target
   const edits = [
-    { entryId: "t1", messageIndex: 0, action: "replace", text: "Valid replace text" },
-    { entryId: "t1", messageIndex: 0, action: "replace", text: "Conflict replace text", unknownField: "bad" },
+    { entryId: "t1", messageIndex: 0, action: "replace", text: "Valid replacement" },
+    { entryId: "t1", messageIndex: 0, action: "replace", text: "Unknown field", unknownField: "bad" },
+    { entryId: "t1", messageIndex: 0, action: "omit", memoryRefs: ["not-retained"] },
+    { entryId: "t1", messageIndex: 0, action: "replace", text: "x".repeat(1000) },
   ];
 
   const result = decideToolResultCleanup({
@@ -1140,10 +1139,25 @@ test("malformed edit plus valid edit on same target both trigger duplicate_edit 
     semanticEdits: edits,
   });
 
-  // Neither edit should win: both must be rejected as duplicate_edit
-  assert.equal(result.applied.length, 0);
-  assert.equal(result.skipped.length, 2);
-  assert(result.skipped.every(s => s.reason === "duplicate_edit"));
+  assert.deepEqual(result.applied.map(d => d.text), [formatReplaceMarker(edits[0]!, "Valid replacement")]);
+  assert.deepEqual(result.skipped.map(s => s.reason), ["invalid_shape", "missing_memory_dependency", "no_net_savings"]);
+});
+
+test("deep TOC proposals fall back to lossless JSON without throwing", () => {
+  const depth = 10000;
+  const keys = '"level":1,"title":"x","slug":"x","line_start":1,"line_end":2,"char_count":3';
+  const section = `{${keys}}`;
+  const deepSections = `{ "sections": [${(`{${keys},"children":[`).repeat(depth)}${section}${']}'.repeat(depth)}]}`;
+  const deepFrontmatter = `{ "sections": [${section}], "frontmatter": {"value":${'['.repeat(depth)}0${']'.repeat(depth)}}}`;
+  for (const raw of [deepSections, deepFrontmatter]) {
+    assert.equal(compactInvarDocToc(raw), null);
+    const body = tool("deep", "c", raw);
+    const result = decideToolResultCleanup({ active: [body], retainedEntries: [body], candidateScope: [{ entryId: "deep", messageIndex: 0 }],
+      initialMemory: emptyMemory(), finalMemory: emptyMemory(), mechanicalWhenMemoryUnchanged: true });
+    assert.equal(result.applied[0]?.action, "compact_json");
+  }
+  const deepEncoded = `${formatTocMarker()}\n[0,[${'[2,1,"x","x",1,2,3,['.repeat(depth)}[0,1,"x","x",1,2,3]${']]'.repeat(depth)}]]`;
+  assert.equal(decodeInvarDocToc(deepEncoded), null);
 });
 
 test("legacy callers without cleanupCandidateScope preserve 100% consistent raw history", async () => {
@@ -1230,6 +1244,65 @@ for (const fallback of [false, true]) test(`saved cleaned bodies cannot become n
   const result = await maintain(value, async () => fallback ? { ...answer(), content: [{ type: "text", text: "invalid JSON" }] } : answer());
   const cleanup = result.ok ? result.candidate.toolResultCleanup : result.fallbackCandidate?.toolResultCleanup;
   assert(cleanup); assert.deepEqual(cleanup.applied.map(item => item.entryId), ["first"]);
+});
+
+test("malformed action objects stay local to optional cleanup after valid M selection", async () => {
+  const value = await input();
+  value.active = [user("old", "Earlier work"), assistant("call", [{ type: "toolCall", id: "c", name: "read", arguments: {} }]),
+    tool("body", "c", "Evidence ".repeat(100))];
+  value.eligibleKeptEntryIds = ["call"];
+  value.cleanupCandidateScope = [{ entryId: "body", messageIndex: 0 }];
+  const result = await maintain(value, responder({ add: [{ key: "note", text: "Retained M" }], remove: [], priority: ["note"], required: ["note"],
+    toolResultEdits: [{ entryId: "body", messageIndex: 0, action: { toString: 1 } }, { entryId: "body", messageIndex: 0, action: "omit" }] }));
+  assert(result.ok, JSON.stringify(result));
+  assert.deepEqual(result.candidate.memory.slots, [{ id: "s1", text: "Retained M" }]);
+  assert.deepEqual(result.candidate.toolResultCleanup?.skipped.map(s => s.reason), ["invalid_shape"]);
+  assert.deepEqual(result.candidate.toolResultCleanup?.applied.map(d => d.action), ["omit"]);
+});
+
+test("disabled compaction carries only surviving saved decisions, without applying or creating them", async () => {
+  const value = await input();
+  const body = (id: string) => [assistant(`${id}-call`, [{ type: "toolCall", id, name: "read", arguments: { id } }]),
+    tool(id, id, `Full ${id} evidence. `.repeat(100))];
+  value.active = [user("old", "Start"), ...body("keeper"), ...body("dependent"), ...body("independent"), ...body("proposed")];
+  value.cleanupCandidateScope = ["dependent", "independent", "proposed"].map(entryId => ({ entryId, messageIndex: 0 }));
+  const ref = (entryId: string) => ({ entryId, messageIndex: 0 });
+  const replace = (entryId: string, sourceRefs: ToolResultEdit["sourceRefs"] = []) => ({ ...ref(entryId), action: "replace", text: `Saved ${entryId}`, sourceRefs });
+  const patch = (key: string, toolResultEdits: unknown[]) => ({ add: [{ key, text: key }], remove: [], priority: [key], required: [key], toolResultEdits });
+  value.eligibleKeptEntryIds = ["keeper-call"];
+  const enabled = await maintain(value, responder(patch("first", [replace("dependent", [ref("keeper")]), replace("independent")])));
+  assert(enabled.ok);
+  const [dependent, independent] = enabled.candidate.toolResultCleanup!.applied;
+  assert(dependent && independent);
+  value.priorCleanup = [dependent, independent];
+  value.eligibleKeptEntryIds = ["dependent-call"];
+  const restoredK = await maintain(value, async request => {
+    const seen = sourceRecords(request.context).find(row => row.entryId === "dependent")!;
+    assert.equal(messageTextContent(seen.messages[0]!), dependent.text, "extraction still saw the saved replacement");
+    return answer(patch("second", [replace("proposed", [ref("dependent")])]));
+  });
+  assert(restoredK.ok);
+  assert.deepEqual(restoredK.candidate.toolResultCleanup?.applied, [independent]);
+  assert.deepEqual(restoredK.candidate.toolResultCleanup?.skipped.map(s => [s.entryId, s.reason]), [["proposed", "missing_source_dependency"]]);
+  assert.equal(messageTextContent(restoredK.candidate.kept.find(row => row.entryId === "dependent")!.messages[0]!), `Full dependent evidence. `.repeat(100));
+
+  value.config.toolResultCleanup = false;
+  value.priorCleanup.push({ ...independent, originalLength: independent.originalLength + 1 });
+  for (const invalidResponse of [false, true]) {
+    const disabled = await maintain(value, async request => {
+      for (const id of ["dependent", "independent"]) {
+        const seen = sourceRecords(request.context).find(row => row.entryId === id)!;
+        assert.equal(messageTextContent(seen.messages[0]!), `Full ${id} evidence. `.repeat(100));
+      }
+      return invalidResponse ? { ...answer(), content: [{ type: "text", text: "not JSON" }] } : answer(patch("second", [replace("proposed")]));
+    });
+    const cleanup = (disabled.ok ? disabled.candidate : disabled.fallbackCandidate)?.toolResultCleanup;
+    assert(cleanup);
+    assert.deepEqual(cleanup.applied, []);
+    assert.deepEqual(cleanup.persisted, [independent]);
+    assert.deepEqual(cleanup.unavailable, [{ ref: ref("dependent"), reason: "source_unavailable" },
+      { ref: ref("independent"), reason: "disabled" }, { ref: ref("independent"), reason: "invalid_saved_decision" }]);
+  }
 });
 
 test("incomplete responses retain exceeded-plan observations and malformed JSON retains its cause", async () => {

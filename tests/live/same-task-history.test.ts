@@ -264,13 +264,13 @@ async function sameTaskHistoryHost(group: "native" | "candidate", tools = true, 
     const modelRuntime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null, refreshOnCreate: false, allowModelNetwork: false });
     const eventBus = createEventBus();
     const settingsManager = SettingsManager.inMemory({ compaction: { enabled: false } });
-    bindHostSettings(eventBus, settingsManager);
     const services = await createAgentSessionServices({ cwd, agentDir: join(f.state, "agent"), modelRuntime,
       settingsManager,
       ...(tools ? { extensionFlagValues: new Map([["nunc-memory-tools", true]]) } : {}),
       resourceLoaderOptions: { eventBus, additionalExtensionPaths: [join(repository, "dist/src/index.js")], noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
         systemPrompt: "Carry out the user's tasks using the available file tools. Work only in the current task directory. Preserve unfinished work when the topic changes. If evidence is insufficient, state uncertainty." } });
     assert.deepEqual(services.resourceLoader.getExtensions().errors, []);
+    bindHostSettings(eventBus, settingsManager);
     const activeTools = ["read", "write", "edit", "bash", ...(tools ? ["nunc_memory_read", "nunc_memory_patch"] : [])];
     const { session } = await createAgentSessionFromServices({ services, sessionManager: SessionManager.create(cwd, join(f.state, "measurement-sessions")), model, tools: activeTools });
     try {

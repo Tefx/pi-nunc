@@ -16,7 +16,8 @@ function safeJsonStringify(value: unknown): string {
   try { return JSON.stringify(value) ?? "undefined"; }
   catch { return "[unserializable]"; }
 }
-export function estimateTextTokens(text: string): number {
+/** Pi's planning heuristic, NOT a tokenizer or a hard upper bound. */
+export function textTokens(text: string): number {
   return Math.ceil(text.length / CHARS_PER_TOKEN);
 }
 export function estimateTextAndImageContentTokens(content: string | Array<TextContent | ImageContent>): number {
@@ -25,11 +26,11 @@ export function estimateTextAndImageContentTokens(content: string | Array<TextCo
   return Math.ceil(chars / CHARS_PER_TOKEN);
 }
 function estimateToolsTokens(tools: SystemMessage["toolsAdded"] | SystemMessage["toolsRemoved"]): number {
-  return !tools || tools.length === 0 ? 0 : estimateTextTokens(safeJsonStringify(tools));
+  return !tools || tools.length === 0 ? 0 : textTokens(safeJsonStringify(tools));
 }
 function estimateMessageTokens(message: Message): number {
   if (message.role === "system") {
-    return estimateTextTokens(getSystemMessageText(message)) + estimateToolsTokens(message.toolsAdded) + estimateToolsTokens(message.toolsRemoved);
+    return textTokens(getSystemMessageText(message)) + estimateToolsTokens(message.toolsAdded) + estimateToolsTokens(message.toolsRemoved);
   }
   if (message.role === "user" || message.role === "toolResult") return estimateTextAndImageContentTokens(message.content);
   let chars = 0;
@@ -68,8 +69,7 @@ export function estimateContextTokens(context: TranscriptContext | readonly Mess
   return { tokens, usageTokens: 0, trailingTokens: tokens, lastUsageIndex: null };
 }
 
-/** Pi's planning heuristic, NOT a tokenizer or a hard upper bound. */
-export function textTokens(text: string): number { return estimateTextTokens(text); }
+export { textTokens as estimateTextTokens };
 
 export function isSystemMessage(message: unknown): message is SystemMessage {
   return typeof message === "object" && message !== null && (message as { role?: unknown }).role === "system";
@@ -201,12 +201,14 @@ export function memoryTokens(slots: Slot[], imageTokens?: number, fallback?: Mec
 }
 /** Minimum positive output accepted by the native serializer. */
 export function outputFloor(model: Pick<Model<Api>, "api">): number {
-  return ["openai-responses", "azure-openai-responses"].includes(model.api) ? 16 : 1;
+  return ["openai-responses", "openai-codex-responses", "azure-openai-responses"].includes(model.api) ? 16 : 1;
 }
 
-/** Native serializers that omit an output cap; a smaller configured ceiling is not enforceable. */
+/** Declarative serializer opt-out. Host-version and auth-dependent omissions
+ * must be determined from the native pre-hook payload, not billing metadata. */
 export function omitsSerializedOutputCap(model: Model<Api>): boolean {
-  return model.api === "openai-codex-responses" || (model.api === "openai-responses" && record(model.compat) && model.compat.supportsMaxOutputTokens === false);
+  return (model.api === "openai-codex-responses" || model.api === "openai-responses") &&
+    model.compat !== undefined && "supportsMaxOutputTokens" in model.compat && model.compat.supportsMaxOutputTokens === false;
 }
 /** Shared F/M planning numbers for maintenance and manual M edits. */
 export function memoryPlan(fixed: FixedContext, model: Model<Api>, config: EngineConfig, currentSlots: Slot[] = [], currentHistoryTokens = Infinity) {
@@ -240,28 +242,24 @@ export function extractionOutputPlan(model: Model<Api>, extraction: EngineConfig
 export function inputLimit(model: Model<Api>, budget: RequestBudget): number {
   requireThat(integer(model.contextWindow, 1) && integer(model.maxTokens, 1), "CONFIG", "Invalid effective model capacity");
   requireThat(budget.outputTokens <= Math.min(model.maxTokens, budget.outputLimit ?? model.maxTokens), "CONFIG", "Configured total output (including thinking) exceeds model/provider output capacity");
-  // Output planning and enforceable caps are distinct. Uncapped APIs can use a
-  // smaller planning reserve; provider overflow/length recovery remains native.
-  requireThat(!["openai-responses", "azure-openai-responses"].includes(model.api) || budget.outputTokens >= 16, "CONFIG", "Pi Responses APIs floor max_output_tokens at 16; reserve at least 16");
+  const floor = outputFloor(model);
   const reserve = budget.nativeOutputReserve ?? budget.outputTokens;
-  requireThat(budget.nativeOutputReserve === undefined || (integer(reserve, 1) && reserve <= budget.outputTokens), "CONFIG", "Output planning reserve must be positive and within model output capability");
-  requireThat(!["openai-responses", "azure-openai-responses"].includes(model.api) || reserve >= 16, "CONFIG", "Pi Responses input headroom must cover its minimum output of 16");
-  // Main headroom follows host policy while Pi sizes output with its own estimate.
-  // It is not a simultaneous reservation of the catalog output upper bound.
+  requireThat(integer(reserve, floor) && reserve <= budget.outputTokens, "CONFIG", `Output planning reserve must be at least ${floor} and within the output ceiling`);
   const limit = Math.min(model.contextWindow - reserve, budget.inputLimit ?? model.contextWindow) - budget.safetyTokens;
-  requireThat(limit > 0, "CAPACITY", "Output and safety reserves leave no input capacity");
-  return limit;
+  if (budget.inputLimit !== undefined) requireThat(limit > 0, "CAPACITY", "Output and safety reserves leave no configured input capacity");
+  // An infeasible plan is not a main-request rejection. Extraction still
+  // measures the actual request against this plan before dispatch.
+  return Math.max(0, limit);
 }
 /** Main comparison boundary, distinct from the memory/retention planning target.
  * This number alone grants no hard-rejection authority: admission enforces it only
  * with an explicit input limit. Native output sizing/overflow stays Pi-owned. */
 export function mainAdmissionLimit(model: Model<Api>, budget: RequestBudget): number {
   const planned = inputLimit(model, budget); // Validate the shared budget contract.
-  if (budget.nativeOutputReserve === undefined) return planned;
-  const floor = outputFloor(model);
-  const limit = Math.min(model.contextWindow - floor, budget.inputLimit ?? model.contextWindow);
-  requireThat(limit > 0, "CAPACITY", "Model output floor leaves no main input capacity");
-  return limit;
+  if (budget.nativeOutputReserve === undefined && (planned > 0 || budget.inputLimit !== undefined)) return planned;
+  const limit = Math.min(model.contextWindow - outputFloor(model), budget.inputLimit ?? model.contextWindow);
+  if (budget.inputLimit !== undefined) requireThat(limit > 0, "CAPACITY", "Model output floor leaves no main input capacity");
+  return Math.max(0, limit);
 }
 export const retentionRounding = "nearest-feasible" as const;
 export function chooseCut(active: ActiveEntry[], cuts: number[], fixedTokens: number, memoryLimit: number, keepTarget: number, trigger: number, config: EngineConfig, model?: Model<Api>, priorCleanup: ToolResultDecision[] = []): { cut: number; keptTokens: number } {

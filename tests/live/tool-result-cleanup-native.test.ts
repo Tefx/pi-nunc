@@ -11,6 +11,17 @@ import { runSegment } from "../../bench/live/worker.js";
 import { boundedProvider, BudgetLedger, readLedger, ledgerSummary } from "../../bench/live/budget.js";
 import { repository } from "./fixtures.js";
 
+function assertCodexOutputCap(payload: Record<string, unknown>, model: Model<Api>, ceiling: number): void {
+  const compat = model.compat;
+  if (compat && "supportsMaxOutputTokens" in compat && compat.supportsMaxOutputTokens === false) {
+    assert.equal(Object.hasOwn(payload, "max_output_tokens"), false);
+  } else {
+    const cap = payload.max_output_tokens;
+    assert(typeof cap === "number" && Number.isInteger(cap) && cap >= 16 && cap <= ceiling,
+      `Native Codex cap must be between 16 and ${ceiling}; got ${String(cap)}`);
+  }
+}
+
 test("native Luna m5 provider wrapper sends low effort for both main and maintenance", { timeout: 30000 }, async () => {
   const { StockFixture } = await import(join(repository, "scripts/stock-driver.mjs"));
   const runtime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null, refreshOnCreate: false, allowModelNetwork: false });
@@ -36,7 +47,7 @@ test("native Luna m5 provider wrapper sends low effort for both main and mainten
     for (const request of f.requests) {
       assert.equal(request.payload.model, "gpt-6-luna");
       assert.equal(request.payload.reasoning?.effort, "low");
-      assert.equal(Object.hasOwn(request.payload, "max_output_tokens"), false);
+      assertCodexOutputCap(request.payload, model, 1024);
     }
     assert.deepEqual(ledgerSummary(readLedger(ledger.path)).unreconciledCallIds, []);
   } finally { await f.close(); }
@@ -108,7 +119,7 @@ test("m5 stock host proves an initial no-eligible save and later lawful cleanup,
           assert(payload, "Each native request must have a captured serialized payload");
           assert.equal(payload.model, "gpt-6-luna");
           assert.equal(payload.reasoning?.effort, "low", "Native serializer applies the authorized thinking level");
-          assert.equal(Object.hasOwn(payload, "max_output_tokens"), false, "Native Codex output allowance is uncapped on the wire");
+          assertCodexOutputCap(payload, model, model.maxTokens);
         }
         const ledger = readLedger(join(stateRoot, "calls.jsonl"));
         assert(ledger.some(row => row.kind === "reserve" && row.model === "openai-codex/gpt-6-luna" && row.outputCeiling === native.maxTokens));

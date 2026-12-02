@@ -2,8 +2,12 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { writeFile, rename, mkdir, rm, access, mkdtemp, open } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
+import { constants } from "node:fs";
+import { setTimeout as delay } from "node:timers/promises";
 import { dirname, resolve, join } from "node:path";
-import { renderMemory } from "../../src/engine/memory.js";
+import { emptyMemory, renderMemory } from "../../src/engine/memory.js";
+import { EngineError } from "../../src/engine/validation.js";
+import type { HostSettingsBinding } from "../../src/pi/index.js";
 import { memoryTokens, messageTokens } from "../../src/engine/accounting.js";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { sourceRecords, answer } from "../engine/fixtures.js";
@@ -117,7 +121,15 @@ test("abortCompaction settles while policy-file reading is still pending", { tim
   const rejected = assert.rejects(compact, /cancel|abort/i);
   // Opening the writer proves loadPolicy reached the real FIFO reader. Keep
   // it open without bytes so cancellation must settle before EOF.
-  const writer = await open(policy, "w");
+  const deadline = AbortSignal.timeout(2000);
+  let writer: Awaited<ReturnType<typeof open>>;
+  for (;;) {
+    try { writer = await open(policy, constants.O_WRONLY | constants.O_NONBLOCK); break; }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENXIO") throw error;
+      await delay(10, undefined, { signal: deadline });
+    }
+  }
   try {
     f.runtime.session.abortCompaction();
     await rejected;
@@ -192,6 +204,112 @@ for (const replacement of [null, { content: "Changed already-frozen requirement"
   assert.equal(manager.getEntries().filter(entry => entry.type === "compaction").length, 0);
 });
 
+test("cancelled native navigation leaves the current anchor and report intact", async t => {
+  const { f, context, ctx } = await preparedSurface(t, { extras: [{ name: "decline-navigation", factory(pi) {
+    pi.on("session_before_switch", () => ({ cancel: true }));
+  } }] });
+  f.seed(); f.respond(memoryPatch);
+  await f.runtime.session.compact();
+  f.respond(() => fauxAssistantMessage("Current path received."));
+  await f.runtime.session.prompt("Establish the current memory anchor");
+  const before = context().read(ctx());
+  assert.equal(before.lastMaintenance?.native, "saved");
+  assert.notEqual(before.current.layout.memoryIndex, undefined);
+  const change = await f.runtime.newSession();
+  assert.equal(change.cancelled, true);
+  const after = context().read(ctx());
+  assert.equal(after.current.sessionId, before.current.sessionId);
+  assert.equal(after.current.layout.memoryIndex, before.current.layout.memoryIndex);
+  assert.deepEqual(after.lastMaintenance, before.lastMaintenance);
+});
+
+test("a settings failure before extraction settles its own maintenance report", async t => {
+  const { f, context, ctx } = await preparedSurface(t, { diskSettings: true });
+  f.seed(); f.respond(memoryPatch);
+  await f.runtime.session.compact();
+  assert.equal(context().read(ctx()).lastMaintenance?.native, "saved");
+  f.seed("invalid settings");
+  const leaf = f.runtime.session.sessionManager.getLeafId();
+  const settingsFile = join(f.agentDir, "settings.json");
+  await writeFile(settingsFile, '{"nunc": {');
+  await assert.rejects(f.runtime.session.compact(), /cancel/i);
+  await writeFile(settingsFile, JSON.stringify({ compaction: f.settings.getCompactionSettings() }));
+  const failure = context().read(ctx()).lastMaintenance;
+  assert.equal(failure?.leafId, leaf);
+  assert.equal(failure.native, "failed");
+  assert.equal(failure.engine, "not run");
+  assert.equal(failure.code, "CONFIG");
+  assert.match(failure.message ?? "", /Cannot load global settings/);
+  assert.equal(f.calls.length, 1, "only the first attempt reached the extractor");
+});
+
+test("corrupt persisted memory before maintenance start replaces the previous save observation", async t => {
+  const { f, context, ctx } = await preparedSurface(t);
+  f.seed(); f.respond(memoryPatch);
+  const saved = await f.runtime.session.compact();
+  assert.equal(context().read(ctx()).lastMaintenance?.native, "saved");
+
+  const manager = f.runtime.session.sessionManager;
+  const bad = f.seed("corrupt checkpoint");
+  manager.appendCompaction(saved.summary, bad.kept, saved.tokensBefore, { nunc: { ...emptyMemory(), version: 99 } });
+  const { kept, last } = f.seed("attempt after corrupt checkpoint");
+  await assert.rejects(f.runtime.session.compact(), /cancel/i);
+  assert.equal(f.calls.length, 1, "only the prior attempt reached extraction");
+
+  // Restore a valid selected checkpoint without resetting the observer or
+  // switching away from the failed attempt's leaf.
+  manager.appendCompaction(renderMemory([]), kept, saved.tokensBefore, { nunc: emptyMemory() });
+  const view = context().read(ctx());
+  assert.equal(view.current.occupied, false);
+  assert.equal(view.lastMaintenance?.leafId, last);
+  assert.equal(view.lastMaintenance.native, "failed");
+  assert.equal(view.lastMaintenance.engine, "not run");
+  assert.equal(view.lastMaintenance.code, "INPUT");
+  assert.match(view.lastMaintenance.message ?? "", /Invalid memory snapshot/);
+  assert.equal(view.lastMaintenance.after, undefined);
+});
+
+test("maintenance preserves a foreign EngineError code in its report and diagnostic", async t => {
+  const diagnostics: string[] = [];
+  const { f, ctx, pi, context } = await preparedSurface(t, { bus: bus =>
+    bus.on("nunc:diagnostic", value => diagnostics.push((value as { message: string }).message)),
+  });
+  f.seed();
+  // The default fixture loads Nunc through Pi's loader, not this test module's bundle.
+  let broken = true;
+  const source: HostSettingsBinding = install => install({ readSettings: () => {
+    if (broken) throw new EngineError("CAPACITY", "Foreign settings capacity failure");
+    return { compaction: f.settings.getCompactionSettings(), blockImages: false };
+  } });
+  pi().events.emit("nunc:host-settings", source);
+  await assert.rejects(f.runtime.session.compact(), /cancel/i);
+  broken = false;
+  const failure = context().read(ctx()).lastMaintenance;
+  assert.equal(failure?.code, "CAPACITY");
+  assert.equal(failure.native, "failed");
+  assert.equal(failure.engine, "not run");
+  assert(diagnostics.includes("CAPACITY: Foreign settings capacity failure"));
+});
+
+test("status reads observe cleanup settings without cancelling the active maintenance request", async t => {
+  const { f, memory, context, ctx } = await preparedSurface(t, { diskSettings: true, globalSettings: { nunc: { toolResultCleanup: true } } });
+  f.seed();
+  const entered = Promise.withResolvers<AbortSignal>();
+  const release = Promise.withResolvers<void>();
+  t.after(() => release.resolve());
+  f.respond(async (source, opts) => { entered.resolve(opts.signal); await release.promise; return memoryPatch(source); });
+  const compacting = f.runtime.session.compact();
+  const rejected = assert.rejects(compacting, /cancel/i);
+  const signal = await entered.promise;
+  await writeFile(join(f.agentDir, "settings.json"), JSON.stringify({ compaction: f.settings.getCompactionSettings(), nunc: { toolResultCleanup: false } }));
+  assert.equal(memory().read(ctx()).cleanup?.enabled, false);
+  assert.equal(context().read(ctx()).current.occupied, true);
+  assert.equal(signal.aborted, false, "pure reads do not invalidate an active controller");
+  release.resolve();
+  await rejected;
+  assert.equal(f.runtime.session.sessionManager.getBranch().some(entry => entry.type === "compaction"), false);
+});
+
 test("automatic pre-prompt threshold freezes delivered R and later sends new D once", async t => {
   const f = await fixture({ enabled: true }); t.after(() => f.close()); f.seed();
   // A persisted aborted response supplies Pi's prior provider usage; this is
@@ -227,7 +345,7 @@ test("actual overflow response uses same maintenance hook then Pi retries once w
   assert.equal(f.calls.at(-1)?.messages.at(-1)?.role, "user");
 });
 
-test("Pi-owned write failure leaves visible unconfirmed M without activating cleanup or allowing writes", async t => {
+test("Pi 1.7 checkpoint append failure rolls back memory, cleanup and the compaction freeze", async t => {
   const { f, memory, ctx } = await preparedSurface(t);
   f.seed(); f.respond(memoryPatch);
   const manager = f.runtime.session.sessionManager;
@@ -239,35 +357,47 @@ test("Pi-owned write failure leaves visible unconfirmed M without activating cle
   }
   f.runtime.session.agent.state.messages = manager.buildSessionContext().messages;
   const file = f.runtime.session.sessionFile!;
+  const previous = project(manager.buildContextEntries());
+  const preLeafId = manager.getLeafId();
   // Concrete isolated I/O fault: replace the file target with a directory after
   // successful source loading. SessionManager's real append must encounter it.
   await rename(file, file + ".saved"); await mkdir(file);
   try {
     await assert.rejects(f.runtime.session.compact(), /directory|EISDIR/i);
     assert.equal(f.faux.state.callCount, 1);
-    const checkpoint = manager.getEntry(manager.getLeafId()!);
-    assert(checkpoint?.type === "compaction", "Pi already changed in-memory state before failing its append");
-    assert((checkpoint.details as { toolResultCleanup: unknown[] }).toolResultCleanup.length > 0, "failure must reach a checkpoint carrying cleanup");
-    const projected = project(manager.buildContextEntries());
-    assert.equal(projected.cleanup.length, 0);
-    assert(projected.memory.slots.length > 0, "unconfirmed M remains visible");
-    const view = memory().read(ctx());
-    assert.equal(view.status.unconfirmed, true);
-    const patch = memory().patch(ctx(), { expectedRevision: view.revision, add: [{ key: "blocked", text: "Cannot save yet" }] });
-    assert(!patch.ok); assert.equal(patch.code, "unconfirmed");
+    const candidate = f.events[0]?.result;
+    assert(candidate?.ok);
+    assert((candidate.candidate.toolResultCleanup?.applied.length ?? 0) > 0, "the failed write carried cleanup");
+    assert.equal(manager.getLeafId(), preLeafId);
+    assert.deepEqual(project(manager.buildContextEntries()), previous);
+    assert.deepEqual(memory().read(ctx()).status, { unconfirmed: false, occupied: false });
   } finally {
     await rm(file, { recursive: true }); await rename(file + ".saved", file);
   }
-  assert.equal(memory().read(ctx()).status.unconfirmed, true, "restoring the old file cannot confirm a missing checkpoint");
-  await f.runtime.switchSession(file);
-  assert.equal(memory().read(ctx()).status.unconfirmed, false);
-  assert.equal(project(f.runtime.session.sessionManager.buildContextEntries()).cleanup.length, 0);
+  const view = memory().read(ctx());
+  assert(memory().patch(ctx(), { expectedRevision: view.revision, add: [{ key: "after", text: "Save after native rollback" }] }).ok);
+  assert.equal(project(manager.buildContextEntries()).cleanup.length, 0);
 });
 
 test("ephemeral session and impossible host reserve/keep preparation never call the extractor", async t => {
   const f = await fixture({ ephemeral: true }); t.after(() => f.close()); f.seed();
   await assert.rejects(f.runtime.session.compact(), /cancel/i);
   assert.equal(f.faux.state.callCount, 0);
+});
+
+test("a failed native write never announces a completed mechanical roll", async t => {
+  const diagnostics: string[] = [];
+  const { f, ctx, context } = await preparedSurface(t, { bus: bus => bus.on("nunc:diagnostic", value => diagnostics.push((value as { message: string }).message)) });
+  f.seed(); f.respond(() => fauxAssistantMessage("broken"));
+  const file = f.runtime.session.sessionFile!;
+  await rename(file, file + ".saved"); await mkdir(file);
+  try {
+    await assert.rejects(f.runtime.session.compact(), /directory|EISDIR/i);
+    assert.equal(context().read(ctx()).lastMaintenance?.native, "failed");
+    assert(!diagnostics.some(message => message.includes("rolled window mechanically")));
+  } finally {
+    await rm(file, { recursive: true }); await rename(file + ".saved", file);
+  }
 });
 
 test("mechanical checkpoint warning survives recovery and clears on a normal compaction", async t => {
@@ -281,7 +411,7 @@ test("mechanical checkpoint warning survives recovery and clears on a normal com
     theme: { ...ctx.ui.theme, fg: (_tone: string, value: string) => value },
     setStatus: (_key: string, value: string | undefined) => { status = value; },
   } } as typeof ctx;
-  const ui = new NuncUi({ memory: { ...port.memory(), beginFreeze: () => true, endFreeze() {}, noteForeignFailure: () => false },
+  const ui = new NuncUi({ memory: { ...port.memory(), beginFreeze: () => true, endFreeze: () => true, noteForeignFailure: () => false },
     context: port.context(), supported() {} });
   ui.attach(paintCtx);
   assert.equal(status, "🧠 !0·roll");

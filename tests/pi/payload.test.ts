@@ -1,14 +1,19 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { isDeepStrictEqual } from "node:util";
-import type { Model, Provider } from "@earendil-works/pi-ai";
+import { runInNewContext } from "node:vm";
+import { zstdDecompressSync } from "node:zlib";
+import { fauxProvider, InMemoryCredentialStore, type Model, type Provider } from "@earendil-works/pi-ai";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
-import { ModelRegistry, type InlineExtension, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { openaiCodexProvider } from "@earendil-works/pi-ai/providers/openai-codex";
+import { createEventBus, ModelRegistry, ModelRuntime, type ExtensionAPI, type ExtensionContext, type InlineExtension, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { authorizePayload, classifyPayloadChange, jsonView, outputCapState, payloadMode, payloadOutputCeiling } from "../../src/pi/payload.js";
-import { canonical } from "../../src/engine/validation.js";
-import { model } from "../engine/fixtures.js";
+import { authorizePayload, classifyPayloadChange, jsonView, outputCapPaths, outputCapState, payloadMode, payloadOutputCeiling } from "../../src/pi/payload.js";
+import { canonical, EngineError, engineErrorCode } from "../../src/engine/validation.js";
+import { Admission, type AdmissionObservation } from "../../src/pi/admission.js";
+import { model, noChange } from "../engine/fixtures.js";
 import { responsesSSE, fixture } from "./fixtures.js";
+import { oauthFixture } from "./oauth-fixture.js";
 function authPayload(args: Omit<Parameters<typeof authorizePayload>[0], "context">) {
   authorizePayload({ ...args, context: { messages: [] } });
 }
@@ -73,6 +78,132 @@ test("classify payload categories without reading bodies; metadata is not capaci
   assert.equal(output.outputAfter, 32);
   const illegal = classifyPayloadChange(before, { ...before, model: "other", stream: false }, "replacement");
   assert(illegal.categories.includes("model") && illegal.categories.includes("stream"));
+});
+
+test("Bedrock, Mistral and Radius output caps, nested configs, null own-keys and per-field growth", () => {
+  const bedrock = { modelId: "anthropic.claude", inferenceConfig: { maxTokens: 1024, temperature: 0.5 }, toolConfig: { tools: [{ toolSpec: { name: "read", inputSchema: { json: {} } } }] } };
+  assert.deepEqual(outputCapPaths(bedrock), ["inferenceConfig.maxTokens"]);
+  assert.equal(payloadOutputCeiling(bedrock), 1024);
+  const bedrockMeta = classifyPayloadChange(bedrock, { ...bedrock, inferenceConfig: { maxTokens: 512, temperature: 0 } }, "replacement");
+  assert.deepEqual(bedrockMeta.categories.sort(), ["metadata", "output"]);
+  assert.equal(bedrockMeta.outputAfter, 512);
+  authPayload({ model: { ...model, api: "bedrock-converse-stream" }, before: bedrock, after: { ...bedrock, inferenceConfig: { maxTokens: 512, temperature: 0 } }, delta: bedrockMeta, inputTokens: 100, inputLimit: 5000, authorizedOutput: 1024 });
+
+  const mistral = { model: "mistral-large", stream: true, maxTokens: 2048, messages: [{ role: "user", content: "hi" }] };
+  assert.deepEqual(outputCapPaths(mistral), ["maxTokens"]);
+  assert.equal(payloadOutputCeiling(mistral), 2048);
+  const mistralDelta = classifyPayloadChange(mistral, { ...mistral, maxTokens: 1024 }, "replacement");
+  assert.deepEqual(mistralDelta.categories, ["output"]);
+  authPayload({ model: { ...model, api: "mistral-conversations" }, before: mistral, after: { ...mistral, maxTokens: 1024 }, delta: mistralDelta, inputTokens: 100, inputLimit: 5000, authorizedOutput: 2048 });
+
+  const radius = { model: { id: "balanced" }, context: { messages: [] }, options: { maxTokens: 4096, temperature: 0.2 } };
+  assert.deepEqual(outputCapPaths(radius), ["options.maxTokens"]);
+  assert.equal(payloadOutputCeiling(radius), 4096);
+  const radiusDelta = classifyPayloadChange(radius, { ...radius, options: { maxTokens: 2048, temperature: 0 } }, "replacement");
+  assert.deepEqual(radiusDelta.categories.sort(), ["metadata", "output"]);
+  authPayload({ model: { ...model, api: "pi-messages" }, before: radius, after: { ...radius, options: { maxTokens: 2048, temperature: 0 } }, delta: radiusDelta, inputTokens: 100, inputLimit: 5000, authorizedOutput: 4096 });
+
+  // Added/removed null-valued own keys must never be skipped.
+  const base = { model: model.id, stream: true, max_tokens: 16, messages: [{ role: "user", content: "a" }] };
+  const addedNull = { ...base, extra: null };
+  const addedNullDelta = classifyPayloadChange(base, addedNull, "replacement");
+  assert(addedNullDelta.categories.includes("unsupported"));
+  assert.throws(() => authPayload({ model, before: base, after: addedNull, delta: addedNullDelta, inputTokens: 100, inputLimit: 5000, authorizedOutput: 16 }), /unrecognized payload field/);
+  const removedNullDelta = classifyPayloadChange(addedNull, base, "replacement");
+  assert(removedNullDelta.categories.includes("unsupported"));
+
+  // Output cap reduction must not offset metadata growth.
+  const largeCap = { ...base, max_tokens: 1000000 };
+  const shrunkCapWithMeta = { ...base, max_tokens: 16, metadata: { note: "x".repeat(400) } };
+  const perFieldDelta = classifyPayloadChange(largeCap, shrunkCapWithMeta, "replacement");
+  assert(perFieldDelta.grewTokens >= 100);
+  assert.throws(() => authPayload({ model, before: largeCap, after: shrunkCapWithMeta, delta: perFieldDelta, inputTokens: 950, inputLimit: 1000, authorizedOutput: 1000000 }), /input growth/);
+});
+
+test("authorizePayload validates coupled thinking budgets when output caps are reduced", () => {
+  const anthropicModel = { ...model, api: "anthropic-messages" as const };
+  const anthBefore = { model: model.id, stream: true, max_tokens: 4096, thinking: { type: "enabled", budget_tokens: 2048 }, messages: [{ role: "user", content: "a" }] };
+  const anthBad = { ...anthBefore, max_tokens: 2048 };
+  assert.throws(() => authPayload({ model: anthropicModel, before: anthBefore, after: anthBad, delta: classifyPayloadChange(anthBefore, anthBad, "replacement"), inputTokens: 100, inputLimit: 10000, authorizedOutput: 4096 }), /thinkingBudgetTokens/);
+  const anthOk = { ...anthBefore, max_tokens: 2049 };
+  authPayload({ model: anthropicModel, before: anthBefore, after: anthOk, delta: classifyPayloadChange(anthBefore, anthOk, "replacement"), inputTokens: 100, inputLimit: 10000, authorizedOutput: 4096 });
+
+  const googleModel = { ...model, api: "google-generative-ai" as const };
+  const gBefore = { model: model.id, contents: [{ role: "user", parts: [{ text: "a" }] }], config: { maxOutputTokens: 4096, thinkingConfig: { thinkingBudget: 1024 } } };
+  const gBad = { ...gBefore, config: { ...gBefore.config, maxOutputTokens: 1024 } };
+  assert.throws(() => authPayload({ model: googleModel, before: gBefore, after: gBad, delta: classifyPayloadChange(gBefore, gBad, "replacement"), inputTokens: 100, inputLimit: 10000, authorizedOutput: 4096 }), /thinkingBudget/);
+});
+
+test("main requests authorize monotone tool-declaration narrowing and reject additions, schema mutations, and maintenance narrowing", () => {
+  const toolA = { type: "function", name: "read", description: "Read", parameters: { type: "object" } };
+  const toolB = { type: "function", name: "write", description: "Write", parameters: { type: "object" } };
+  const placeholder = { name: "__pi_deferred_placeholder__", description: "Reserved", input_schema: { type: "object" }, defer_loading: true };
+  const base = { model: model.id, stream: true, max_tokens: 64, tools: [toolA, toolB], messages: [{ role: "user", content: "hi" }] };
+
+  const narrow = { ...base, tools: [toolA] };
+  const narrowDelta = classifyPayloadChange(base, narrow, "replacement");
+  assert.deepEqual(narrowDelta.categories, ["tools"]);
+  authorizePayload({ model, before: base, after: narrow, delta: narrowDelta, inputTokens: 100, inputLimit: 5000, authorizedOutput: 64, context: { messages: [] }, allowSystemInstructionRewrite: true });
+  // Maintenance (allowSystemInstructionRewrite: false/omitted) must still reject tool narrowing.
+  assert.throws(() => authPayload({ model, before: base, after: narrow, delta: narrowDelta, inputTokens: 100, inputLimit: 5000, authorizedOutput: 64 }), /unvalidated payload tools/);
+
+  // Key removal when emptied or when only __pi_deferred_placeholder__ remains.
+  const { tools: _removed, ...emptied } = base;
+  authorizePayload({ model, before: base, after: emptied, delta: classifyPayloadChange(base, emptied, "replacement"), inputTokens: 100, inputLimit: 5000, authorizedOutput: 64, context: { messages: [] }, allowSystemInstructionRewrite: true });
+  const anthBase = { ...base, tools: [toolA, placeholder] };
+  const { tools: _removed2, ...anthEmptied } = anthBase;
+  authorizePayload({ model, before: anthBase, after: anthEmptied, delta: classifyPayloadChange(anthBase, anthEmptied, "replacement"), inputTokens: 100, inputLimit: 5000, authorizedOutput: 64, context: { messages: [] }, allowSystemInstructionRewrite: true });
+
+  // Adding a new tool or mutating surviving tool schema must fail closed with CONFIG.
+  const added = { ...base, tools: [toolA, { ...toolB, name: "bash" }] };
+  assert.throws(() => authorizePayload({ model, before: base, after: added, delta: classifyPayloadChange(base, added, "replacement"), inputTokens: 100, inputLimit: 5000, authorizedOutput: 64, context: { messages: [] }, allowSystemInstructionRewrite: true }), /unvalidated payload tools/);
+  const mutated = { ...base, tools: [{ ...toolA, description: "Mutated" }] };
+  assert.throws(() => authorizePayload({ model, before: base, after: mutated, delta: classifyPayloadChange(base, mutated, "replacement"), inputTokens: 100, inputLimit: 5000, authorizedOutput: 64, context: { messages: [] }, allowSystemInstructionRewrite: true }), /unvalidated payload tools/);
+
+  // Google config.tools & Bedrock toolConfig narrowing.
+  const gBefore = { model: model.id, contents: [], config: { maxOutputTokens: 64, tools: [{ functionDeclarations: [{ name: "a" }, { name: "b" }] }] } };
+  const gAfter = { ...gBefore, config: { maxOutputTokens: 64, tools: [{ functionDeclarations: [{ name: "a" }] }] } };
+  authorizePayload({ model: { ...model, api: "google-generative-ai" }, before: gBefore, after: gAfter, delta: classifyPayloadChange(gBefore, gAfter, "replacement"), inputTokens: 100, inputLimit: 5000, authorizedOutput: 64, context: { messages: [] }, allowSystemInstructionRewrite: true });
+  const bBefore = { modelId: "m", inferenceConfig: { maxTokens: 64 }, toolConfig: { tools: [{ toolSpec: { name: "a" } }, { toolSpec: { name: "b" } }] }, messages: [] };
+  const bAfter = { modelId: "m", inferenceConfig: { maxTokens: 64 }, toolConfig: { tools: [{ toolSpec: { name: "a" } }] }, messages: [] };
+  authorizePayload({ model: { ...model, api: "bedrock-converse-stream" }, before: bBefore, after: bAfter, delta: classifyPayloadChange(bBefore, bAfter, "replacement"), inputTokens: 100, inputLimit: 5000, authorizedOutput: 64, context: { messages: [] }, allowSystemInstructionRewrite: true });
+
+  // Transcript-embedded carriers: additional_tools, paired tool_search_call/output, messages[] system tool defs.
+  const rBefore = {
+    model: model.id, stream: true, max_output_tokens: 64,
+    input: [
+      { type: "additional_tools", role: "developer", tools: [toolA, toolB] },
+      { type: "tool_search_call", call_id: "s1", execution: "client", status: "completed", arguments: { query: "read", limit: 1 } },
+      { type: "tool_search_output", call_id: "s1", execution: "client", status: "completed", tools: [toolA] },
+      { role: "user", content: [{ type: "input_text", text: "go" }] },
+    ],
+  };
+  const rAfter = {
+    ...rBefore,
+    input: [
+      { type: "additional_tools", role: "developer", tools: [toolA] },
+      { role: "user", content: [{ type: "input_text", text: "go" }] },
+    ],
+  };
+  authorizePayload({ model: { ...model, api: "openai-responses" }, before: rBefore, after: rAfter, delta: classifyPayloadChange(rBefore, rAfter, "replacement"), inputTokens: 100, inputLimit: 5000, authorizedOutput: 64, context: { messages: [] }, allowSystemInstructionRewrite: true });
+  const rUnpaired = { ...rBefore, input: [rBefore.input[0], rBefore.input[2], rBefore.input[3]] };
+  assert.throws(() => authorizePayload({ model: { ...model, api: "openai-responses" }, before: rBefore, after: rUnpaired, delta: classifyPayloadChange(rBefore, rUnpaired, "replacement"), inputTokens: 100, inputLimit: 5000, authorizedOutput: 64, context: { messages: [] }, allowSystemInstructionRewrite: true }), /unvalidated payload input/);
+
+  const mBefore = {
+    model: model.id, stream: true, max_tokens: 64,
+    messages: [
+      { role: "system", content: [{ type: "tool_addition", tool: { type: "tool_definition", definition: { name: "a" } } }, { type: "tool_addition", tool: { type: "tool_definition", definition: { name: "b" } } }] },
+      { role: "user", content: "hi" },
+    ],
+  };
+  const mAfter = {
+    ...mBefore,
+    messages: [
+      { role: "system", content: [{ type: "tool_addition", tool: { type: "tool_definition", definition: { name: "a" } } }] },
+      { role: "user", content: "hi" },
+    ],
+  };
+  authorizePayload({ model: { ...model, api: "anthropic-messages" }, before: mBefore, after: mAfter, delta: classifyPayloadChange(mBefore, mAfter, "replacement"), inputTokens: 100, inputLimit: 5000, authorizedOutput: 64, context: { messages: [] }, allowSystemInstructionRewrite: true });
 });
 
 test("authorize allows metadata and identity; rejects overcap, non-stream, model change and input growth", () => {
@@ -176,7 +307,7 @@ test("same-length input mutation, netted growth, extra image, audio, cap expansi
   const netted = { ...base, metadata: { note: "x" }, messages: [{ role: "user", content: "a".repeat(4000) }] };
   const netDelta = classifyPayloadChange(base, netted, "replacement");
   assert(netDelta.inputGrewTokens > 0);
-  assert(netDelta.grewTokens < netDelta.inputGrewTokens);
+  assert(netDelta.grewTokens >= netDelta.inputGrewTokens);
   assert.throws(() => authPayload({ model, delta: netDelta, before: base, after: netted, inputTokens: 100, inputLimit: 100000, authorizedOutput: model.maxTokens }), /unvalidated payload input/);
   const imaged = { model: model.id, stream: true, max_tokens: 16, messages: [{ role: "user", content: [{ type: "image", data: "aa", mimeType: "image/png" }, { type: "image", data: "bb", mimeType: "image/png" }] }] };
   const oneImage = { ...imaged, messages: [{ role: "user", content: [{ type: "image", data: "aa", mimeType: "image/png" }] }] };
@@ -291,6 +422,87 @@ async function nativeMain(t: { after: (fn: () => Promise<void> | void) => void }
   await f.runtime.session.prompt("Native main request through the stock serializer");
   return { f, catalog, sends: () => sends, bodies, admissions };
 }
+
+for (const legacy of [true, false]) test(`Codex maintenance validates the ${legacy ? "missing legacy" : "numeric native"} wire cap`, async t => {
+  const admissions: AdmissionObservation[] = [];
+  const f = await fixture({ config: { extraction: { outputTokens: 8192 } }, extras: [{
+    name: "watch-maintenance-admission",
+    factory(pi) { pi.events.on("nunc:admission", value => admissions.push(value as AdmissionObservation)); },
+  }] });
+  t.after(() => f.close());
+  const provider = openaiCodexProvider();
+  const selected = provider.getModels().find(m => m.id === "gpt-6-astra");
+  assert(selected);
+  assert.notEqual(selected.compat?.supportsMaxOutputTokens, false);
+  await f.credentials.modify(selected.provider, async () => oauthFixture());
+  const sentCaps: unknown[] = [];
+  const output = legacy ? 12000 : 4097;
+  const wrapped: Provider = { ...provider, stream: (m, context, options) => {
+    assert(m.api === "openai-codex-responses");
+    const route = m as Model<"openai-codex-responses">;
+    // Emulate only Pi 1.4's serializer omission; admission still sees the
+    // unchanged catalog model without the explicit opt-out flag.
+    const serializerModel = legacy ? { ...route, compat: { ...route.compat, supportsMaxOutputTokens: false } } : route;
+    return provider.stream(serializerModel, context, {
+      ...options, maxTokens: 4096,
+      onPayload: body => options?.onPayload?.(body, route),
+      fetch: async (resource, init) => {
+        const request = new Request(resource, init);
+        const bytes = Buffer.from(await request.arrayBuffer());
+        const json = request.headers.get("content-encoding") === "zstd" ? zstdDecompressSync(bytes) : bytes;
+        const body = JSON.parse(json.toString()) as Record<string, unknown>;
+        sentCaps.push(body.max_output_tokens);
+        return responsesSSE(selected.id, JSON.stringify(noChange), { inputTokens: 100, outputTokens: output });
+      },
+    } as Parameters<typeof provider.stream>[2]);
+  } };
+  new ModelRegistry(f.modelRuntime).registerProvider(wrapped);
+  await f.runtime.session.setModel(selected);
+  f.seed("Codex wire cap");
+  if (legacy) await f.runtime.session.compact().catch(error => {
+    const result = f.events.at(-1)?.result;
+    assert.fail(result && !result.ok ? result.message : String(error));
+  });
+  else await assert.rejects(f.runtime.session.compact(), /Compaction cancelled/);
+  const result = f.events.at(-1)?.result;
+  assert(result);
+  assert.deepEqual(sentCaps, [legacy ? undefined : 4096], result.ok ? "Expected one submitted payload" : result.message);
+  const admitted = admissions.find(o => o.kind === "maintenance");
+  assert.equal(admitted?.outcome, "delegate");
+  assert.equal(admitted?.outputCapTokens, legacy ? null : 4096);
+  assert.equal(result.ok, legacy);
+  if (!result.ok) assert.equal(result.code, "CAPACITY");
+  assert.equal(result.observations.usage.output, output);
+  assert.equal(result.observations.accounting?.outputReserveTokens, 8192);
+  assert.equal(result.observations.accounting?.outputCapTokens, legacy ? null : 4096);
+});
+
+test("foreign EngineError codes survive admission failure formatting", async t => {
+  const foreign: unknown = runInNewContext('Object.assign(new Error("Settings are invalid"), { name: "EngineError", code: "CONFIG" })');
+  assert(!(foreign instanceof Error));
+  assert.equal(engineErrorCode(new EngineError("CAPACITY", "Local limit")), "CAPACITY");
+  assert.equal(engineErrorCode(foreign), "CONFIG");
+  assert.equal(engineErrorCode({ name: "EngineError", code: "CONFIG" }), undefined);
+  assert.equal(engineErrorCode(Object.assign(new Error(), { name: "EngineError", code: "OTHER" })), undefined);
+
+  const faux = fauxProvider({ api: "openai-completions", provider: "offline-settings", models: [{ id: "offline" }] });
+  const registry = new ModelRegistry(await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null, refreshOnCreate: false, allowModelNetwork: false }));
+  registry.registerProvider(faux.provider);
+  const model = faux.getModel();
+  const signal = new AbortController().signal;
+  const sessionId = "settings-session";
+  const ctx = { model, signal, sessionManager: { getSessionId: () => sessionId }, modelRegistry: registry } as unknown as ExtensionContext;
+  const events = createEventBus();
+  const codes: unknown[] = [];
+  events.on("nunc:admission", value => codes.push((value as AdmissionObservation).code));
+  const admission = new Admission({ events } as unknown as ExtensionAPI, () => { throw foreign; });
+  admission.ensure(ctx);
+  t.after(() => admission.close(ctx));
+  const response = await registry.streamSimple(model, { messages: [{ role: "user", content: "Offline probe", timestamp: 0 }] }, { signal, sessionId }).result();
+  assert.equal(response.stopReason, "error");
+  assert.match(response.errorMessage ?? "", /Nunc local CONFIG;.*Settings are invalid/);
+  assert.deepEqual(codes, ["CONFIG"]);
+});
 
 test("native grammar declaration is sent as grammar, without replacing it with JSON-schema parameters", async t => {
   const tool: ToolDefinition = {

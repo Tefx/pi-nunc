@@ -51,7 +51,7 @@ for (const oauth of [true, false]) test(`real loader / native openai serializer 
   assert.equal(maintenance?.outputCapTokens, oauth ? null : 32768);
   assert.equal(bodies[1]!.max_output_tokens, oauth ? undefined : 32768);
   const boundedMaintenance = requests.find(r => r.kind === "maintenance"); assert(boundedMaintenance);
-  assert.equal(boundedMaintenance.outputPlanning, oauth ? 8192 : 32768);
+  assert.equal(boundedMaintenance.outputPlanning, 32768, "billing status does not determine the planned reserve");
   const reservation = readLedger(boundedLedger.path).find(r => r.kind === "reserve" && r.id === boundedMaintenance.callId);
   assert(reservation?.kind === "reserve"); assert.equal(reservation.outputCeiling, oauth ? model.maxTokens : 32768);
   assert.equal(caps.find(r => r.callId === boundedMaintenance.callId)?.cap.kind, oauth ? "missing" : "value");

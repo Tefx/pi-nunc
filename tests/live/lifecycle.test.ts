@@ -76,7 +76,8 @@ test("worker deadline terminates an actual uncooperative process group and waits
   const script = join(input.target.stateRoot, "slow.mjs");
   await writeFile(script, 'process.on("SIGTERM", () => {}); setInterval(() => {}, 1000);');
   try {
-    const result = await launchWorker(script, { input, scenarioIndex: 0, deadline: Date.now() + 200, resume: false }, new AbortController().signal);
+    // Give the cold Node process time to install its SIGTERM handler.
+    const result = await launchWorker(script, { input, scenarioIndex: 0, deadline: Date.now() + 1000, resume: false }, new AbortController().signal);
     assert.equal(result.timedOut, true); assert.equal(result.signal, "SIGKILL");
   } finally { await rm(input.target.stateRoot, { recursive: true }); }
 });

@@ -197,10 +197,20 @@ test("required-capacity failure on manual compact: cancels, no default compactio
 });
 
 test("required-capacity failure on pre-prompt threshold: cancels compaction, no default fallback, prompt delivered once without duplicate input", async t => {
-  const f = await fixture({ enabled: true, config: { memory: { hardMaxTokens: 100 } } }); t.after(() => f.close()); f.seed();
-  // Simulate previous response with usage near threshold to trigger pre-prompt threshold maintenance
-  const previous = answer({}, f.faux.getModel()); previous.stopReason = "aborted"; previous.timestamp = Date.now();
+  const prompt = "Prompt requiring execution after threshold failure";
+  const branchHasPrompt: boolean[] = [];
+  const f = await fixture({ enabled: true, config: { memory: { hardMaxTokens: 100 } } });
+  t.after(() => f.close()); f.seed();
+  const session = f.runtime.session;
+  t.after(session.subscribe(event => {
+    if (event.type === "compaction_start") branchHasPrompt.push(session.sessionManager.getBranch().some(entry =>
+      entry.type === "message" && entry.message.role === "user" && JSON.stringify(entry.message.content).includes(prompt)));
+  }));
+  // Pi 1.7 faux computes delivered usage from the real prompt instead of
+  // honoring the supplied fixture usage. Make the post-run prompt large too.
+  const previous = answer({}, f.faux.getModel()); previous.timestamp = Date.now();
   previous.usage = { ...previous.usage, input: 24500, cacheRead: 0, cacheWrite: 0, totalTokens: 24540 };
+  f.runtime.session.sessionManager.appendMessage({ role: "user", content: "Earlier delivered work " + "x".repeat(44000), timestamp: 2 });
   f.runtime.session.sessionManager.appendMessage(previous);
   f.runtime.session.agent.state.messages = f.runtime.session.sessionManager.buildSessionContext().messages;
 
@@ -218,10 +228,10 @@ test("required-capacity failure on pre-prompt threshold: cancels compaction, no 
       return fauxMsg(oversizedPatch, 3500);
     }
     mainCalls++;
-    return fauxMsg("Main response after threshold cancellation.", 50, 20000);
+    return fauxAssistantMessage("Main response after threshold cancellation.");
   });
 
-  await f.runtime.session.prompt("Prompt requiring execution after threshold failure");
+  await f.runtime.session.prompt(prompt);
   // In this fixture, prompt() invokes _checkCompaction(lastAssistant, false) before appending
   // the new prompt; post-run completion also invokes _checkCompaction(assistantMessage) when
   // the completed turn leaves context above threshold. (_compactBeforeNextAssistantResponse is
@@ -238,16 +248,15 @@ test("required-capacity failure on pre-prompt threshold: cancels compaction, no 
   assert.equal(f.events[1]?.result.code, "CAPACITY");
   assert.equal(f.events[1]?.result.observations.required?.failed, true);
 
-  // Verify causal inputs differ: first maintenance does not include the new prompt; second maintenance does
-  const firstMaintContext = f.calls[0]!;
-  assert(!JSON.stringify(sourceRecords(firstMaintContext)).includes("Prompt requiring execution after threshold failure"));
-  const secondMaintContext = f.calls[2]!;
-  assert(JSON.stringify(sourceRecords(secondMaintContext)).includes("Prompt requiring execution after threshold failure"));
+  // The second native preparation sees the persisted prompt. It can keep
+  // that recent turn without exposing it to the extraction model.
+  assert.deepEqual(branchHasPrompt, [false, true]);
+  assert(!JSON.stringify(sourceRecords(f.calls[0]!)).includes(prompt));
 
   // No compaction entry persisted (proves no fallback to default compaction)
   assert.equal(f.runtime.session.sessionManager.getEntries().filter(e => e.type === "compaction").length, 0);
   // Verify prompt was sent once
-  const mainCallsWithPrompt = f.calls.filter(c => !sourceRecords(c).length && JSON.stringify(c.messages).includes("Prompt requiring execution after threshold failure"));
+  const mainCallsWithPrompt = f.calls.filter(c => !sourceRecords(c).length && JSON.stringify(c.messages).includes(prompt));
   assert.equal(mainCallsWithPrompt.length, 1, "prompt was delivered once without duplicate inputs");
 });
 

@@ -46,9 +46,12 @@ for (const replacement of [null, { content: "Edited user" }]) test(`usage receip
   const receipt = manager.appendMessage(fauxAssistantMessage("Older usage receipt"));
   let entries = manager.buildContextEntries();
   assert(eligibleUsageEntryIds(entries, project(entries).active).includes(receipt));
-  manager.appendContextEdit(old, { content: "Edit outside the post-checkpoint window" });
+  manager.appendContextEdit(old, replacement);
   entries = manager.buildContextEntries();
-  assert(eligibleUsageEntryIds(entries, project(entries).active).includes(receipt));
+  assert.deepEqual(eligibleUsageEntryIds(entries, project(entries).active), [], "retained K was included in the prior measurement");
+  const intermediate = manager.appendMessage(fauxAssistantMessage("Usage after the retained-source edit"));
+  entries = manager.buildContextEntries();
+  assert.deepEqual(eligibleUsageEntryIds(entries, project(entries).active), [intermediate]);
   manager.appendContextEdit(target, replacement);
   entries = manager.buildContextEntries();
   assert.deepEqual(eligibleUsageEntryIds(entries, project(entries).active), []);

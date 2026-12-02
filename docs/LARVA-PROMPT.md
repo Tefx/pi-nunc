@@ -1,8 +1,8 @@
 # Larva 请求级系统指令桥接
 
-状态：**候选实现已交付并完成 Nunc 独立行为测试与真实 Larva 组合验收，等待 Orchestrator 最终整合接受**。
+Compatibility: Pi `1.7.0` and Larva `0.9.0`. See [PI-1-7-AND-EIGHTH-CLOSURE.md](PI-1-7-AND-EIGHTH-CLOSURE.md) §1.2.3.
 
-用户授权本轮根据 Larva 就绪状态调度实施 nunc-larva-prompt phase；全程禁止修改 Pi core、已安装 Pi 包及私有宿主状态。实现仅在每个独立 main 请求准入前通过公开 `pi.events` 发起 `larva:resolve-system-prompt:v1` 同步解析；请求局部有效 Context 统一用于估算、receipt 建立、native Provider 委托与 Last main 观察。零回复走 legacy 路径；explicit unavailable、重复回复或协议错误在传输前由本地 CONFIG 拒绝。maintenance 与 unknown 调用保持零 resolver 请求。真实 Larva 联合验证通过独立入口 `tests/pi/larva.integration.ts` 显式完成。
+实现仅在每个独立 main 请求准入前通过公开 `pi.events` 发起 `larva:resolve-system-prompt:v1` 同步解析；请求局部有效 Context 统一用于估算、receipt 建立、native Provider 委托与 Last main 观察。零回复走 legacy 路径；explicit unavailable、重复回复或协议错误在传输前由本地 CONFIG 拒绝。maintenance 与 unknown 调用保持零 resolver 请求。真实 Larva 联合验证通过独立入口 `tests/pi/larva.integration.ts` 显式完成。
 
 后续独立交付：[ACTIVE-MEMORY.md](ACTIVE-MEMORY.md) 在本桥接完成后加入主动 CRUD、唯一尾 M 和新的 R/M receipt。它保留本文件 v1 接口及先行步骤的接受范围；M 的自动旧布局转换不会取消这里的零回复 legacy 或显式失败合同。
 
@@ -65,7 +65,7 @@ emit 返回时关闭本次接收窗口并固定决定。迟到回复不能改变
 
 ## 4. 请求 Context 与 wrapper 调用身份
 
-Pi 0.99.0 的字段迁移见 [system state 合同](PI.md#pi-0-99-0-system-state)：v1 字符串代表完整有效指令。替换通过请求局部的 leading SystemMessage 表达，保留当前工具与真实对话；相同文本保留原 system history。以下 legacy Context 字段描述不要求同时保留 `systemPrompt` 和 SystemMessage，避免重复归一化。
+Pi `1.7.0` 的系统消息迁移见 [system state 合同](PI.md#pi-0-99-0-system-state)：v1 字符串代表完整有效指令。替换通过请求局部的 leading `SystemMessage`（含 `SystemMessage.sections` 投影）表达，保留当前工具与真实对话；相同文本保留原 system history。在 Pi `1.7.0` Codex 序列化下，指令位于 `input[]` 前导 `system`/`developer` 条目（同时兼容旧版顶层 `instructions` 字符串）。以下 legacy Context 字段描述不要求同时保留 `systemPrompt` 和 `SystemMessage`，避免重复归一化。
 
 原始传入 Context 及 Pi 全局 systemPrompt、会话消息均不得被原地写回。有效 Context 只替换本次 systemPrompt；其他 Context 字段原样保留，不重新投影消息、不复制 M、不转换 callback 为用户消息，不回填已经冻结的 maintenance 来源。
 
@@ -87,9 +87,13 @@ Pi 0.99.0 的字段迁移见 [system state 合同](PI.md#pi-0-99-0-system-state)
 
 只对已委托且成功完成、usage 有效、代际未失效、payload 仍与有效 Context 绑定的响应建立 receipt。后续复用继续要求 model、有效 systemPrompt、tools、消息前缀及响应锚点内容/usage 匹配。系统指令真实变化允许 fresh estimate；不能强迫每次都命中，也不能用旧身份 usage 扣减新身份成本。
 
-桥接不消除 `onPayload` 校验：在解析之后真实 Larva 状态变化、第三方再次改写、追加用户文本或 metadata 增长时，继续按现有 mapper、input/output/media/tool/control 与容量规则处理。非 output 改写继续使该请求不能为前述有效 Context 建立 receipt。禁止 `bridgeCalled`、曾解析标记或 token 跳过末端验证。
+桥接不消除 `onPayload` 校验：在解析之后真实 Larva 状态变化、第三方再次改写、追加用户文本或 metadata 增长时，继续按现有 mapper、input/output/media/tool/control 与容量规则处理。非 output 改写继续使该请求不能为前述有效 Context 建立 receipt（只要 wire `input` 或 `tools` 与 `effectiveContext` 偏离，即设置 `snapshot.payloadBound = false`，保留先前兼容 receipt 但不为突变后的 wire payload 伪造新 receipt）。禁止 `bridgeCalled`、曾解析标记或 token 跳过末端验证。
 
-保留 `79d2904` 的 main Codex 指令 mapper、last-user append 及保守增长计费；不扩大其他 API 的 wire 改写许可。公开 resolver 本身不依赖 provider API，不新增 Larva 名称/指令内容白名单。
+On main requests, the final payload gate authorizes two bounded edits:
+- **Tool-declaration narrowing.** Hooks may remove declarations from `tools`, `config.tools`, `toolConfig`, `input[]` `additional_tools`, and `messages[]` system tool definitions. A catalog emptied by filtering (including Anthropic's sole `__pi_deferred_placeholder__`) can be omitted. Remove a `tool_search_output` together with its matching `tool_search_call` (`call_id`). Adding tools, changing surviving definitions, or changing conversation items fails closed with `CONFIG`.
+- **System-instruction replacement.** Hooks may replace existing, non-empty text slots: legacy Codex `instructions`, Pi 1.7's leading `system`/`developer` items in `input[]`, and the native `system`, `systemInstruction`, or `config.systemInstruction` fields. Conversation items must remain unchanged apart from the separately authorized last-user text append. Growth is charged independently by field: shrinking a cap, a catalog, or another instruction slot does not pay for growth. A mutated wire transcript or tool catalog cannot establish a receipt for the frozen Context; earlier compatible receipts remain eligible.
+
+公开 resolver 本身不依赖 provider API，不新增 Larva 名称/指令内容白名单。
 
 主请求硬上限、memory planning、extraction reserve、uncapped output、metadata/media framing 和原生取消语义不变。正常请求不能因 observer 缺失而多一个拒绝条件；resolver 的明确不可用与协议错误是这里新增的输入确定性拒绝条件。
 
@@ -123,16 +127,14 @@ Unavailable still refuses with CONFIG before transport, with message prefix `Lar
 
 外部输入由用户在 Larva 完成后提供：可运行的 Larva 实现及其声明依赖、适用版本/修订与实施调度指令。仅有设计文件、guard files_checked=0 或 Larva 自报成功不建立联合证明。
 
-计划新增独立的 tracked 入口 `tests/pi/larva.integration.ts`，由 TypeScript 正常编译，经 Node 原生 test runner 显式运行；它不加入默认 `*.test.ts` 库存，避免使 Larva 成为普通 Nunc 构建依赖。入口必须要求显式 `NUNC_LARVA_EXTENSION` 输入，缺失或不可用时非零退出；实际通过 Pi loader 加载该实现，不用协议替身取代 Larva。路径是测试选择参数，不成为产品配置或发现注册中心。
+The Pi loader runs the actual Larva 0.9 extension in `tests/pi/larva.integration.ts`. After `npm run build`, run it explicitly:
 
 ```sh
-/usr/bin/env -u NODE_OPTIONS PI_OFFLINE=1 PI_SKIP_VERSION_CHECK=1 PI_TELEMETRY=0 \
-  HOME="$PWD/.scratch/offline-home" PI_CODING_AGENT_DIR="$PWD/.scratch/offline-agent" \
-  NUNC_LARVA_EXTENSION=/Users/tefx/Projects/larva/contrib/pi-extension/larva.ts \
-  /opt/homebrew/bin/node --test dist/tests/pi/larva.integration.js
+NUNC_LARVA_EXTENSION=/path/to/larva/dist/pi-extension.js \
+  node --test dist/tests/pi/larva.integration.js
 ```
 
-该入口已在候选实现中交付于 `tests/pi/larva.integration.ts`，由同一 writable owner 创建并通过 TypeScript 编译为 `dist/tests/pi/larva.integration.js`。使用新隔离合成会话、persona 测试数据与受控 native Provider；不读日常凭据、不重放原对话、不启动真实模型/子 agent。证明普通请求、连续工具、实际 persona 借用/恢复后 idle callback、continuation 过期、真实 reload/旧实例失效、maintenance 隔离。稳定状态下 Larva 末端不改写目标系统文本，Nunc 建立并复用符合条件的 receipt。真实状态变化后不因旧解析而跳过检查。验证 native serializer 的真实目标文本及受影响支持路径；不能从单个 Codex 成功推导所有 provider。
+Direct invocation fails if `NUNC_LARVA_EXTENSION` is unset or inaccessible. The CI selection may omit the suite when the variable is unset; the path is not product configuration. The suite uses a temporary `LARVA_HOME` (`config.json` and `personas/*.md` loaded by `PersonaStore`), auto mode, and controlled native providers. It verifies grant → revoke → grant, late tool narrowing, `SystemMessage.sections` changes, Codex `input[]`, and the revision passed from the actual `nunc_memory_read` wire output to `nunc_memory_patch`. It also checks idle continuation, reload, maintenance isolation, and startup restoration. No live model or subagent runs are needed. A verified Codex wire result does not establish other adapters' behavior.
 
 完整现有离线库存仍要求最终整合候选的 `scripts/check.mjs all`，环境和 baseline 准备按 [DEVELOPMENT.md](DEVELOPMENT.md)。不固定历史测试总数。上述实组合入口补充 all，不能替代它。owner 必须记录实际执行命令、所加载 Larva 版本/修订、目标候选、观测边界、结果和测试进程/隔离状态清理；原始私人 prompt 不进入报告。
 

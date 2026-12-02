@@ -996,7 +996,7 @@ test("response timestamp identity remains bound even when content and usage are 
   assert.equal(mains(admissions).at(-1)?.estimateReason, "messages-mismatch");
 });
 
-test("public tool nunc_memory_patch rejects when session state is unconfirmed", async t => {
+test("public memory patch reports append failure and can retry after Pi 1.7 rollback", async t => {
   let ctxRef: ExtensionContext | undefined;
   let surfaceRef: MemorySurface | undefined;
   const f = await fixture({
@@ -1017,38 +1017,33 @@ test("public tool nunc_memory_patch rejects when session state is unconfirmed", 
   // Seed one prompt so session file is written to disk
   await f.runtime.session.prompt("Seed session");
 
-  // Simulate unconfirmed by making sessionFile inaccessible, causing an append failure
+  // Exercise the actual synchronous append against an invalid file target.
   const file = f.runtime.session.sessionFile!;
   const { rename, mkdir, rm } = await import("node:fs/promises");
   await rename(file, file + ".saved");
   await mkdir(file);
 
   const view = surfaceRef.read(ctxRef);
-  const result = await patchTool.execute("call-unconfirmed-1", {
+  try {
+    const result = await patchTool.execute("call-failed-write", {
+      expectedRevision: view.revision,
+      add: [{ key: "lost", text: "Should fail before commit" }],
+    }, undefined, undefined, ctxRef);
+    assert(result.isError);
+    const data = JSON.parse(result.content[0].text);
+    assert.equal(data.ok, false);
+    assert.equal(data.code, "unconfirmed");
+    assert.equal(data.recovery.writable, true);
+    assert.deepEqual(surfaceRef.read(ctxRef).memory, view.memory);
+  } finally {
+    await rm(file, { recursive: true });
+    await rename(file + ".saved", file);
+  }
+  const retry = await patchTool.execute("call-retry", {
     expectedRevision: view.revision,
-    add: [{ key: "unconfirmed-note", text: "Should fail unconfirmed" }],
+    add: [{ key: "follow-up", text: "Saved after rollback" }],
   }, undefined, undefined, ctxRef);
-
-  assert(result.isError);
-  const data = JSON.parse(result.content[0].text);
-  assert.equal(data.ok, false);
-  assert.equal(data.code, "unconfirmed");
-
-  // Restore session file
-  await rm(file, { recursive: true });
-  await rename(file + ".saved", file);
-
-  // Subsequent patch attempt while still unconfirmed also fails
-  const vUnconfirmed = surfaceRef.read(ctxRef);
-  assert.equal(vUnconfirmed.status.unconfirmed, true);
-
-  const result2 = await patchTool.execute("call-unconfirmed-2", {
-    expectedRevision: vUnconfirmed.revision,
-    add: [{ key: "follow-up", text: "Also should fail unconfirmed" }],
-  }, undefined, undefined, ctxRef);
-
-  assert(result2.isError);
-  const data2 = JSON.parse(result2.content[0].text);
-  assert.equal(data2.ok, false);
-  assert.equal(data2.code, "unconfirmed");
+  assert.equal(retry.isError, undefined);
+  assert.equal(JSON.parse(retry.content[0].text).added["follow-up"], "s1");
+  assert.equal(surfaceRef.read(ctxRef).memory.slots[0]?.text, "Saved after rollback");
 });

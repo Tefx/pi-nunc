@@ -224,6 +224,31 @@ test("full never downgrades; full and reduced refusals coexist, repeat reduced s
   assert.equal(extended.observations.requests, 1); assert.equal(extended.observations.omissions.length, 1);
 });
 
+test("cleaned full requests carry the full correction and refusals bind the effective body, not decision metadata", async () => {
+  const value = await source();
+  const body = value.active[2]!.messages[0]!;
+  assert(body.role === "toolResult" && body.content[0]?.type === "text");
+  const originalLength = body.content[0].text.length;
+  const cleanup = (text: string) => ({ entryId: "body", messageIndex: 0, toolCallId: "x", toolName: "read",
+    kind: "semantic" as const, action: "replace" as const, text, originalLength, cleanedLength: text.length, netSavings: originalLength - text.length });
+  value.eligibleUsageEntryIds = [];
+  remember(value, await maintain(value, async request => measured(request, 700)));
+  value.priorCleanup = [cleanup("Saved observation A")];
+  remember(value, await maintain(value, async request => {
+    assert.equal(request.calibratedUndercountTokens, 700, "saved replacements do not count as extraction omissions");
+    return overflow(request);
+  }));
+  value.priorCleanup = [{ ...value.priorCleanup[0]!, memoryRefs: ["s1"] }];
+  const blocked = await maintain(value, async () => assert.fail("unchanged effective full projection is refused"));
+  assert(!blocked.ok); assert.equal(blocked.code, "CAPACITY"); assert.equal(blocked.observations.requests, 0);
+  value.priorCleanup = [cleanup("Saved observation B")];
+  const changed = await maintain(value, async request => {
+    assert.equal(request.calibratedUndercountTokens, 700);
+    return answer({ add: [], remove: [], priority: ["s1"], required: [] }, request.model);
+  });
+  assert(changed.ok); assert.equal(changed.observations.requests, 1); assert.deepEqual(changed.observations.omissions, []);
+});
+
 test("a full refusal with no reducible tool body cannot be blindly sent by auto", async () => {
   const value = await input();
   remember(value, await maintain(value, async request => overflow(request)));
@@ -231,13 +256,15 @@ test("a full refusal with no reducible tool body cannot be blindly sent by auto"
   assert(!blocked.ok); assert.equal(blocked.code, "CAPACITY"); assert.equal(blocked.observations.requests, 0); assert.deepEqual(blocked.observations.omissions, []);
 });
 
-for (const change of ["model", "provider", "api", "branch", "edit", "prefix", "window", "input-limit", "output-reserve", "safety", "memory", "policy"] as const) {
+for (const change of ["model", "provider", "api", "route", "thinking", "branch", "edit", "prefix", "window", "input-limit", "output-reserve", "safety", "memory", "policy"] as const) {
   test(`${change} change invalidates old refusal rather than blocking or reducing unrelated input`, async () => {
     const value = await source();
     remember(value, await maintain(value, async request => overflow(request)));
     if (change === "model") value.model.id = "other";
     if (change === "provider") value.model.provider = "other";
     if (change === "api") value.model.api = "anthropic-messages";
+    if (change === "route") value.model.baseUrl = "https://route.example.com/v2";
+    if (change === "thinking") value.thinking = "high";
     if (change === "branch") value.active[0]!.entryId = "other-branch";
     if (change === "edit") (value.active[0]!.messages[0] as { content: string }).content = "Edited content with the same source ID.";
     if (change === "prefix") value.active.shift();
@@ -350,6 +377,7 @@ test("SDK length overflow is evidence; complete stops above catalog occupancy st
     usage: { ...answer().usage, input: value.model.contextWindow, cacheRead: 0, cacheWrite: 0, output: 0 } }));
   assert(!length.ok); assert.equal(length.code, "RESPONSE"); assert.equal(length.observations.providerOverflow?.mode, "full");
   assert.equal(length.observations.providerOverflow?.errorMessage, undefined);
+  assert.equal(length.fallbackCandidate, undefined, "a provider refusal must not roll K mechanically");
   const complete = await maintain(value, async request => ({ ...answer({ add: [], remove: [], priority: ["s1"], required: [] }, request.model),
     usage: { ...answer().usage, input: value.model.contextWindow + 1, cacheRead: 0, cacheWrite: 0 } }));
   assert(complete.ok, complete.ok ? "" : complete.message);
@@ -434,14 +462,14 @@ test("rebound reduction transfer counts surviving measured K, excluding retired 
   const saved = maintenanceCalibrationRecord(value, result)!;
   value.active = structuredClone(result.candidate.kept); value.memory = result.candidate.memory; value.calibration = [saved];
   value.eligibleUsageEntryIds = [];
-  const reduced = reduceToolBodies(value.active, 200).source;
-  const before = maintenanceFeedback(value, reduced, 999999);
+  const { source: reduced, omissions } = reduceToolBodies(value.active, 200);
+  const before = maintenanceFeedback(value, reduced, 999999, omissions);
   const survivingVisible = mainPlanningEstimate(value.fixed, value.memory.slots, reduced, value.model, undefined, value.config.extraction.extraInputTokens).visibleTokens;
   assert.equal(before.maintenanceUndercountTokens, Math.ceil(700 * Math.min(1, survivingVisible / saved.measurement!.estimatedInputTokens)));
   assert(before.maintenanceUndercountTokens < 700);
   value.active.push(user("unmeasured-D", "unmeasured".repeat(3000)));
   reduced.push(structuredClone(value.active.at(-1)!));
-  assert.equal(maintenanceFeedback(value, reduced, 999999).maintenanceUndercountTokens, before.maintenanceUndercountTokens);
+  assert.equal(maintenanceFeedback(value, reduced, 999999, omissions).maintenanceUndercountTokens, before.maintenanceUndercountTokens);
   assert.equal(maintenanceFeedback(value).maintenanceUndercountTokens, 700);
 });
 

@@ -1,11 +1,11 @@
-import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { MechanicalFallbackInfo, Memory, Slot, SlotProvenance, ToolResultCleanupResult, ToolResultDecision, ToolResultRef } from "../engine/index.js";
 import { decideToolResultCleanup, hardMemoryLimit, memoryTarget, memoryTokens } from "../engine/index.js";
-import { integer, keys, nonempty, record, requireThat, validateMemory } from "../engine/validation.js";
+import { keys, record, requireThat } from "../engine/validation.js";
+import { applyMemoryEdits } from "../engine/memory.js";
 import { readConfig, type NuncConfig } from "./config.js";
-import { MANUAL_MEMORY_TYPE, deriveSlotProvenance, effectiveActive, memoryRevision, project, revisionApplies, sealDecisions, setCleanupUnconfirmed } from "./projection.js";
+import { MANUAL_MEMORY_TYPE, bindProjectedMemoryOwner, deriveSlotProvenance, effectiveActive, memoryRevision, project, revisionApplies, sealDecisions, setCleanupUnconfirmed } from "./projection.js";
 
 export type ManualSaveCode = "invalid" | "conflict" | "occupied" | "overbudget" | "unknown-budget" | "unconfirmed" | "cancelled";
 
@@ -53,36 +53,40 @@ export interface MemorySurface {
   patch(ctx: ExtensionContext, params: MemoryPatchParams, signal?: AbortSignal): MemoryPatchResult;
 }
 export interface MemoryFreeze extends MemorySurface {
-  beginFreeze(): boolean;
-  endFreeze(): void;
-  noteForeignFailure(): boolean;
+  beginFreeze(attemptId: string, reason?: string): boolean;
+  endFreeze(attemptId: string): boolean;
+  noteForeignFailure(reason?: string): boolean;
 }
 
 export function createMemorySurface(options: {
   pi: ExtensionAPI;
   config?: (ctx: ExtensionContext) => NuncConfig;
   cleanup?: (ctx: ExtensionContext, memory: Memory, active: ReturnType<typeof project>["active"], saved: ToolResultDecision[]) => { enabled: boolean; scope: ToolResultRef[] };
+  beforePatch?: (ctx: ExtensionContext) => void;
+  freezeAlive?: (ctx: ExtensionContext, attemptId: string) => boolean;
   onCommitted: () => void;
 }): MemoryFreeze {
-  const state = { occupied: false, rejectedFreezes: 0 };
+  let frozenBy: string | undefined;
+  const rejected = new Map<string, number>();
   const viewOf = (ctx: ExtensionContext, snapshot?: ReturnType<typeof project>): MemoryView => {
-    // Pi may settle overlapping aborted/manual compactions without delivering
-    // their terminal hooks in start order. Native idle proves no checkpoint
-    // writer still owns the freeze; never leave a stale lock on M edits.
-    if (state.occupied && ctx.isIdle()) state.occupied = false;
-    const unconfirmed = sessionUnconfirmed(ctx.sessionManager);
-    const entries = ctx.sessionManager.buildContextEntries();
+    const manager = ctx.sessionManager;
+    const unconfirmed = sessionUnconfirmed(manager);
+    const entries = manager.buildContextEntries();
     const projected = snapshot ?? project(entries);
-    const slotProvenance = deriveSlotProvenance(ctx.sessionManager.getBranch(), projected.active, projected.memory);
+    if (snapshot) bindProjectedMemoryOwner(snapshot.active, manager);
+    const leaf = manager.getLeafId();
+    let provenance: Record<string, SlotProvenance> | undefined;
     const budget = measureBudget(ctx, options, projected.memory.slots);
     const enabled = options.cleanup?.(ctx, projected.memory, projected.active, projected.cleanup).enabled ?? false;
     return {
-      cleanup: { enabled, saved: projected.cleanup.length, applied: enabled ? projected.cleanup.length : 0, unavailable: projected.unavailable },
+      cleanup: { enabled, saved: projected.savedCleanupCount, applied: enabled ? projected.cleanup.length : 0, unavailable: projected.unavailable },
       revision: memoryRevision(ctx.sessionManager.getSessionId(), ctx.sessionManager.getLeafId(), entries),
       memory: projected.memory,
       ...(projected.mechanicalFallback ? { mechanicalFallback: projected.mechanicalFallback } : {}),
-      slotProvenance,
-      status: { occupied: state.occupied, unconfirmed },
+      get slotProvenance() {
+        return provenance ??= deriveSlotProvenance(leaf ? manager.getBranch(leaf) : [], projected.active, projected.memory);
+      },
+      status: { occupied: frozenBy !== undefined && (options.freezeAlive?.(ctx, frozenBy) ?? true), unconfirmed },
       budget,
       contextLayout: {
         slotCount: projected.memory.slots.length,
@@ -92,18 +96,27 @@ export function createMemorySurface(options: {
     };
   };
   const surface: MemoryFreeze = {
-    beginFreeze() {
-      if (state.occupied) { state.rejectedFreezes++; return false; }
-      state.occupied = true; return true;
-    },
-    endFreeze() { state.occupied = false; },
-    noteForeignFailure() {
-      if (!state.rejectedFreezes) return false;
-      state.rejectedFreezes--;
+    beginFreeze(attemptId, reason = "manual") {
+      if (frozenBy !== undefined) {
+        rejected.set(reason, (rejected.get(reason) ?? 0) + 1);
+        return false;
+      }
+      frozenBy = attemptId;
       return true;
+    },
+    endFreeze(attemptId) {
+      if (frozenBy !== attemptId) return false;
+      frozenBy = undefined;
+      return true;
+    },
+    noteForeignFailure(reason = "manual") {
+      const count = rejected.get(reason) ?? 0;
+      if (count <= 1) rejected.delete(reason); else rejected.set(reason, count - 1);
+      return count > 0;
     },
     read: viewOf,
     patch(ctx, params, signal) {
+      if (!signal?.aborted) options.beforePatch?.(ctx);
       const current = viewOf(ctx);
       if (signal?.aborted) return fail("cancelled", "Memory patch cancelled before commit", current);
       if (current.status.unconfirmed) return fail("unconfirmed", UNCONFIRMED_MESSAGE, current);
@@ -117,110 +130,18 @@ export function createMemorySurface(options: {
       if (!revisionApplies(params.expectedRevision, ctx.sessionManager.getSessionId(), ctx.sessionManager.getLeafId(), ctx.sessionManager.buildContextEntries(), ctx.sessionManager.getBranch())) {
         return fail("conflict", "Session path or memory revision changed; re-read before saving", current);
       }
-      if (params.add !== undefined && !Array.isArray(params.add)) {
-        return fail("invalid", "add must be an array of addition items if provided", current);
-      }
-      if (params.update !== undefined && !Array.isArray(params.update)) {
-        return fail("invalid", "update must be an array of update items if provided", current);
-      }
-      if (params.remove !== undefined && !Array.isArray(params.remove)) {
-        return fail("invalid", "remove must be an array of slot ID strings if provided", current);
-      }
-
-      const existingSlots = current.memory.slots;
-      const existingIdSet = new Set(existingSlots.map(s => s.id));
-      const addList = params.add ?? [];
-      const updateList = params.update ?? [];
-      const removeList = params.remove ?? [];
-
-      // Check additions
-      const addedKeys = new Set<string>();
-      for (const item of addList) {
-        if (!record(item) || !keys(item, ["key", "text"]) || typeof item.key !== "string" || typeof item.text !== "string" || !nonempty(item.key) || !nonempty(item.text)) {
-          return fail("invalid", "Invalid addition item: must contain only non-empty string fields key and text", current);
-        }
-        if (addedKeys.has(item.key) || existingIdSet.has(item.key)) {
-          return fail("invalid", `Addition key ${item.key} collides with an existing slot ID or another addition`, current);
-        }
-        addedKeys.add(item.key);
-      }
-
-      // Check updates
-      const updatedIds = new Set<string>();
-      for (const item of updateList) {
-        if (!record(item) || !keys(item, ["id", "text"]) || typeof item.id !== "string" || typeof item.text !== "string" || !nonempty(item.id) || !nonempty(item.text)) {
-          return fail("invalid", "Invalid update item: must contain only string id and non-empty string text", current);
-        }
-        if (!existingIdSet.has(item.id)) {
-          return fail("invalid", `Update target slot ${item.id} does not exist`, current);
-        }
-        if (updatedIds.has(item.id)) {
-          return fail("invalid", `Duplicate update target slot ${item.id}`, current);
-        }
-        updatedIds.add(item.id);
-      }
-
-      // Check removals
-      const removedIds = new Set<string>();
-      for (const id of removeList) {
-        if (typeof id !== "string" || !nonempty(id)) {
-          return fail("invalid", "Invalid remove item: slot id must be a non-empty string", current);
-        }
-        if (!existingIdSet.has(id)) {
-          return fail("invalid", `Remove target slot ${id} does not exist`, current);
-        }
-        if (removedIds.has(id)) {
-          return fail("invalid", `Duplicate remove target slot ${id}`, current);
-        }
-        if (updatedIds.has(id)) {
-          return fail("invalid", `Slot ${id} cannot be both updated and removed in the same patch`, current);
-        }
-        removedIds.add(id);
-      }
-
-      // Build candidate slots
-      const updateMap = new Map(updateList.map(u => [u.id, u.text]));
-      const survivingSlots: Slot[] = [];
-      for (const slot of existingSlots) {
-        if (removedIds.has(slot.id)) continue;
-        if (updateMap.has(slot.id)) {
-          survivingSlots.push({ id: slot.id, text: updateMap.get(slot.id)! });
-        } else {
-          survivingSlots.push({ id: slot.id, text: slot.text });
-        }
-      }
-
-      // Assign IDs for additions
-      let nextId = current.memory.nextId;
-      const allIds = new Set(existingSlots.map(s => s.id));
-      const addedMap: Record<string, string> = {};
-      const newSlots: Slot[] = [];
-      for (const item of addList) {
-        let id: string;
-        do {
-          try {
-            requireThat(integer(nextId + 1, 1), "INPUT", "Memory ID counter exhausted");
-          } catch (e) {
-            return fail("invalid", e instanceof Error ? e.message : "ID counter exhausted", current);
-          }
-          id = `s${nextId++}`;
-        } while (allIds.has(id));
-        allIds.add(id);
-        addedMap[item.key] = id;
-        newSlots.push({ id, text: item.text });
-      }
-
-      const nextMemory: Memory = {
-        version: 1,
-        nextId,
-        slots: [...survivingSlots, ...newSlots],
-      };
-
+      let edit: ReturnType<typeof applyMemoryEdits>;
       try {
-        validateMemory(nextMemory);
+        edit = applyMemoryEdits(current.memory, {
+          ...(params.add !== undefined ? { add: params.add } : {}),
+          ...(params.update !== undefined ? { update: params.update } : {}),
+          ...(params.remove !== undefined ? { remove: params.remove } : {}),
+        });
       } catch (error) {
         return fail("invalid", error instanceof Error ? error.message : "Invalid memory candidate", current);
       }
+      const { memory: nextMemory, keyToSlotMap } = edit;
+      const addedMap = Object.fromEntries((params.add ?? []).map(({ key }) => [key, keyToSlotMap.get(key)!]));
 
       // Measure budget
       const budget = measureBudget(ctx, options, nextMemory.slots);
@@ -258,33 +179,37 @@ export function createMemorySurface(options: {
       const cleanup = params.suppressCleanup !== true ? decideToolResultCleanup({
         active, retainedEntries: active,
         candidateScope: opportunity.scope, initialMemory: current.memory, finalMemory: nextMemory,
-        keyToSlotMap: new Map(Object.entries(addedMap)),
-        retainedKeys: new Set([...nextMemory.slots.map(s => s.id), ...addList.map(item => item.key)]),
+        keyToSlotMap,
+        retainedKeys: new Set([...nextMemory.slots.map(s => s.id), ...keyToSlotMap.keys()]),
         semanticEdits: params.toolResultEdits,
         priorCleanup: before.cleanup,
         disabled: !opportunity.enabled,
       }) : { applied: [], skipped: [] };
       const nextDecisions = [...before.cleanup, ...cleanup.applied];
-      const leaf = ctx.sessionManager.getLeafId();
+      const data = { nunc: nextMemory, toolResultCleanup: sealDecisions(before.active, nextDecisions) };
+      const manager = ctx.sessionManager;
+      const preLeafId = manager.getLeafId();
       try {
-        options.pi.appendEntry(MANUAL_MEMORY_TYPE, { nunc: nextMemory, toolResultCleanup: sealDecisions(before.active, nextDecisions) });
+        options.pi.appendEntry(MANUAL_MEMORY_TYPE, data);
       } catch (error) {
-        const advanced = ctx.sessionManager.getLeafId();
-        if (advanced && advanced !== leaf) markUnconfirmed(ctx.sessionManager, advanced);
-        return fail("unconfirmed", `Save unconfirmed: ${error instanceof Error ? error.message : "native append failed"}. ${UNCONFIRMED_MESSAGE}`, viewOf(ctx));
+        const dirty = markUnconfirmed(manager, preLeafId);
+        let recovery = current;
+        try { recovery = viewOf(ctx); } catch { /* Preserve the write outcome. */ }
+        return fail("unconfirmed", `Save failed: ${error instanceof Error ? error.message : "native append failed"}.${dirty ? ` ${UNCONFIRMED_MESSAGE}` : ""}`, recovery);
       }
 
+      const leaf = manager.getLeafId();
+      // Native append is synchronous. The committed manual head and leaf are
+      // both the newly allocated entry, even if an observation fails.
+      const [sessionId, checkpoint] = current.revision.split("\n");
+      const result: MemoryPatchResult = { ok: true, revision: `${sessionId}\n${checkpoint}\n${leaf ?? ""}\n${leaf ?? ""}`,
+        memory: nextMemory, added: addedMap, budget: { usedTokens: budget.tokens, limitTokens: budget.limit }, cleanup };
+      try {
+        const saved = viewOf(ctx);
+        if (saved.slotProvenance) result.slotProvenance = saved.slotProvenance;
+      } catch { /* Reporting cannot change the native settlement. */ }
       try { options.onCommitted(); } catch { /* Observers cannot undo a committed save. */ }
-      const saved = viewOf(ctx);
-      return {
-        ok: true,
-        revision: saved.revision,
-        memory: saved.memory,
-        ...(saved.slotProvenance ? { slotProvenance: saved.slotProvenance } : {}),
-        added: addedMap,
-        budget: { usedTokens: saved.budget.tokens, limitTokens: saved.budget.limit },
-        cleanup,
-      };
+      return result;
     },
     replace(ctx, revision, slotId, text) {
       const res = surface.patch(ctx, { expectedRevision: revision, update: [{ id: slotId, text }] });
@@ -297,18 +222,25 @@ export function createMemorySurface(options: {
       return res;
     },
   };
-  options.pi.events.on("nunc:memory-bind", reply => {
+  let owner: SessionHandle | undefined;
+  options.pi.on("session_start", (_event, ctx) => { owner = ctx.sessionManager; });
+  const unbind = options.pi.events.on("nunc:memory-bind", reply => {
     if (typeof reply === "function") {
-      try { (reply as (surface: MemorySurface) => void)(surface); } catch { /* Consumer only. */ }
+      try { (reply as MemoryBindingReply)(surface, owner); } catch { /* Consumer only. */ }
     }
   });
+  options.pi.on("session_shutdown", () => { owner = undefined; unbind(); });
   return surface;
 }
 
-export function memorySurface(pi: { events: { emit: (channel: string, data: unknown) => void } }): MemorySurface | undefined {
-  let found: MemorySurface | undefined;
-  pi.events.emit("nunc:memory-bind", (surface: MemorySurface) => { found = surface; });
-  return found;
+type MemoryBindingReply = (surface: MemorySurface, owner?: SessionHandle) => void;
+export function memorySurface(pi: { events: { emit: (channel: string, data: unknown) => void } }, manager?: SessionHandle): MemorySurface | undefined {
+  const matches: MemorySurface[] = [];
+  const reply: MemoryBindingReply = (surface, owner) => {
+    if (!manager || owner === manager) matches.push(surface);
+  };
+  pi.events.emit("nunc:memory-bind", reply);
+  return matches.length === 1 ? matches[0] : undefined;
 }
 
 type FailResult = { ok: false; code: ManualSaveCode; message: string; view: MemoryView };
@@ -323,26 +255,19 @@ function unconfirmedMarks(): WeakMap<object, string> {
   return g[UNCONFIRMED] ??= new WeakMap();
 }
 type SessionHandle = ExtensionContext["sessionManager"];
-export function markUnconfirmed(manager: SessionHandle, leaf: string): void {
+/** Call only after the corresponding native write fails. Pi 1.7 rolls back the leaf. */
+export function markUnconfirmed(manager: SessionHandle, preLeafId: string | null): boolean {
+  const leaf = manager.getLeafId();
+  if (!leaf || leaf === preLeafId) return false;
   unconfirmedMarks().set(manager, leaf);
-  setCleanupUnconfirmed(manager.getEntry(leaf), true);
+  setCleanupUnconfirmed(manager.getEntry(leaf));
+  return true;
 }
-export function entryOnDisk(file: string | undefined, id: string): boolean {
-  if (!file) return false;
-  try {
-    for (const line of readFileSync(file, "utf8").split("\n")) {
-      if (!line) continue;
-      try { if ((JSON.parse(line) as { id?: string }).id === id) return true; } catch { /* skip malformed */ }
-    }
-  } catch { return false; }
-  return false;
-}
-function sessionUnconfirmed(manager: SessionHandle): boolean {
+export function sessionUnconfirmed(manager: SessionHandle): boolean {
   const marked = unconfirmedMarks().get(manager);
   if (!marked) return false;
-  if (!manager.getEntry(marked) || entryOnDisk(manager.getSessionFile(), marked)) {
+  if (!manager.getEntry(marked)) {
     unconfirmedMarks().delete(manager);
-    setCleanupUnconfirmed(manager.getEntry(marked), false);
     return false;
   }
   return true;

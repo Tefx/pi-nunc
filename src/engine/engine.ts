@@ -1,12 +1,12 @@
 import { performance } from "node:perf_hooks";
-import { hasRawSamplingParams, rateLimited, retryMaintenanceComplete } from "./pi-model.js";
+import { hasRawSamplingParams, maintenanceWireOutputCap, rateLimited, retryMaintenanceComplete } from "./pi-model.js";
 import { isContextOverflow, type AssistantMessage } from "@earendil-works/pi-ai";
-import { sameRejectedRequest } from "./calibration.js";
-import type { Complete, MaintenanceCandidate, MaintenanceInput, MaintenanceResult, Observations, RequiredObservation } from "./types.js";
+import { effectiveExtractionSource, sameRejectedRequest } from "./calibration.js";
+import type { ActiveEntry, Complete, MaintenanceCandidate, MaintenanceInput, MaintenanceResult, Observations, RequiredObservation, ToolResultDecision } from "./types.js";
 import { applyPatch, renderMemory } from "./memory.js";
-import { decideToolResultCleanup, applyToolResultCleanup, retainedToolResultCleanup } from "./cleanup.js";
-import { mainAdmissionLimit, chooseCut, extractionOutputPlan, hardMemoryLimit, historyPlanningEstimate, mainPlanningEstimate, memoryPlan, memoryTokens, observeUsage, unknownUsage } from "./accounting.js";
-import { extractionContext, planExtractionRequest, resolveExtractionRequest } from "./request.js";
+import { decideToolResultCleanup, applyToolResultCleanup, disabledToolResultCleanup, projectCleanedMessage, retainedToolResultCleanup } from "./cleanup.js";
+import { mainAdmissionLimit, chooseCut, extractionOutputPlan, hardMemoryLimit, historyPlanningEstimate, mainPlanningEstimate, memoryPlan, memoryTokens, messagePlanningEstimate, observeUsage, unknownUsage } from "./accounting.js";
+import { extractionContext, planExtractionRequest, resolveExtractionRequest, validateExtractionResponseCapacity } from "./request.js";
 import { EngineError, freezeCopy, integer, legalCuts, nonempty, record, requireThat, validateConfig, validateMemory } from "./validation.js";
 
 function cancelled(signal: AbortSignal): void {
@@ -22,6 +22,50 @@ export async function withCancellation<T>(work: () => Promise<T>, signal: AbortS
   });
   try { return await Promise.race([work(), abort]); }
   finally { signal.removeEventListener("abort", onAbort); }
+}
+
+function eligibleIds(eligible: readonly string[] | undefined, activeIds: ReadonlySet<string>, kind: string): Set<string> | undefined {
+  if (eligible === undefined) return undefined;
+  requireThat(Array.isArray(eligible), "INPUT", `Invalid host ${kind} restriction`);
+  const ids = new Set(eligible);
+  requireThat(ids.size === eligible.length && [...ids].every(id => activeIds.has(id)), "INPUT", `Invalid host ${kind} restriction`);
+  return ids;
+}
+
+function hasImage(message: ActiveEntry["messages"][number]): boolean {
+  return typeof message.content !== "string" && message.content.some(block => block.type === "image");
+}
+
+/** Each saved replacement starts saving tokens once the sweep reaches its oldest dependency.
+ * Thus a cut just past a dependency budgets the restored body, without cloning every suffix. */
+function targetCuts(active: readonly ActiveEntry[], cuts: readonly number[], prior: readonly ToolResultDecision[],
+  target: NonNullable<MaintenanceInput["target"]>, fixedTokens: number, trigger: number): number[] {
+  const { model, config } = target;
+  const indices = new Map(active.map((entry, index) => [entry.entryId, index]));
+  const savings = new Map<number, number>();
+  for (const decision of prior) {
+    const index = indices.get(decision.entryId);
+    if (index === undefined) continue;
+    const entry = active[index]!, message = entry.messages[decision.messageIndex];
+    if (!message) continue;
+    const cleaned = projectCleanedMessage(message, decision);
+    if (cleaned === message) continue;
+    let through = index;
+    for (const ref of decision.sourceRefs ?? []) through = Math.min(through, indices.get(ref.entryId) ?? -1);
+    if (through < 0) continue;
+    const cost = (msg: typeof message) => messagePlanningEstimate(msg, model, config.imageTokens, entry.outputUsageUnavailable).tokens;
+    savings.set(through, (savings.get(through) ?? 0) + cost(message) - cost(cleaned));
+  }
+  const boundary = new Set(cuts), fits: number[] = [];
+  let tokens = fixedTokens + config.growthTokens;
+  const acceptsImages = model.input.includes("image");
+  for (let index = active.length - 1; index >= 0; index--) {
+    const entry = active[index]!;
+    if (!acceptsImages && entry.messages.some(hasImage)) break; // Cleanup never removes media.
+    tokens += historyPlanningEstimate([entry], model, config.imageTokens).tokens - (savings.get(index) ?? 0);
+    if (boundary.has(index) && tokens <= trigger) fits.push(index);
+  }
+  return fits.reverse();
 }
 
 /** No persistence or business tools. One extraction, with bounded transient transport retry; no repair/replay. */
@@ -52,26 +96,19 @@ export async function maintain(input: MaintenanceInput, complete: Complete): Pro
     requireThat(record(frozen.model) && nonempty(frozen.model.id) && nonempty(frozen.model.provider) && nonempty(frozen.model.api) && Array.isArray(frozen.model.input) && frozen.model.input.includes("text"), "UNSUPPORTED_INPUT", "Current model cannot accept text maintenance input");
     requireThat(!hasRawSamplingParams(frozen.model.samplingParams) && !hasRawSamplingParams(frozen.model.samplingParamsByThinkingLevel), "CONFIG", "Raw model samplingParams can override request/budget fields; use a model without raw payload overrides");
     let cuts = legalCuts(frozen.active);
-    if (frozen.eligibleKeptEntryIds !== undefined) {
-      const eligible = frozen.eligibleKeptEntryIds;
-      requireThat(Array.isArray(eligible) && eligible.every(id => typeof id === "string" && frozen.active.some(e => e.entryId === id)) && new Set(eligible).size === eligible.length, "INPUT", "Invalid host retained-boundary restriction");
-      cuts = cuts.filter(cut => eligible.includes(frozen.active[cut]!.entryId));
-    }
-    if (frozen.eligibleUsageEntryIds !== undefined) {
-      const eligible = frozen.eligibleUsageEntryIds;
-      requireThat(Array.isArray(eligible) && eligible.every(id => typeof id === "string" && frozen.active.some(e => e.entryId === id)) && new Set(eligible).size === eligible.length, "INPUT", "Invalid host usage-anchor restriction");
-    }
+    const activeIds = new Set(frozen.active.map(entry => entry.entryId));
+    const eligibleKept = eligibleIds(frozen.eligibleKeptEntryIds, activeIds, "retained-boundary");
+    if (eligibleKept) cuts = cuts.filter(cut => eligibleKept.has(frozen.active[cut]!.entryId));
+    eligibleIds(frozen.eligibleUsageEntryIds, activeIds, "usage-anchor");
     const config = frozen.config;
-    const priorCleanup = config.toolResultCleanup === false ? [] : frozen.priorCleanup ?? [];
-    const effectiveSuffix = (cut: number) => {
-      const kept = frozen.active.slice(cut);
-      return applyToolResultCleanup(kept, retainedToolResultCleanup(kept, priorCleanup));
-    };
-    for (const e of frozen.active) for (const m of e.messages) if (typeof m.content !== "string" && m.content.some(b => b.type === "image")) {
-      requireThat(frozen.model.input.includes("image"), "UNSUPPORTED_INPUT", "Current model does not accept native images; refusing silent removal");
-    }
+    const disabled = config.toolResultCleanup === false;
+    const savedCleanup = frozen.priorCleanup ?? [];
+    const priorCleanup = disabled ? [] : savedCleanup;
+    requireThat(frozen.model.input.includes("image") || !frozen.active.some(entry => entry.messages.some(hasImage)),
+      "UNSUPPORTED_INPUT", "Current model does not accept native images; refusing silent removal");
+    const fullSource = effectiveExtractionSource(frozen);
     const executionPlan = memoryPlan(frozen.fixed, frozen.model, config, frozen.memory.slots,
-      historyPlanningEstimate(effectiveSuffix(0), frozen.model, config.imageTokens).tokens);
+      historyPlanningEstimate(fullSource, frozen.model, config.imageTokens).tokens);
     const target = frozen.target;
     if (target) {
       requireThat(record(target) && record(target.model) && nonempty(target.model.id) && nonempty(target.model.provider) &&
@@ -82,7 +119,7 @@ export async function maintain(input: MaintenanceInput, complete: Complete): Pro
     }
     const planningModel = target?.model ?? frozen.model, planningConfig = target?.config ?? config;
     const retentionPlan = target ? memoryPlan(frozen.fixed, planningModel, planningConfig, frozen.memory.slots,
-      historyPlanningEstimate(effectiveSuffix(0), planningModel, planningConfig.imageTokens).tokens) : executionPlan;
+      historyPlanningEstimate(fullSource, planningModel, planningConfig.imageTokens).tokens) : executionPlan;
     const { mainInputLimit, extractionInputLimit, effectiveTrigger, fixedTokens } = executionPlan;
     const { memoryLimit, memoryReserveTokens, organizingTarget, keepTarget } = retentionPlan;
     if (target) {
@@ -90,40 +127,34 @@ export async function maintain(input: MaintenanceInput, complete: Complete): Pro
         inputLimit: mainAdmissionLimit(target.model, target.config.main), plannedInputLimit: retentionPlan.effectiveTrigger,
         growthReserve: target.config.growthTokens, estimatedInputTokens: null, fits: false };
       // No post-response recut. Reject a structurally impossible suffix before paying for extraction.
-      cuts = cuts.filter(cut => {
-        const suffix = effectiveSuffix(cut);
-        const mediaFits = target.model.input.includes("image") || !suffix.some(e => e.messages.some(m =>
-          Array.isArray(m.content) && m.content.some(b => b.type === "image")));
-        return mediaFits && mainPlanningEstimate(frozen.fixed, [], suffix, target.model, target.config.imageTokens,
-          target.config.main.extraInputTokens).tokens + target.config.growthTokens <= retentionPlan.effectiveTrigger;
-      });
+      cuts = targetCuts(frozen.active, cuts, priorCleanup, target, retentionPlan.fixedTokens, retentionPlan.effectiveTrigger);
       requireThat(cuts.length > 0, "CAPACITY", "No legal retained suffix fits the target projection and growth reserve");
     }
     const { cut } = chooseCut(frozen.active, cuts, retentionPlan.fixedTokens, memoryReserveTokens, keepTarget,
       retentionPlan.effectiveTrigger, planningConfig, planningModel, priorCleanup);
-    const survivingCleanup = retainedToolResultCleanup(frozen.active.slice(cut), priorCleanup);
+    const kept = frozen.active.slice(cut);
+    const survivingCleanup = retainedToolResultCleanup(kept, priorCleanup);
+    const parked = disabled && savedCleanup.length > 0 ? disabledToolResultCleanup(kept, savedCleanup) : {};
+    const cleanupBasis = { active: frozen.active, initialMemory: frozen.memory, retainedEntries: kept, priorCleanup: survivingCleanup,
+      extractionCleanup: priorCleanup, disabled, mechanicalWhenMemoryUnchanged: true };
+    const finishCleanup = (result: ReturnType<typeof decideToolResultCleanup>) => ({
+      ...result, applied: [...survivingCleanup, ...result.applied], ...parked,
+    });
     if (!target) {
-      const kept = structuredClone(frozen.active.slice(cut));
       fallbackCandidate = {
         memory: structuredClone(frozen.memory), summary: renderMemory(frozen.memory.slots),
-        firstKeptEntryId: kept[0]!.entryId, kept,
+        firstKeptEntryId: kept[0]!.entryId, kept: structuredClone(kept),
         retiredEntryIds: frozen.active.slice(0, cut).map(e => e.entryId),
-        toolResultCleanup: decideToolResultCleanup({
-          active: applyToolResultCleanup(frozen.active, survivingCleanup), initialMemory: frozen.memory, finalMemory: frozen.memory,
-          candidateScope: frozen.cleanupCandidateScope, priorCleanup: survivingCleanup, retainedEntries: kept, omissions: [],
-          disabled: config.toolResultCleanup === false, mechanicalWhenMemoryUnchanged: true,
-        }),
+        toolResultCleanup: finishCleanup(decideToolResultCleanup({
+          ...cleanupBasis, finalMemory: frozen.memory, candidateScope: frozen.cleanupCandidateScope,
+        })),
       };
     }
-    if (fallbackCandidate?.toolResultCleanup) {
-      fallbackCandidate.toolResultCleanup.applied.unshift(...survivingCleanup);
-    }
-    const keptTokens = historyPlanningEstimate(effectiveSuffix(cut), frozen.model, config.imageTokens).tokens;
-    const beforePlan = mainPlanningEstimate(frozen.fixed, frozen.memory.slots, effectiveSuffix(0), frozen.model, config.imageTokens, config.main.extraInputTokens);
+    const keptPlan = historyPlanningEstimate(survivingCleanup.length ? applyToolResultCleanup(kept, survivingCleanup) : kept, frozen.model, config.imageTokens);
+    const beforePlan = mainPlanningEstimate(frozen.fixed, frozen.memory.slots, fullSource, frozen.model, config.imageTokens, config.main.extraInputTokens);
     const mainBeforeTokens = beforePlan.tokens;
     const mainBeforeVisibleTokens = beforePlan.visibleTokens;
-    const extraction = planExtractionRequest(frozen, cut, organizingTarget,
-      priorCleanup.length ? applyToolResultCleanup(frozen.active, priorCleanup) : frozen.active, extractionInputLimit);
+    const extraction = planExtractionRequest(frozen, cut, organizingTarget, fullSource, extractionInputLimit);
     const { selectedSource, includeCleanupCandidates, fullExtractionTokens, fullFeedback: feedback } = extraction;
     const calibratedUndercountTokens = extraction.feedback.calibratedUndercountTokens;
     observations.omissions = extraction.omissions;
@@ -139,8 +170,8 @@ export async function maintain(input: MaintenanceInput, complete: Complete): Pro
       suggestedReserveTokens: Math.max(1, Math.ceil(frozen.model.contextWindow - extractionInputLimit + fullExtractionTokens + triggerExtraUndercount - mainBeforeVisibleTokens)),
       inputExceededPlan: false, outputExceededPlan: false,
       fixedTokens, mainBeforeTokens, mainInputLimit, extractionInputLimit,
-      effectiveTrigger, memoryLimit, memoryReserveTokens, memoryHardLimit: hardMemoryLimit(config), memoryTargetExceeded: false, keepTarget, keptTokens,
-      planning: { before: beforePlan, kept: historyPlanningEstimate(effectiveSuffix(cut), frozen.model, config.imageTokens), after: null },
+      effectiveTrigger, memoryLimit, memoryReserveTokens, organizingTarget, memoryHardLimit: hardMemoryLimit(config), memoryTargetExceeded: false,
+      keepTarget, keptTokens: keptPlan.tokens, planning: { before: beforePlan, kept: keptPlan, after: null },
       fullExtractionTokens, extractionTokens: extraction.extractionTokens,
       calibratedUndercountTokens, extractionPlanningTokens: extraction.extractionPlanningTokens,
       extractionUncertainties: calibratedUndercountTokens > 0 ? ["maintenance-usage-undercount"] : [],
@@ -149,7 +180,7 @@ export async function maintain(input: MaintenanceInput, complete: Complete): Pro
     requireThat(!extraction.knownOverflow || config.extraction.toolResults !== "auto" || observations.omissions.length > 0,
       "CAPACITY", "Provider already rejected this source; the single tool-body reduction made no omissions. Change source or capacity before explicit maintenance");
     requireThat(observations.accounting.extractionPlanningTokens! <= extractionInputLimit, "CAPACITY", "Full extraction cannot fit; selected bounded handling is disabled or insufficient. No candidate is handed off");
-    const resolved = resolveExtractionRequest(frozen, cap => extractionContext(frozen, cut, organizingTarget, selectedSource, observations.omissions, cap, includeCleanupCandidates), selectedSource);
+    const resolved = resolveExtractionRequest(frozen, cap => extractionContext(frozen, cut, organizingTarget, selectedSource, observations.omissions, cap, includeCleanupCandidates), selectedSource, observations.omissions);
     const context = resolved.context;
     Object.assign(observations.accounting, { outputReserveTokens: resolved.outputTokens, outputCapTokens: resolved.outputCapTokens,
       outputDesiredTokens: resolved.outputDesiredTokens, outputLimitedBy: resolved.outputLimitedBy,
@@ -166,6 +197,8 @@ export async function maintain(input: MaintenanceInput, complete: Complete): Pro
     });
     const response = await withCancellation(() => extractionComplete({ model: frozen.model, context: freezeCopy(context), outputTokens: resolved.outputTokens,
       ...(resolved.calibratedUndercountTokens > 0 ? { calibratedUndercountTokens: resolved.calibratedUndercountTokens } : {}), signal }), signal);
+    const wireCap = record(response) ? maintenanceWireOutputCap(response) : undefined;
+    if (wireCap !== undefined) observations.accounting.outputCapTokens = wireCap;
     if (record(response)) {
       observations.usage = observeUsage(response.usage);
       observations.stopReason = typeof response.stopReason === "string" ? response.stopReason : null;
@@ -194,14 +227,10 @@ export async function maintain(input: MaintenanceInput, complete: Complete): Pro
     const usage = observations.usage;
     observations.accounting.inputExceededPlan = usage.contextInput !== null && usage.contextInput > resolved.extractionInputLimit;
     observations.accounting.outputExceededPlan = usage.output !== null && usage.output > resolved.outputTokens;
-    requireThat(response.stopReason === "stop" && response.endTurn !== false && !response.deferred && !response.errorMessage, "RESPONSE", `Non-complete maintenance response: ${String(response.stopReason)}${responseError}`);
-    // A complete stop already produced the candidate. Reported occupancy vs the
-    // catalog window is observational; vetoing here cancels native compaction and retries forever.
-    if (config.extraction.inputLimit !== undefined && usage.contextInput !== null) {
-      requireThat(usage.contextInput <= config.extraction.inputLimit, "CAPACITY", "Reported extraction input exceeded the configured provider input limit");
-    }
-    const hardOutputLimit = Math.min(frozen.model.maxTokens, config.extraction.outputLimit ?? Infinity, resolved.outputCapTokens ?? Infinity);
-    requireThat(usage.output === null || usage.output <= hardOutputLimit, "CAPACITY", "Reported output including reasoning exceeded the model/provider output limit or serialized cap");
+    // Catalog-window occupancy is observational; only explicit/native limits veto handoff.
+    validateExtractionResponseCapacity(frozen, wireCap === undefined ? resolved : { ...resolved, outputCapTokens: wireCap }, usage);
+    requireThat(response.stopReason === "stop" && response.endTurn !== false && !response.deferred && !response.errorMessage, "RESPONSE",
+      `Non-complete maintenance response: ${observations.stopReason ?? "unknown"}${responseError}`);
     requireThat(Array.isArray(response.content) && response.content.every(b => record(b) && ((b.type === "text" && typeof b.text === "string") || (b.type === "thinking" && typeof b.thinking === "string"))), "RESPONSE", "Unexpected maintenance content or tool call; tools are never executed");
     const text = response.content.filter(b => b.type === "text").map(b => b.text).join("");
     let patch: unknown;
@@ -210,23 +239,15 @@ export async function maintain(input: MaintenanceInput, complete: Complete): Pro
     const applied = applyPatch(frozen.memory, patch, { targetTokens: organizingTarget, ...(config.memory.hardMaxTokens === undefined ? {} : { hardMaxTokens: config.memory.hardMaxTokens }) }, slots => memoryTokens(slots, config.imageTokens));
     observations.droppedSlotIds = applied.droppedSlotIds;
     observations.required = applied.required;
-    const kept = frozen.active.slice(cut);
-
-    const cleanupResult = decideToolResultCleanup({
-      active: applyToolResultCleanup(frozen.active, survivingCleanup),
+    const cleanupResult = finishCleanup(decideToolResultCleanup({
+      ...cleanupBasis,
       candidateScope: includeCleanupCandidates ? frozen.cleanupCandidateScope : [],
-      priorCleanup: survivingCleanup,
-      retainedEntries: kept,
-      initialMemory: frozen.memory,
       finalMemory: applied.memory,
       keyToSlotMap: applied.keyToSlotMap,
       retainedKeys: applied.retainedKeys,
       semanticEdits: applied.patch.toolResultEdits,
       omissions: observations.omissions,
-      disabled: config.toolResultCleanup === false,
-      mechanicalWhenMemoryUnchanged: true,
-    });
-    cleanupResult.applied.unshift(...survivingCleanup);
+    }));
     observations.toolResultCleanup = cleanupResult;
 
     const effectiveKept = applyToolResultCleanup(kept, cleanupResult.applied);
@@ -267,7 +288,7 @@ export async function maintain(input: MaintenanceInput, complete: Complete): Pro
     }
     const error = cause instanceof EngineError ? cause : new EngineError("MODEL", `Maintenance failed before candidate handoff${cause instanceof Error ? `: ${cause.message}` : ""}`, { cause });
     return { ok: false, code: signal.aborted ? "CANCELLED" : error.code, message: error.message, observations, cause,
-      ...(!signal.aborted && error.code === "RESPONSE" && !["error", "aborted"].includes(observations.stopReason ?? "") && fallbackCandidate
+      ...(!signal.aborted && error.code === "RESPONSE" && !observations.providerOverflow && !["error", "aborted"].includes(observations.stopReason ?? "") && fallbackCandidate
         ? { fallbackCandidate } : {}) };
   }
 }

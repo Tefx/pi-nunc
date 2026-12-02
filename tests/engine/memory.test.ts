@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { formatMechanicalFallbackNotice, renderMemoryWithFallback, applyPatch, emptyMemory, maintain, memoryTokens, renderMemory } from "../../src/engine/index.js";
+import { applyMemoryEdits } from "../../src/engine/memory.js";
 import type { Memory } from "../../src/engine/index.js";
 import { input, responder } from "./fixtures.js";
 
@@ -89,6 +90,21 @@ test("generated IDs avoid imported collisions and remain monotonic even for disc
   assert.equal(first.memory.nextId, 3);
   const next = applyPatch(first.memory, { remove: [], add: [{ key: "x", text: "new" }], priority: ["x"], required: [] }, 500, memoryTokens);
   assert.equal(next.memory.slots[0]!.id, "s3");
+});
+
+test("direct edits and maintenance share allocation and preserve own receipt keys", () => {
+  const before = { ...initial, nextId: 4 }; // Collision with a retired imported ID must still be skipped.
+  const edits = { remove: ["s4"], update: [{ id: "s1", text: "Revised" }], add: [{ key: "__proto__", text: "New evidence" }] };
+  const direct = applyMemoryEdits(before, edits);
+  const maintenance = applyPatch(before, { ...edits, priority: ["__proto__", "s2", "s1"], required: ["__proto__"] }, 10000, memoryTokens);
+  assert.deepEqual(direct.memory, maintenance.memory);
+  assert.deepEqual(direct.keyToSlotMap, maintenance.keyToSlotMap);
+  assert.deepEqual(direct.memory, { version: 1, nextId: 6, slots: [edits.update[0], initial.slots[1], { id: "s5", text: "New evidence" }] });
+  const receipt = JSON.parse(JSON.stringify(Object.fromEntries(direct.keyToSlotMap)));
+  assert(Object.hasOwn(receipt, "__proto__"));
+  assert.equal(receipt.__proto__, "s5");
+  assert.deepEqual(maintenance.required.retainedSlotIds, ["s5"]);
+  assert.deepEqual(before, { ...initial, nextId: 4 });
 });
 
 test("all declared required items retained jointly; optional items dropped by priority even when ordered first", async () => {

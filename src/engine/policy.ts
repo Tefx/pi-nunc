@@ -21,13 +21,16 @@ export function extractSharedWritingGuidance(policyMarkdown: string): string {
  * Direct source loading also resolves the package policy two levels above.
  */
 const root = new URL(new URL(import.meta.url).pathname.endsWith("/dist/src/engine/policy.js") ? "../../../" : "../../", import.meta.url);
+export const builtinPolicyPath = fileURLToPath(new URL("policies/default.md", root));
+const decoder = new TextDecoder("utf-8", { fatal: true });
+const loadError = (path: string, cause: unknown) => new EngineError("CONFIG", `Cannot load UTF-8 policy: ${path}`, { cause });
+
 export async function loadPolicy(options: { policyFile?: string; configFile?: string } = {}): Promise<PolicySnapshot> {
-  async function text(path: string | URL): Promise<string> {
-    try { return new TextDecoder("utf-8", { fatal: true }).decode(await readFile(path)); }
-    catch (cause) { throw new EngineError("CONFIG", `Cannot load UTF-8 policy: ${String(path)}`, { cause }); }
+  async function text(path: string): Promise<string> {
+    try { return decoder.decode(await readFile(path)); }
+    catch (cause) { throw loadError(path, cause); }
   }
-  const builtin = await text(new URL("policies/default.md", root));
-  requireThat(nonempty(builtin), "CONFIG", "Built-in policy is empty");
+  const builtin = await text(builtinPolicyPath);
   extractSharedWritingGuidance(builtin);
   let user = "";
   if (options.policyFile !== undefined) {
@@ -38,14 +41,9 @@ export async function loadPolicy(options: { policyFile?: string; configFile?: st
   }
   return Object.freeze({ builtin, user });
 }
-export const builtinPolicyPath = fileURLToPath(new URL("policies/default.md", root));
 
 /** Shared guidance for maintenance and direct Agent writes; UI-authored bodies stay verbatim. */
-export const MEMORY_WRITING_GUIDANCE = (() => {
-  try {
-    return extractSharedWritingGuidance(new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(builtinPolicyPath)));
-  } catch (cause) {
-    if (cause instanceof EngineError) throw cause;
-    throw new EngineError("CONFIG", `Cannot load UTF-8 policy: ${builtinPolicyPath}`, { cause });
-  }
-})();
+export const MEMORY_WRITING_GUIDANCE = extractSharedWritingGuidance((() => {
+  try { return decoder.decode(readFileSync(builtinPolicyPath)); }
+  catch (cause) { throw loadError(builtinPolicyPath, cause); }
+})());

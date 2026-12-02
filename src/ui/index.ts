@@ -12,8 +12,7 @@ export class NuncUi {
   private unavailable: string | undefined;
   private diagnostics: DiagnosticNote[] = [];
   private lastCtx: ExtensionContext | undefined;
-  private overlay: NuncOverlay | undefined;
-  private opening = false;
+  private opening: { ctx: ExtensionContext; overlay?: NuncOverlay } | undefined;
 
   constructor(private readonly options: {
     memory: MemoryFreeze;
@@ -55,10 +54,11 @@ export class NuncUi {
 
   shutdown(ctx: ExtensionContext): void {
     this.resetSession();
-    this.overlay?.dispose();
-    this.overlay = undefined;
-    if (ctx.hasUI) ctx.ui.setStatus("nunc", undefined);
+    const opening = this.opening;
+    this.opening = undefined;
     this.lastCtx = undefined;
+    try { opening?.overlay?.close(); }
+    finally { if (ctx.hasUI) ctx.ui.setStatus("nunc", undefined); }
   }
 
   refresh(ctx = this.lastCtx): void {
@@ -71,6 +71,14 @@ export class NuncUi {
     } catch (error) {
       this.unavailable = error instanceof Error ? error.message : "Unavailable";
     }
+    const opening = this.opening;
+    if (opening?.ctx.sessionManager === ctx.sessionManager) {
+      opening.overlay?.sync(view ?? { error: this.unavailable ?? "Inspector read failed" });
+    }
+    this.paintFooter(ctx, view);
+  }
+
+  private paintFooter(ctx: ExtensionContext, view?: MemoryView): void {
     const footer = compactFooter({
       unavailable: Boolean(this.unavailable),
       occupied: view?.status.occupied ?? false,
@@ -81,14 +89,15 @@ export class NuncUi {
       budget: view?.budget ?? { tokens: 0, limit: null, unknown: true },
     });
     try { ctx.ui.setStatus("nunc", ctx.ui.theme.fg(footer.tone, footer.text)); } catch { /* Footer paint only. */ }
-    this.overlay?.sync();
   }
 
   async openOverlay(ctx: ExtensionContext): Promise<void> {
     if (ctx.mode !== "tui" || this.opening) return;
-    this.opening = true;
+    const opening: NonNullable<NuncUi["opening"]> = { ctx };
+    this.opening = opening;
     try {
       await ctx.ui.custom((tui, theme, keybindings, done) => {
+        if (this.opening !== opening) { done(null); return { render: () => [], invalidate() {} }; }
         const overlay = new NuncOverlay({
           tui, theme, keybindings, ctx,
           memory: this.options.memory,
@@ -97,17 +106,18 @@ export class NuncUi {
           diagnostics: () => ({ notes: this.diagnostics.slice(), ...(this.warning ? { warning: this.warning } : {}) }),
           done: () => done(null),
           onFailure: message => { this.noteDiagnostic("warning", message); this.refresh(ctx); },
-          onWarning: message => { this.noteDiagnostic("warning", message); this.refresh(ctx); },
-          onSuccess: () => { this.recover(); this.refresh(ctx); },
+          onWarning: (message, view) => { this.noteDiagnostic("warning", message); this.paintFooter(ctx, view); },
+          onSuccess: view => { this.recover(); this.paintFooter(ctx, view); },
         });
-        this.overlay = overlay;
+        opening.overlay = overlay;
         return overlay;
       }, { overlay: true, overlayOptions: { width: "90%", maxHeight: "90%", anchor: "center", margin: 1 } });
     } finally {
-      this.overlay?.dispose();
-      this.opening = false;
-      this.overlay = undefined;
-      if (this.lastCtx === ctx) this.refresh(ctx);
+      opening.overlay?.dispose();
+      if (this.opening === opening) {
+        this.opening = undefined;
+        if (this.lastCtx === ctx) this.refresh(ctx);
+      }
     }
   }
 }

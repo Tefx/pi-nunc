@@ -26,7 +26,9 @@ test("loads actual built-in UTF-8 asset, resolves optional policy against config
     await writeFile(resolve(dir, "user.md"), "");
     assert.equal((await loadPolicy({ policyFile: resolve(dir, "user.md") })).user, "");
     await writeFile(resolve(dir, "bad.md"), Buffer.from([0xff, 0xfe]));
-    await assert.rejects(loadPolicy({ policyFile: resolve(dir, "bad.md") }), /UTF-8 policy/);
+    await assert.rejects(loadPolicy({ policyFile: "bad.md", configFile: resolve(dir, "config.json") }), (error: unknown) =>
+      error instanceof EngineError && error.code === "CONFIG" && error.message.includes(resolve(dir, "bad.md")) && error.cause instanceof TypeError);
+    assert.equal((await loadPolicy()).builtin, builtin.builtin, "a failed user decode must not affect the next policy load");
     await assert.rejects(loadPolicy({ policyFile: resolve(dir, "missing") }), /Cannot load/);
     await assert.rejects(loadPolicy({ policyFile: "relative.md" }), /absolute configFile/);
   } finally { await rm(dir, { recursive: true, force: true }); }

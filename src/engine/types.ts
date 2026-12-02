@@ -1,4 +1,4 @@
-import type { Api, Context, Message, Model, Tool } from "@earendil-works/pi-ai";
+import type { Api, Context, Message, Model, ModelThinkingLevel, Tool } from "@earendil-works/pi-ai";
 
 export interface Slot { id: string; text: string }
 export interface Memory { version: 1; slots: Slot[]; nextId: number }
@@ -61,6 +61,8 @@ export interface EngineConfig {
   toolResultCleanup?: boolean;
 }
 export interface MaintenanceInput {
+  /** Frozen native reasoning selection for dispatch and calibration identity. */
+  thinking?: ModelThinkingLevel;
   slotProvenance?: Record<string, SlotProvenance>;
   binding: Binding;
   model: Model<Api>;
@@ -170,7 +172,9 @@ export interface Accounting {
   extractionInputLimit: number;
   effectiveTrigger: number;
   memoryLimit: number;
-  /** Separate target, current-M reserve and explicit hard limit; optional on old observations. */
+  /** Soft whole-slot selection target, distinct from the retention budget memoryLimit. */
+  organizingTarget?: number;
+  /** Current-M reserve and explicit hard limit; optional on old observations. */
   memoryReserveTokens?: number;
   memoryHardLimit?: number | null;
   memoryTargetExceeded?: boolean;
@@ -257,9 +261,19 @@ export interface CleanupSkipped {
   details?: string | undefined;
 }
 
+export interface CleanupUnavailable {
+  /** Absent when a malformed saved record has no usable identity. */
+  ref?: ToolResultRef;
+  reason: "disabled" | "invalid_saved_decision" | "target_unavailable" | "source_unavailable";
+}
+
 export interface ToolResultCleanupResult {
   applied: ToolResultDecision[];
   skipped: CleanupSkipped[];
+  /** Decisions carried by the candidate even when not applied to its effective projection. */
+  persisted?: ToolResultDecision[];
+  /** Saved decisions unavailable in this projection, not rejected new proposals. */
+  unavailable?: CleanupUnavailable[];
 }
 
 export interface MechanicalFallbackInfo {

@@ -7,6 +7,20 @@ import { assertBuildParity, buildReceipt } from "../../bench/live/build.js";
 import { bundleExtension } from "../../build/bundle.js";
 import { fixture } from "./fixtures.js";
 
+test("bundler resolves Windows and POSIX logical paths to the same runnable output", async () => {
+  const leaf = "export const value = 17;";
+  const posixEntry = 'export { value as default } from "./nested/value.js";';
+  const winEntry = 'export { value as default } from ' + JSON.stringify(".\\nested\\value.js") + ";";
+  const posixBundle = bundleExtension(new Map([["index.js", posixEntry], ["nested/value.js", leaf]]));
+  const winBundle = bundleExtension(new Map([["index.js", winEntry], ["nested\\value.js", leaf]]));
+  for (const bundle of [posixBundle, winBundle]) {
+    assert.match(bundle, /"nested\/value\.js": \(module, exports, require\)/);
+    const loaded = await import(`data:text/javascript;base64,${Buffer.from(bundle).toString("base64")}`);
+    assert.equal(loaded.default, 17);
+  }
+  assert.throws(() => bundleExtension(new Map([["index.js", posixEntry], ["nested/value.js", leaf], ["nested\\value.js", leaf]])), /duplicate local module/);
+});
+
 test("preflight build parity rejects stale or extra executable JS without rewriting source/build", async () => {
   const input = await fixture(), root = input.target.stateRoot; await mkdir(join(root, "src"), { recursive: true });
   try {

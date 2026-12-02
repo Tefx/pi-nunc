@@ -3,10 +3,19 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
 import type { Api, Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { clampThinkingLevel } from "@earendil-works/pi-ai/compat";
-import { EngineError, record } from "./validation.js";
+import { EngineError, integer, record, requireThat } from "./validation.js";
 import type { Complete } from "./types.js";
 import { PATCH_RESPONSE_JSON_SCHEMA } from "./memory.js";
 import { omitsSerializedOutputCap } from "./accounting.js";
+
+// Missing observation (undefined) is distinct from an observed missing cap (null).
+const maintenanceWireOutputCaps = new WeakMap<object, number | null>();
+export function recordMaintenanceWireOutputCap(response: object, cap: number | null): void {
+  maintenanceWireOutputCaps.set(response, cap);
+}
+export function maintenanceWireOutputCap(response: object): number | null | undefined {
+  return maintenanceWireOutputCaps.get(response);
+}
 
 /** Read only public native auth metadata, never the credential or an API-key prefix.
  * Legacy Codex's API is subscription-only; other OAuth providers declare their
@@ -16,8 +25,8 @@ export function subscriptionBilling(model: Model<Api>, registry: Pick<ModelRegis
     (registry.isUsingOAuth(model) && registry.getProvider(model.provider)?.auth?.oauth?.isSubscription === true);
 }
 
-export function omitsRouteOutputCap(model: Model<Api>, registry: Pick<ModelRegistry, "isUsingOAuth" | "getProvider">): boolean {
-  return omitsSerializedOutputCap(model) || (model.api === "openai-responses" && subscriptionBilling(model, registry));
+export function omitsRouteOutputCap(model: Model<Api>, _registry: Pick<ModelRegistry, "isUsingOAuth" | "getProvider">): boolean {
+  return omitsSerializedOutputCap(model);
 }
 
 /** Public Pi complete: native authentication/transport remain host-owned.
@@ -91,29 +100,46 @@ function transientTransportError(message: string): boolean {
   if (terminalStatus || /Nunc local|context[_ ]length|context window|overflow|malformed|invalid json|quota|billing|usage.limit|out of budget|available balance|cancel|abort/i.test(message)) return false;
   return /\b(?:429|5\d{2})\b|rate.?limit|too many requests|stream ended before (?:a terminal response event|message_stop)|stream (?:was interrupted|disconnected before completion)|terminated|\bECONN(?:REFUSED|RESET)\b|connection.?(?:error|lost|refused|reset|closed)|network.?error|fetch failed|socket hang up|other side closed|upstream_stream_read_error/i.test(message);
 }
+/** Validate numeric controls against a frozen output cap, without resizing it. */
+export function validateThinkingBudget(kind: "anthropic" | "google", budget: unknown, outputTokens: number): void {
+  const valid = kind === "anthropic" ? integer(budget, 1024) && budget < outputTokens
+    : budget === -1 || (integer(budget) && budget < outputTokens);
+  requireThat(valid, "CONFIG", kind === "anthropic"
+    ? `Anthropic thinkingBudgetTokens must be at least 1024 and below max_tokens (${outputTokens})`
+    : `Google thinkingBudget must be -1 (automatic) or a nonnegative integer below maxOutputTokens (${outputTokens})`);
+}
+
 export function maintenanceThinkingOptions(model: Model<Api>, thinking: ModelThinkingLevel | undefined, outputTokens: number): Record<string, unknown> {
   if (thinking === undefined || !["openai-completions", "openai-responses", "openai-codex-responses", "azure-openai-responses", "anthropic-messages", "google-generative-ai", "google-vertex"].includes(model.api)) return {};
   if (clampThinkingLevel(model, thinking) !== thinking) throw new EngineError("CONFIG", `Maintenance thinking ${thinking} is unsupported by the current native model`);
   if (model.api === "anthropic-messages") {
     if (thinking === "off") return { thinkingEnabled: false };
     const effort = model.thinkingLevelMap?.[thinking] ?? (thinking === "minimal" ? "low" : thinking);
-    // Pi's raw-option helpers are outside the extension loader's module surface.
-    // Keep this budget translation local and verify parity against the native SDK.
+    const compat = model.compat;
+    if (compat && (("forceAdaptiveThinking" in compat && compat.forceAdaptiveThinking === true) ||
+        ("supportsMidConvoEffort" in compat && compat.supportsMidConvoEffort === true))) return { thinkingEnabled: true, effort };
+    // Keep Pi's reply runway when possible, while respecting Anthropic's minimum
+    // thinking budget even when the frozen cap leaves less than 1024 for text.
     const budget = { minimal: 1024, low: 2048, medium: 8192, high: 16384, xhigh: 16384, max: 16384 }[thinking];
-    return { thinkingEnabled: true, effort, thinkingBudgetTokens: Math.min(budget, Math.max(0, outputTokens - 1024)) };
+    const thinkingBudgetTokens = Math.min(budget, Math.max(1024, outputTokens - 1024));
+    validateThinkingBudget("anthropic", thinkingBudgetTokens, outputTokens);
+    return { thinkingEnabled: true, effort, thinkingBudgetTokens };
   }
   if (model.api === "google-generative-ai" || model.api === "google-vertex") {
     if (thinking === "off") return { thinking: { enabled: false } };
     const level = (model.thinkingLevelMap?.[thinking] ?? thinking).toLowerCase();
-    if (level !== "minimal" && level !== "low" && level !== "medium" && level !== "high") {
+    if (level !== "minimal" && level !== "low" && level !== "medium" && level !== "high" && level !== "xhigh") {
       throw new EngineError("CONFIG", `Unsupported Google thinking level mapping for ${model.provider}/${model.id}: ${thinking}`);
     }
     const id = model.id.toLowerCase();
-    const usesLevel = /gemini-3(?:\.\d+)?-(?:pro|flash)|gemini-(?:[4-9]|[1-9]\d)|gemma-?4/.test(id) ||
+    const major = Number(/gemini(?:-live)?-(\d+)/.exec(id)?.[1]);
+    const usesLevel = /gemini-3(?:\.\d+)?-(?:pro|flash)|gemma-?4/.test(id) || major >= 4 ||
       id === "gemini-flash-latest" || id === "gemini-flash-lite-latest";
     if (usesLevel) return { thinking: { enabled: true, level: level.toUpperCase() } };
-    const budgets = { minimal: model.id.includes("flash-lite") ? 512 : 128, low: 2048, medium: 8192, high: model.id.includes("flash") ? 24576 : 32768 };
-    return { thinking: { enabled: true, budgetTokens: model.id.includes("2.5") ? budgets[level] : -1 } };
+    const budgets = { minimal: id.includes("2.5-flash-lite") ? 512 : 128, low: 2048, medium: 8192, high: id.includes("2.5-flash") ? 24576 : 32768 };
+    const budgetTokens = /2\.5-(?:pro|flash)/.test(id) ? budgets[level === "xhigh" ? "high" : level] : -1;
+    validateThinkingBudget("google", budgetTokens, outputTokens);
+    return { thinking: { enabled: true, budgetTokens } };
   }
   return thinking === "off" ? {} : { reasoningEffort: thinking };
 }

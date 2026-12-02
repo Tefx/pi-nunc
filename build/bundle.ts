@@ -1,16 +1,25 @@
 import { posix } from "node:path";
 import ts from "typescript";
 
+export const bundleBanner = "// Generated single-unit Pi extension. Rebuild with npm run build.";
+export const logicalPath = (path: string): string => path.replaceAll("\\", "/");
+
 /** Bundle the extension's static local graph; standalone package exports stay untouched.
  * CommonJS factories preserve module scopes, re-export getters and cyclic imports.
  * Only host SDKs and Node builtins cross the resulting ESM unit's boundary.
  */
 export function bundleExtension(outputs: ReadonlyMap<string, string>): string {
+  const sources = new Map<string, string>();
+  for (const [file, text] of outputs) {
+    const id = logicalPath(file);
+    if (sources.has(id)) throw new Error(`Bundle: duplicate local module ${id}`);
+    sources.set(id, text);
+  }
   const modules = new Map<string, { code: string; imports: Map<string, string> }>();
   const externals = new Map<string, string>();
   function visit(file: string): void {
     if (modules.has(file)) return;
-    const text = outputs.get(file);
+    const text = sources.get(file);
     if (text === undefined) throw new Error(`Bundle: missing local module ${file}`);
     const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
     const imports = new Map<string, string>();
@@ -24,8 +33,9 @@ export function bundleExtension(outputs: ReadonlyMap<string, string>): string {
         const specifier = node.moduleSpecifier;
         if (specifier && ts.isStringLiteral(specifier)) {
           const name = specifier.text;
-          if (name.startsWith("./") || name.startsWith("../")) {
-            const target = posix.normalize(posix.join(posix.dirname(file), name));
+          const path = logicalPath(name);
+          if (path.startsWith("./") || path.startsWith("../")) {
+            const target = posix.normalize(posix.join(posix.dirname(file), path));
             imports.set(name, target); visit(target);
           } else {
             if (!name.startsWith("node:") && !name.startsWith("@earendil-works/pi-")) throw new Error(`Bundle: unsupported external ${name}`);
@@ -48,7 +58,7 @@ export function bundleExtension(outputs: ReadonlyMap<string, string>): string {
   }
   visit("index.js");
   return [
-    "// Generated single-unit Pi extension. Rebuild with npm run build.",
+    bundleBanner,
     ...[...externals].map(([name, id]) => `import * as ${id} from ${JSON.stringify(name)};`),
     "const __nuncBundleUrl = import.meta.url;",
     "const __nuncFactories = {",

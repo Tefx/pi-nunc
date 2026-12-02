@@ -1,9 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getCurrentSystemPrompt } from "@earendil-works/pi-ai";
-import { parseConfig, parseNuncSettings, engineConfig, readConfig } from "../../src/pi/config.js";
+import { parseConfig, parseNuncSettings, engineConfig, loadSettingsManager, readConfig, resolveMemoryTools, resolveToolResultCleanup, validateNuncSettings } from "../../src/pi/config.js";
 import { model, user, assistant, tool } from "../engine/fixtures.js";
 import { chooseCut, inputLimit, memoryPlan } from "../../src/engine/accounting.js";
 import { legalCuts, validateConfig } from "../../src/engine/validation.js";
@@ -188,10 +189,11 @@ test("equal 500k context/output capabilities leave main input room without chang
   const tinyReserve = engineConfig({}, grok, { reserveTokens: 1, keepRecentTokens: 1 });
   assert.equal(tinyReserve.main.nativeOutputReserve, 16);
   assert.equal(inputLimit(grok, tinyReserve.main), 500000 - 16 - 1024);
-  for (const uncapped of [{ ...grok, api: "openai-codex-responses" }, { ...grok, compat: { supportsMaxOutputTokens: false } }]) {
-    const reserved = engineConfig({}, uncapped, { reserveTokens: 16384, keepRecentTokens: 20000 });
+  for (const unclampedReserve of [{ ...grok, api: "openai-codex-responses" }, { ...grok, compat: { supportsMaxOutputTokens: false } },
+    { ...grok, api: "mistral-conversations" }, { ...grok, api: "bedrock-converse-stream" }]) {
+    const reserved = engineConfig({}, unclampedReserve, { reserveTokens: 16384, keepRecentTokens: 20000 });
     assert.equal(reserved.main.nativeOutputReserve, 16384);
-    assert.equal(inputLimit(uncapped, reserved.main), 482592);
+    assert.equal(inputLimit(unclampedReserve, reserved.main), 482592);
   }
 });
 
@@ -303,6 +305,35 @@ for (const projectTrusted of [false, true]) test(`native settings engine config 
   assert.equal(result.observations.accounting!.keepTarget, projectTrusted ? 400 : 700);
   assert.equal(memory().read(ctx()).budget.target, projectTrusted ? 500 : 1000);
   assert(f.calls.at(-1)!.systemPrompt.includes("Keep exact source-based conclusions."));
+});
+
+test("host settings errors reject global and trusted project scopes without relaxing inputLimit", async t => {
+  const cwd = await mkdtemp(join(tmpdir(), "nunc-settings-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const agent = join(cwd, "agent");
+  const projectDir = join(cwd, ".pi");
+  await Promise.all([mkdir(agent), mkdir(projectDir)]);
+  const global = join(agent, "settings.json");
+  await writeFile(global, '{"nunc":{"budget":{"inputLimit":3000}}}');
+  await writeFile(join(projectDir, "settings.json"), '{"nunc":');
+  const untrusted = loadSettingsManager(cwd, false, agent);
+  const globalSettings = untrusted.getGlobalSettings();
+  assert("nunc" in globalSettings);
+  assert.deepEqual(globalSettings.nunc, { budget: { inputLimit: 3000 } });
+  assert.throws(() => loadSettingsManager(cwd, true, agent), { code: "CONFIG", message: /project settings.json/ });
+  await writeFile(global, '{"nunc":');
+  assert.throws(() => loadSettingsManager(cwd, false, agent), { code: "CONFIG", message: /global settings.json/ });
+});
+
+test("a CLI-owned engine configuration shadows invalid settings engine fields, not tool switches", () => {
+  const settings = { projectTrusted: true, configShadowed: true,
+    globalNunc: { memoryTools: true, budget: { inputLimit: -1 } },
+    projectNunc: { rolling: false, toolResultCleanup: false, unsupported: 1 } };
+  assert.doesNotThrow(() => validateNuncSettings(settings));
+  assert.equal(resolveMemoryTools(settings), true);
+  assert.equal(resolveToolResultCleanup(settings), false);
+  assert.throws(() => validateNuncSettings({ ...settings, configShadowed: false }), { code: "CONFIG" });
+  assert.throws(() => validateNuncSettings({ ...settings, projectNunc: { toolResultCleanup: "false" } }), { code: "CONFIG" });
 });
 
 test("explicit config file overrides settings engine options throughout native maintenance", async t => {

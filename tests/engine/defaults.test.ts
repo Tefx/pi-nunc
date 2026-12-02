@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { maintain } from "../../src/engine/engine.js";
-import { chooseCut, memoryPlan, requestTokens } from "../../src/engine/accounting.js";
+import { chooseCut, memoryPlan, observeUsage, requestTokens } from "../../src/engine/accounting.js";
+import { validateExtractionResponseCapacity } from "../../src/engine/index.js";
 import { extractionContext, resolveExtractionRequest } from "../../src/engine/request.js";
 import { engineConfig, parseConfig } from "../../src/pi/config.js";
 import { answer, input, user } from "./fixtures.js";
@@ -59,12 +60,19 @@ test("capability, independent input/output limits, explicit numbers and uncapped
   r = resolveExtractionRequest(s, build); assert.equal(r.outputTokens, 16000);
   s.config.extraction.inputLimit = 10; assert.throws(() => resolveExtractionRequest(s, build), (e: unknown) => e instanceof Error && "code" in e && e.code === "CAPACITY");
   delete s.config.extraction.inputLimit; s.config.extraction.outputAuto = true; s.config.extraction.outputTokens = 8192;
-  for (const native of ["codex", "compat", "subscription"]) {
-    s.model.api = native === "codex" ? "openai-codex-responses" : "openai-responses";
-    s.model.compat = native === "compat" ? { supportsMaxOutputTokens: false } : {};
-    s.config.extraction.outputUncapped = native === "subscription";
+  s.model.api = "openai-codex-responses";
+  s.model.compat = {};
+  r = resolveExtractionRequest(s, build);
+  assert.equal(r.outputTokens, 32768);
+  assert.equal(r.outputCapTokens, 32768, "Pi 1.7 Codex emits a native cap by default");
+  for (const api of ["openai-codex-responses", "openai-responses"] as const) {
+    s.model.api = api;
+    s.model.compat = { supportsMaxOutputTokens: false };
     r = resolveExtractionRequest(s, build); assert.equal(r.outputTokens, 8192); assert.equal(r.outputCapTokens, null);
   }
+  s.model.compat = {};
+  s.config.extraction.outputUncapped = true; // Host observed an uncapped native route.
+  r = resolveExtractionRequest(s, build); assert.equal(r.outputTokens, 8192); assert.equal(r.outputCapTokens, null);
 });
 test("six-digit model capability retains the bounded automatic cap and explicit output can exceed it", async () => {
   const s = await automatic(); s.model.maxTokens = 128000; s.model.contextWindow = 100000;
@@ -87,6 +95,9 @@ test("caller-added UI cleanup instruction is counted before resolving cap", asyn
     ctx.messages.push({ role: "user", content: "exact proposed M / cleanup only".repeat(100), timestamp: 0 }); return ctx;
   });
   assert(extra.outputTokens < 10000); assert(extra.outputTokens >= 8192);
+  assert.throws(() => validateExtractionResponseCapacity(s, extra, observeUsage({ ...answer().usage, output: extra.outputTokens + 1 })),
+    { code: "CAPACITY" }, "UI cleanup uses its own serialized cap, even below the native model limit");
+  assert.doesNotThrow(() => validateExtractionResponseCapacity(s, extra, observeUsage({ ...answer().usage, output: extra.outputTokens })));
 });
 test("nearest legal neighbor retains a larger contiguous suffix only with growth room", async () => {
   const s = await input(); s.active = [user("a", "x".repeat(400)), user("b", "x".repeat(400)), user("c", "x".repeat(400)), user("d", "x".repeat(400))];

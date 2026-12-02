@@ -7,7 +7,7 @@ import { answer } from "../engine/fixtures.js";
 import { effectiveActive, project } from "../../src/pi/projection.js";
 import { fixture, memoryPatch } from "./fixtures.js";
 
-test("mechanical dedup keeper edit invalidates saved target cleanup across native reopen", async t => {
+for (const edit of ["keeper body", "both call arguments"] as const) test(`dedup ${edit} edits invalidate saved cleanup across native reopen`, async t => {
   let ctx: ExtensionContext | undefined, api: ExtensionAPI | undefined;
   const f = await fixture({ diskSettings: true, globalSettings: { nunc: { memoryTools: true } },
     extras: [{ name: "dedup-binding", factory(pi) {
@@ -21,10 +21,11 @@ test("mechanical dedup keeper edit invalidates saved target cleanup across nativ
   await f.runtime.session.prompt("Use current memory");
   const manager = f.runtime.session.sessionManager;
   const original = "Same complete diagnostic for the same read arguments. ".repeat(80);
+  const callIds: string[] = [];
   const ids = [0, 1, 2].map(i => {
     const id = `dedup-${i}`;
-    manager.appendMessage({ ...answer({}, f.faux.getModel()), stopReason: "toolUse",
-      content: [{ type: "toolCall", id, name: "read", arguments: { path: i === 2 ? "newest" : "same-source" } }] });
+    callIds.push(manager.appendMessage({ ...answer({}, f.faux.getModel()), stopReason: "toolUse",
+      content: [{ type: "toolCall", id, name: "read", arguments: { path: i === 2 ? "newest" : "same-source" } }] }));
     return manager.appendMessage({ role: "toolResult", toolCallId: id, toolName: "read", isError: false,
       content: [{ type: "text", text: i === 2 ? "Newer diagnostic.".repeat(80) : original }], timestamp: 2 });
   });
@@ -41,7 +42,13 @@ test("mechanical dedup keeper edit invalidates saved target cleanup across nativ
   assert.deepEqual(decision.sourceRefs, [{ entryId: ids[0], messageIndex: 0 }]);
   const reopen = () => project(SessionManager.open(f.runtime.session.sessionFile!, f.sessionDir).buildContextEntries());
   assert.equal(reopen().cleanup.length, 1);
-  manager.appendContextEdit(ids[0]!, { content: [{ type: "text", text: "Revised native keeper body." }] });
+  if (edit === "keeper body") manager.appendContextEdit(ids[0]!, { content: [{ type: "text", text: "Revised native keeper body." }] });
+  else {
+    // Equality alone would wrongly accept two identical changed calls.
+    for (const [i, callId] of callIds.slice(0, 2).entries()) manager.appendContextEdit(callId, {
+      content: [{ type: "toolCall", id: `dedup-${i}`, name: "read", arguments: { path: "other-source" } }],
+    });
+  }
   const changed = reopen();
   assert.equal(changed.cleanup.length, 0);
   assert(changed.unavailable.includes(`${ids[1]}:0`));

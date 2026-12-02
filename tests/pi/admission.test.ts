@@ -847,25 +847,25 @@ test("uncapped routes and missing cap states leave payloads untouched", async t 
   }
 });
 
-test("OAuth Responses route rejects hook-invented caps through the real admission callback", async t => {
+test("Responses cap authorization follows the serialized payload rather than subscription billing", async t => {
   const body = { model: "dense", stream: true, input: [{ role: "user", content: "Task" }] };
   for (const subscription of [false, true]) {
     const h = await harness(t, "openai-responses", subscription);
-    const unchanged = await h.run(body);
-    assert.equal(unchanged.stopReason, "stop");
-    const changed = await h.run(body, undefined, payload => ({ ...payload as typeof body, max_output_tokens: 8192 }));
-    assert.equal(changed.stopReason, subscription ? "error" : "stop");
-    if (subscription) {
-      assert.match(changed.errorMessage ?? "", /invented an output cap/);
-      assert.equal(h.sent.length, 1, "rejected hook never reaches controlled transport");
-      assert.equal(h.observations.at(-1)?.outcome, "reject");
-    }
+    assert.equal((await h.run(body)).stopReason, "stop");
+    const reduce = (payload: unknown) => ({ ...payload as typeof body, max_output_tokens: 8192 });
+    const invented = await h.run(body, undefined, reduce);
+    assert.equal(invented.stopReason, "error");
+    assert.match(invented.errorMessage ?? "", /output cap field was .*added/);
+    assert.equal(h.sent.length, 1, "rejected hook never reaches controlled transport");
+    assert.equal(h.observations.at(-1)?.outcome, "reject");
+    assert.equal((await h.run({ ...body, max_output_tokens: 16384 }, undefined, reduce)).stopReason, "stop");
+    assert.equal(h.observations.at(-1)?.outputCapTokens, 8192);
   }
 });
 
 test("route omission distinguishes Anthropic subscription from Responses and shares serializer floors", () => {
   const registry = { isUsingOAuth: () => true, getProvider: () => ({ auth: { oauth: { isSubscription: true } } }) } as unknown as Parameters<typeof omitsRouteOutputCap>[1];
-  for (const [api, omitted, floor] of [["anthropic-messages", false, 1], ["openai-responses", true, 16], ["azure-openai-responses", false, 16], ["openai-codex-responses", true, 1]] as const) {
+  for (const [api, omitted, floor] of [["anthropic-messages", false, 1], ["openai-responses", false, 16], ["azure-openai-responses", false, 16], ["openai-codex-responses", false, 16]] as const) {
     const model = { api } as Model<Api>;
     assert.equal(omitsRouteOutputCap(model, registry), omitted);
     assert.equal(outputFloor(model), floor);
