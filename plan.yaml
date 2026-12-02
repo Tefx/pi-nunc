@@ -14759,3 +14759,675 @@ phases:
       Clean build exit 0; check.mjs engine 297/297 pass; Pi + live build (48 files)
       583 passed / 585 total (2 skipped, 0 failures); independent shared-authority
       lifecycle probe 12/12 pass; npm pack --dry-run 132 files exit 0.'
+- id: nunc-pi-1-7-and-eighth-closure
+  name: Pi 1.7 Compatibility, Multi-Session Isolation, Surface Contraction & Eighth
+    Closure
+  status: pending
+  gate: 'All 6 implementation steps (Wave 1: w1a, w1b; Wave 2: w2a, w2b, w2c, w2d)
+    integrated cleanly and terminal read-only FULL gate (nunc-pi-1-7-and-eighth-closure.eighth-closure-gate)
+    passes: node scripts/check.mjs ci, unpacked npm pack tarball smoke + missing-policies
+    negative control, real NUNC_LARVA_EXTENSION=/Users/tefx/Projects/larva/dist/pi-extension.js
+    node --test dist/tests/pi/larva.integration.js (0 skipped, 0 failed), and full
+    node scripts/check.mjs all on tefx-mbp-personal.'
+  context: 'Delivery Spec & Converged Finding Ledger: docs/PI-1-7-AND-EIGHTH-CLOSURE.md
+    (pinned baseline commit 28a1fe7f18a819df799fc5bc11754d066c98bfa1, pi-nunc@0.3.5;
+    peer baseline @earendil-works/pi-{ai,coding-agent,tui}@1.7.0, larva@0.9.0).
+
+
+    Converged Discovery Reuse: docs/PI-1-7-AND-EIGHTH-CLOSURE.md captures the converged
+    3-pass blind-audit Finding Ledger on 28a1fe7. Orchestrator and engineers MUST
+    consume it directly without repeating Stage 1 full-repo discovery.
+
+
+    Execution Topology & Inner-Loop Economy:
+
+    - Two-wave zero-overlap DAG: Wave 1 (w1a, w1b) executes parallel foundation, Pi_down
+    surface contraction, and cross-track type seam locking; Wave 2 (w2a, w2b, w2c,
+    w2d) fans out 4 pairwise-disjoint closure tracks on the simplified substrate;
+    terminal read-only FULL gate (eighth-closure-gate) consolidates full verification.
+
+    - Writable implementation steps carry [REQUIRES_SKILL: contract-and-simplicity]
+    and run fast targeted checks (npm run build && node --test <affected dist/tests/...>)
+    in inner loops. Heavy full-suite node scripts/check.mjs all, real Larva integration
+    (NUNC_LARVA_EXTENSION=/Users/tefx/Projects/larva/dist/pi-extension.js node --test
+    dist/tests/pi/larva.integration.js), and unpacked npm pack smoke verification
+    run at post-Wave-2 consolidation and eighth-closure-gate.
+
+    - Valid Larva 0.9 persona IDs only: software-engineer, frontend-engineer, devops-engineer,
+    gate-reviewer.'
+  depends_on:
+  - nunc-carrier-identity-authority-fix
+  steps:
+  - id: nunc-pi-1-7-and-eighth-closure.w1a-substrate-sdk-and-packaging
+    name: 'Wave 1A: Substrate, Pi 1.7 SDK Pin, Packaging & Engine Seam Lock'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ contract-and-simplicity]\n\nConsume the converged 3-pass blind-audit Finding\
+      \ Ledger in docs/PI-1-7-AND-EIGHTH-CLOSURE.md (baseline 28a1fe7) directly without\
+      \ repeating Stage 1 full-repo discovery.\n\nDeliver:\n- [§1.1.1] package.json,\
+      \ package-lock.json: Upgrade @earendil-works/pi-{ai,coding-agent,tui} devDependencies\
+      \ and lockfile to 1.7.0 while keeping SUPPORTED_PI_RANGE at \"^1.0.3\".\n- [§1.1.2,\
+      \ S-3] package.json, build/bundle.ts, scripts/bundle.mjs, bench/live/build.ts:\
+      \ Exclude dangling dist/src/**/*.js.map from package.json#files, delete stale\
+      \ dist/src/index.js.map in scripts/bundle.mjs, and normalize logical module/build\
+      \ paths to POSIX \"/\" at ingress.\n- [Seam Lock] src/engine/types.ts: Lock\
+      \ all cross-track optional seam fields upfront (including Accounting.organizingTarget,\
+      \ MaintenanceInput.thinking, and cleanup persisted/unavailable summary fields\
+      \ required by Wave 2) so no Wave 2 track mutates src/engine/types.ts.\n- [C-A1]\
+      \ src/engine/pi-model.ts, src/engine/accounting.ts: Decouple subscriptionBilling\
+      \ from omitsSerializedOutputCap; enforce outputFloor = 16 and Pi 1.7 Codex max_output_tokens\
+      \ planning parity (when compat.supportsMaxOutputTokens !== false) while preserving\
+      \ Pi 1.4 uncapped compatibility.\n- [C-A2] src/engine/pi-model.ts: Support Google\
+      \ discrete XHIGH thinking (gemini-4-* and mapped levels) plus legacy numeric-budget\
+      \ fallback (xhigh -> high) without changing the frozen output reserve; validate\
+      \ Anthropic thinkingBudgetTokens >= 1024 and budget < max_tokens before maintenance\
+      \ dispatch.\n- [C-A4] src/engine/accounting.ts: Separate advisory mainAdmissionLimit\
+      \ planning from explicit budget.inputLimit so infeasible soft reserves do not\
+      \ hard-reject main requests without explicit inputLimit.\n- [S-4, S-5] src/engine/memory.ts,\
+      \ src/engine/policy.ts, src/engine/accounting.ts: Extract shared pure applyMemoryEdits\
+      \ (slot add/update/remove validation, surviving-slot assembly, Map-backed s${nextId++}\
+      \ allocation safe for own keys like \"__proto__\") and consolidate policy/accounting\
+      \ overlap.\n\nImplementation Notes (Non-Binding):\n- Verify npm run bundle removes\
+      \ stale dist/src/index.js.map and leaves npm pack --dry-run free of dist/src/**/*.js.map.\n\
+      - Keep all Wave 2 seam additions backward-compatible optional fields on existing\
+      \ types in src/engine/types.ts.\n\nBoundary:\n- Owner: software-engineer; Repo\
+      \ mutations only in isolated worktree; reversible git commit.\n- scope:\n  allowed_paths:\n\
+      \    - src/engine/types.ts\n    - src/engine/accounting.ts\n    - src/engine/pi-model.ts\n\
+      \    - src/engine/memory.ts\n    - src/engine/policy.ts\n    - package.json\n\
+      \    - package-lock.json\n    - build/bundle.ts\n    - scripts/bundle.mjs\n\
+      \    - bench/live/build.ts\n    - tests/engine/pi-model.test.ts\n    - tests/engine/capacity-redesign.test.ts\n\
+      \    - tests/engine/budget.test.ts\n    - tests/engine/memory.test.ts\n    -\
+      \ tests/engine/memory-update.test.ts\n    - tests/engine/policy.test.ts\n  \
+      \  - tests/pi/compat.test.ts\n    - tests/live/build.test.ts\n  blocked_paths:\n\
+      \    - plan.yaml\n    - tsconfig.json\n    - .env*\n    - \"**/auth.json\"\n\
+      \nAdmit:\n- Inputs: docs/PI-1-7-AND-EIGHTH-CLOSURE.md (§1.1.1, §1.1.2, §1.2.1,\
+      \ §1.2.2, §1.3.2).\n- Targeted verification: npm run build && npm run bundle\
+      \ && node --test dist/tests/engine/pi-model.test.js dist/tests/engine/capacity-redesign.test.js\
+      \ dist/tests/engine/budget.test.js dist/tests/engine/memory.test.js dist/tests/engine/memory-update.test.js\
+      \ dist/tests/engine/policy.test.js dist/tests/pi/compat.test.js dist/tests/live/build.test.js.\n\
+      - Downstream consumers: Wave 2 steps w2a, w2b, w2c, w2d.\n\nRecovery:\n- If\
+      \ npm install/lock update hits registry/network failure or Pi 1.7 breaking type\
+      \ error outside allowed_paths, preserve worktree diagnostics and stop with BLOCKED\
+      \ without touching files outside scope."
+    verification: npm run build && npm run bundle && node --test dist/tests/engine/pi-model.test.js
+      dist/tests/engine/capacity-redesign.test.js dist/tests/engine/budget.test.js
+      dist/tests/engine/memory.test.js dist/tests/engine/memory-update.test.js dist/tests/engine/policy.test.js
+      dist/tests/pi/compat.test.js dist/tests/live/build.test.js
+    evidence_template: '- Commit: <sha>
+
+      - Files changed: <list>
+
+      - Seam fields locked in src/engine/types.ts: <list>
+
+      - Targeted checks: <cmd> -> <PASS/FAIL + counts>
+
+      - Packaging check: npm run bundle & stale map removal verified (<yes/no>)
+
+      - Gaps/deferred: <none or list>'
+    refs:
+    - docs/PI-1-7-AND-EIGHTH-CLOSURE.md
+    - src/engine/types.ts
+    - src/engine/accounting.ts
+    - src/engine/pi-model.ts
+    - src/engine/memory.ts
+    - src/engine/policy.ts
+    - package.json
+    - package-lock.json
+    - build/bundle.ts
+    - scripts/bundle.mjs
+    - bench/live/build.ts
+    - tests/engine/pi-model.test.ts
+    - tests/engine/capacity-redesign.test.ts
+    - tests/engine/budget.test.ts
+    - tests/engine/memory.test.ts
+    - tests/engine/memory-update.test.ts
+    - tests/engine/policy.test.ts
+    - tests/pi/compat.test.ts
+    - tests/live/build.test.ts
+    agent: software-engineer
+  - id: nunc-pi-1-7-and-eighth-closure.w1b-surface-decontamination
+    name: 'Wave 1B: Production Surface Decontamination & Layer Inversion Removal'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ contract-and-simplicity]\n\nConsume the converged 3-pass blind-audit Finding\
+      \ Ledger in docs/PI-1-7-AND-EIGHTH-CLOSURE.md (baseline 28a1fe7) directly without\
+      \ repeating Stage 1 full-repo discovery.\n\nDeliver:\n- [S-2] src/pi/payload.ts\
+      \ -> tests/pi/append-fixture.ts: Extract verification-only SYNTHETIC_LAST_USER_APPEND,\
+      \ SYNTHETIC_LAST_USER_APPEND_B, createAppendExtension, and applyLastUserTextAppend\
+      \ out of production src/pi/payload.ts into tests/pi/append-fixture.ts so shipped\
+      \ dist/src/ excludes test payload-append injectors.\n- [S-2] src/pi/projection.ts,\
+      \ src/pi/index.ts, bench/live/observer.ts, tests/pi/stable-memory.test.ts: Delete\
+      \ process-global setObserverMemoryLayout and LAYOUT_KEY from src/pi/projection.ts\
+      \ and src/pi/index.ts; replace moving-layout setup in bench/live/observer.ts\
+      \ and tests/pi/stable-memory.test.ts with targeted per-session anchor clearing\
+      \ before context projection.\n- [S-5] src/pi/index.ts, src/index.ts: Move HostSettingsSource\
+      \ and MaintenanceEvent interface definitions down into src/pi/index.ts and re-export\
+      \ them from src/index.ts, eliminating the upward type import from src/pi/index.ts\
+      \ to src/index.ts.\n- [Caller Closure] Redirect all caller imports across bench/live/observer.ts,\
+      \ scripts/observe-capacity-recurrence.mjs, and all listed tests/pi/* and tests/live/payload-append.test.ts\
+      \ cleanly to tests/pi/append-fixture.ts (or compiled dist/tests/pi/append-fixture.js\
+      \ for scripts/).\n\nImplementation Notes (Non-Binding):\n- Grep the repo after\
+      \ deletion to confirm zero remaining production references to SYNTHETIC_LAST_USER_APPEND*,\
+      \ createAppendExtension, applyLastUserTextAppend, setObserverMemoryLayout, or\
+      \ LAYOUT_KEY.\n- Keep src/pi/projection.ts and src/pi/payload.ts edits strictly\
+      \ limited to surface decontamination so Wave 2 tracks merge cleanly.\n\nBoundary:\n\
+      - Owner: software-engineer; Repo mutations only in isolated worktree; reversible\
+      \ git commit.\n- Caller-import closure authorized across uncontested caller\
+      \ files if grep surfaces any missed import of the moved symbols.\n- scope:\n\
+      \  allowed_paths:\n    - src/pi/payload.ts\n    - src/pi/projection.ts\n   \
+      \ - src/pi/index.ts\n    - src/index.ts\n    - tests/pi/append-fixture.ts\n\
+      \    - bench/live/observer.ts\n    - scripts/observe-capacity-recurrence.mjs\n\
+      \    - tests/pi/payload-append.test.ts\n    - tests/pi/external-dasein-append.test.ts\n\
+      \    - tests/pi/context-view.test.ts\n    - tests/pi/payload-instructions.test.ts\n\
+      \    - tests/pi/stable-memory.test.ts\n    - tests/pi/stock-extension.ts\n \
+      \   - tests/pi/larva.integration.ts\n    - tests/live/payload-append.test.ts\n\
+      \  blocked_paths:\n    - plan.yaml\n    - package.json\n    - package-lock.json\n\
+      \    - tsconfig.json\n    - .env*\n    - \"**/auth.json\"\n\nAdmit:\n- Inputs:\
+      \ docs/PI-1-7-AND-EIGHTH-CLOSURE.md (§1.1.2, §2 Wave 1b).\n- Targeted verification:\
+      \ npm run build && node --test dist/tests/pi/payload-append.test.js dist/tests/pi/external-dasein-append.test.js\
+      \ dist/tests/pi/context-view.test.js dist/tests/pi/payload-instructions.test.js\
+      \ dist/tests/pi/stable-memory.test.js dist/tests/live/payload-append.test.js.\n\
+      - Downstream consumers: Wave 2 steps w2a, w2b, w2c, w2d.\n\nRecovery:\n- If\
+      \ any caller outside allowed_paths still references removed exports, update\
+      \ only that uncontested import or report BLOCKED if it collides with w1a."
+    verification: npm run build && node --test dist/tests/pi/payload-append.test.js
+      dist/tests/pi/external-dasein-append.test.js dist/tests/pi/context-view.test.js
+      dist/tests/pi/payload-instructions.test.js dist/tests/pi/stable-memory.test.js
+      dist/tests/live/payload-append.test.js
+    evidence_template: '- Commit: <sha>
+
+      - Files changed: <list>
+
+      - Deleted/moved symbols verified zero remaining prod refs: <grep summary>
+
+      - Targeted checks: <cmd> -> <PASS/FAIL + counts>
+
+      - Gaps/deferred: <none or list>'
+    refs:
+    - docs/PI-1-7-AND-EIGHTH-CLOSURE.md
+    - src/pi/payload.ts
+    - src/pi/projection.ts
+    - src/pi/index.ts
+    - src/index.ts
+    - bench/live/observer.ts
+    - scripts/observe-capacity-recurrence.mjs
+    - tests/pi/payload-append.test.ts
+    - tests/pi/external-dasein-append.test.ts
+    - tests/pi/context-view.test.ts
+    - tests/pi/payload-instructions.test.ts
+    - tests/pi/stable-memory.test.ts
+    - tests/pi/stock-extension.ts
+    - tests/pi/larva.integration.ts
+    - tests/live/payload-append.test.ts
+    agent: software-engineer
+  - id: nunc-pi-1-7-and-eighth-closure.w2a-engine-closure
+    name: 'Wave 2A: Engine Calibration, Cleanup, Validation & Complexity Closure'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ contract-and-simplicity]\n\nConsume the converged 3-pass blind-audit Finding\
+      \ Ledger in docs/PI-1-7-AND-EIGHTH-CLOSURE.md (baseline 28a1fe7) directly without\
+      \ repeating Stage 1 full-repo discovery.\n\nDeliver:\n- [C-C1] src/engine/calibration.ts:\
+      \ Test omissions.length === 0 (not selectedSource === input.active reference\
+      \ identity) for unreduced calibration transfer; bind overflow refusal digests\
+      \ to the effective cleaned projection, non-secret route (baseUrl), and thinking\
+      \ level.\n- [C-C2] src/engine/engine.ts, src/engine/cleanup.ts: Enforce explicit\
+      \ inputLimit/hardOutputLimit CAPACITY precedence over RESPONSE stop-reason checks\
+      \ (including UI cleanup); guard fallbackCandidate with !observations.providerOverflow;\
+      \ carry surviving valid saved cleanup decisions in checkpoint metadata across\
+      \ disabled-cleanup compaction rollover without applying or generating new decisions;\
+      \ enforce final-K dependency consistency on retiring-B summaries (new semantic\
+      \ cleanups may only depend on sources whose post-commit K projection retains\
+      \ relied-upon content).\n- [C-C3] src/engine/cleanup.ts, src/engine/validation.ts,\
+      \ src/engine/request.ts: Format malformed optional toolResultEdits.action safely\
+      \ without throwing on non-primitive objects (e.g. {toString:1}); bound recursion\
+      \ depth in compactInvarDocToc; validate raw untrimmed JSON syntax via JSON.parse\
+      \ in losslessCompactJson; screen local-invalid edits before batch conflict checks\
+      \ so they degrade locally without aborting valid M commits or vetoing unrelated\
+      \ edits; preserve toolCall.argumentsError in maintenance source records; expose\
+      \ interrupted-tool-batch validator.\n- [S-6] src/engine/engine.ts, src/engine/index.ts:\
+      \ Replace linear scans with O(N) Set-based eligible* validation and single-pass\
+      \ compact-for suffix cost/media preflight; populate accounting.organizingTarget\
+      \ using the locked src/engine/types.ts seam.\n\nImplementation Notes (Non-Binding):\n\
+      - Do not modify src/engine/types.ts or src/engine/accounting.ts (locked in w1a);\
+      \ consume exported seams from src/engine/types.ts and src/engine/memory.ts directly.\n\
+      - Extend existing domain tests under tests/engine/*.test.ts; avoid creating\
+      \ patch-named grab-bag test files.\n\nBoundary:\n- Owner: software-engineer;\
+      \ Repo mutations only in isolated worktree; reversible git commit.\n- scope:\n\
+      \  allowed_paths:\n    - src/engine/calibration.ts\n    - src/engine/cleanup.ts\n\
+      \    - src/engine/engine.ts\n    - src/engine/request.ts\n    - src/engine/validation.ts\n\
+      \    - src/engine/index.ts\n    - tests/engine/calibration.test.ts\n    - tests/engine/cleanup.test.ts\n\
+      \    - tests/engine/compact-for.test.ts\n    - tests/engine/consolidation-context.test.ts\n\
+      \    - tests/engine/defaults.test.ts\n    - tests/engine/defaults-source.test.ts\n\
+      \    - tests/engine/elastic-memory.test.ts\n    - tests/engine/lifecycle.test.ts\n\
+      \    - tests/engine/replay-planning.test.ts\n    - tests/engine/retention-target.test.ts\n\
+      \    - tests/engine/runner.test.ts\n    - tests/engine/source.test.ts\n  blocked_paths:\n\
+      \    - plan.yaml\n    - package.json\n    - package-lock.json\n    - tsconfig.json\n\
+      \    - .env*\n    - \"**/auth.json\"\n\nAdmit:\n- Inputs: Wave 1 outputs + docs/PI-1-7-AND-EIGHTH-CLOSURE.md\
+      \ (§1.4.1, §2 Wave 2a).\n- Targeted verification: npm run build && node --test\
+      \ dist/tests/engine/calibration.test.js dist/tests/engine/cleanup.test.js dist/tests/engine/compact-for.test.js\
+      \ dist/tests/engine/consolidation-context.test.js dist/tests/engine/defaults.test.js\
+      \ dist/tests/engine/defaults-source.test.js dist/tests/engine/elastic-memory.test.js\
+      \ dist/tests/engine/lifecycle.test.js dist/tests/engine/replay-planning.test.js\
+      \ dist/tests/engine/retention-target.test.js dist/tests/engine/runner.test.js\
+      \ dist/tests/engine/source.test.js.\n- Downstream consumer: nunc-pi-1-7-and-eighth-closure.eighth-closure-gate.\n\
+      \nRecovery:\n- If an engine seam field is missing from src/engine/types.ts after\
+      \ w1a, stop and report BLOCKED with exact field requirements rather than editing\
+      \ outside allowed_paths."
+    verification: npm run build && node --test dist/tests/engine/calibration.test.js
+      dist/tests/engine/cleanup.test.js dist/tests/engine/compact-for.test.js dist/tests/engine/consolidation-context.test.js
+      dist/tests/engine/defaults.test.js dist/tests/engine/defaults-source.test.js
+      dist/tests/engine/elastic-memory.test.js dist/tests/engine/lifecycle.test.js
+      dist/tests/engine/replay-planning.test.js dist/tests/engine/retention-target.test.js
+      dist/tests/engine/runner.test.js dist/tests/engine/source.test.js
+    evidence_template: '- Commit: <sha>
+
+      - Files changed: <list>
+
+      - Closed items: C-C1, C-C2, C-C3, S-6 (<brief proof>)
+
+      - Targeted checks: <cmd> -> <PASS/FAIL + counts>
+
+      - Gaps/deferred: <none or list>'
+    refs:
+    - docs/PI-1-7-AND-EIGHTH-CLOSURE.md
+    - src/engine/calibration.ts
+    - src/engine/cleanup.ts
+    - src/engine/engine.ts
+    - src/engine/request.ts
+    - src/engine/validation.ts
+    - src/engine/index.ts
+    - tests/engine/calibration.test.ts
+    - tests/engine/cleanup.test.ts
+    - tests/engine/compact-for.test.ts
+    - tests/engine/consolidation-context.test.ts
+    - tests/engine/defaults.test.ts
+    - tests/engine/defaults-source.test.ts
+    - tests/engine/elastic-memory.test.ts
+    - tests/engine/lifecycle.test.ts
+    - tests/engine/replay-planning.test.ts
+    - tests/engine/retention-target.test.ts
+    - tests/engine/runner.test.ts
+    - tests/engine/source.test.ts
+    depends_on:
+    - nunc-pi-1-7-and-eighth-closure.w1a-substrate-sdk-and-packaging
+    - nunc-pi-1-7-and-eighth-closure.w1b-surface-decontamination
+    agent: software-engineer
+  - id: nunc-pi-1-7-and-eighth-closure.w2b-admission-payload-larva
+    name: 'Wave 2B: Admission Routing, Payload Authorization & Real Larva 0.9 Integration'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ contract-and-simplicity]\n\nConsume the converged 3-pass blind-audit Finding\
+      \ Ledger in docs/PI-1-7-AND-EIGHTH-CLOSURE.md (baseline 28a1fe7) directly without\
+      \ repeating Stage 1 full-repo discovery.\n\nDeliver:\n- [C-A3] src/pi/payload.ts:\
+      \ Cover Bedrock (inferenceConfig.maxTokens, toolConfig), Mistral (maxTokens),\
+      \ and Radius (options.maxTokens) in outputCapPaths/categorization/clamp; compute\
+      \ per-field positive input growth independent of output-cap reductions; use\
+      \ Object.hasOwn so added/removed null fields are never skipped; validate coupled\
+      \ Anthropic/Google thinking-budget caps in authorizePayload; authorize Monotone\
+      \ Tool-Declaration Narrowing (tools, config.tools, toolConfig, input[].additional_tools,\
+      \ emptied tool_search_output paired with matching call_id tool_search_call,\
+      \ messages[] system tool defs, failing closed with CONFIG on additions/mutations/conversational\
+      \ edits) and Serializer-Consistent Main System-Instruction Slot Rewrite across\
+      \ Pi 1.4/1.7 (instructions, leading input[] system/developer item, system, systemInstruction,\
+      \ config.systemInstruction) setting snapshot.payloadBound = false on wire divergence.\n\
+      - [C-A4] src/pi/admission.ts: Gate/account pi-virtual selections against the\
+      \ routed physical request model; implement ref-counted per-(ModelRuntime, providerId)\
+      \ multi-session interposer preserving declarative per-model extensionProviders\
+      \ headers and order-independent teardown; guard cache_warming_decision from\
+      \ replaying unprojected/over-budget Context; add mistral/bedrock nativeContextOutput\
+      \ support.\n- [C-A5] src/pi/config.ts, src/pi/admission.ts, src/pi/compat.ts:\
+      \ Propagate SettingsManager load/parse errors as CONFIG; enforce --nunc-config\
+      \ shadowed-settings precedence (validating only memoryTools and toolResultCleanup\
+      \ from settings.json); deduplicate Admission.remember only on full receipt equivalence;\
+      \ reject interrupted unfinished tool batches before transformMessages repair;\
+      \ separate delegate vs local-reject status on non-payload providers.\n- [S-6]\
+      \ src/pi/admission.ts, src/pi/payload.ts: Optimize matchesProjection to O(N)\
+      \ and compute onPayload snapshot in a single pass.\n- [§1.2.3] tests/pi/request-receipts.test.ts,\
+      \ tests/pi/larva.integration.ts, docs/LARVA-PROMPT.md: Add negative oracle to\
+      \ request-receipts.test.ts; upgrade tests/pi/larva.integration.ts for real Larva\
+      \ 0.9 LARVA_HOME + --larva-mode auto + Pi 1.7 Codex input[] instructions, failing\
+      \ closed (non-zero exit) when invoked directly without NUNC_LARVA_EXTENSION;\
+      \ update docs/LARVA-PROMPT.md.\n\nImplementation Notes (Non-Binding):\n- Verify\
+      \ both positive (with NUNC_LARVA_EXTENSION) and negative (without NUNC_LARVA_EXTENSION)\
+      \ behavior of dist/tests/pi/larva.integration.js if /Users/tefx/Projects/larva/dist/pi-extension.js\
+      \ is present; full real Larva integration is also enforced at eighth-closure-gate.\n\
+      - Keep src/pi/payload.ts clean of verification-only append helpers (moved to\
+      \ tests/pi/append-fixture.ts in w1b).\n\nBoundary:\n- Owner: software-engineer;\
+      \ Repo mutations only in isolated worktree; reversible git commit.\n- scope:\n\
+      \  allowed_paths:\n    - src/pi/admission.ts\n    - src/pi/payload.ts\n    -\
+      \ src/pi/config.ts\n    - src/pi/compat.ts\n    - tests/pi/admission.test.ts\n\
+      \    - tests/pi/admission-ownership.test.ts\n    - tests/pi/request-receipts.test.ts\n\
+      \    - tests/pi/payload.test.ts\n    - tests/pi/payload-append.test.ts\n   \
+      \ - tests/pi/payload-google.test.ts\n    - tests/pi/payload-instructions.test.ts\n\
+      \    - tests/pi/larva-prompt.test.ts\n    - tests/pi/larva.integration.ts\n\
+      \    - tests/pi/external-dasein-append.test.ts\n    - tests/pi/defaults-native.test.ts\n\
+      \    - tests/pi/openai-native-migration.test.ts\n    - tests/pi/capacity.test.ts\n\
+      \    - tests/pi/config.test.ts\n    - tests/pi/tool-call-repair.test.ts\n  \
+      \  - docs/LARVA-PROMPT.md\n  blocked_paths:\n    - plan.yaml\n    - package.json\n\
+      \    - package-lock.json\n    - tsconfig.json\n    - .env*\n    - \"**/auth.json\"\
+      \n\nAdmit:\n- Inputs: Wave 1 outputs + docs/PI-1-7-AND-EIGHTH-CLOSURE.md (§1.2,\
+      \ §1.3.1, §1.3.3, §2 Wave 2b).\n- Targeted verification: npm run build && node\
+      \ --test dist/tests/pi/admission.test.js dist/tests/pi/admission-ownership.test.js\
+      \ dist/tests/pi/request-receipts.test.js dist/tests/pi/payload.test.js dist/tests/pi/payload-append.test.js\
+      \ dist/tests/pi/payload-google.test.js dist/tests/pi/payload-instructions.test.js\
+      \ dist/tests/pi/larva-prompt.test.js dist/tests/pi/external-dasein-append.test.js\
+      \ dist/tests/pi/defaults-native.test.js dist/tests/pi/openai-native-migration.test.js\
+      \ dist/tests/pi/capacity.test.js dist/tests/pi/config.test.js dist/tests/pi/tool-call-repair.test.js.\n\
+      - Downstream consumer: nunc-pi-1-7-and-eighth-closure.eighth-closure-gate.\n\
+      \nRecovery:\n- If an external Larva extension path is unavailable during inner-loop\
+      \ execution, verify the fail-closed unset-env exit and record real Larva runtime\
+      \ verification for eighth-closure-gate without weakening assertions."
+    verification: npm run build && node --test dist/tests/pi/admission.test.js dist/tests/pi/admission-ownership.test.js
+      dist/tests/pi/request-receipts.test.js dist/tests/pi/payload.test.js dist/tests/pi/payload-append.test.js
+      dist/tests/pi/payload-google.test.js dist/tests/pi/payload-instructions.test.js
+      dist/tests/pi/larva-prompt.test.js dist/tests/pi/external-dasein-append.test.js
+      dist/tests/pi/defaults-native.test.js dist/tests/pi/openai-native-migration.test.js
+      dist/tests/pi/capacity.test.js dist/tests/pi/config.test.js dist/tests/pi/tool-call-repair.test.js
+    evidence_template: '- Commit: <sha>
+
+      - Files changed: <list>
+
+      - Closed items: C-A3, C-A4, C-A5, S-6, §1.2.3 (<brief proof>)
+
+      - Targeted checks: <cmd> -> <PASS/FAIL + counts>
+
+      - Larva integration negative/positive status: <details>
+
+      - Gaps/deferred: <none or list>'
+    refs:
+    - docs/PI-1-7-AND-EIGHTH-CLOSURE.md
+    - src/pi/admission.ts
+    - src/pi/payload.ts
+    - src/pi/config.ts
+    - src/pi/compat.ts
+    - tests/pi/admission.test.ts
+    - tests/pi/admission-ownership.test.ts
+    - tests/pi/request-receipts.test.ts
+    - tests/pi/payload.test.ts
+    - tests/pi/payload-append.test.ts
+    - tests/pi/payload-google.test.ts
+    - tests/pi/payload-instructions.test.ts
+    - tests/pi/larva-prompt.test.ts
+    - tests/pi/larva.integration.ts
+    - tests/pi/external-dasein-append.test.ts
+    - tests/pi/defaults-native.test.ts
+    - tests/pi/openai-native-migration.test.ts
+    - tests/pi/capacity.test.ts
+    - tests/pi/config.test.ts
+    - tests/pi/tool-call-repair.test.ts
+    - docs/LARVA-PROMPT.md
+    depends_on:
+    - nunc-pi-1-7-and-eighth-closure.w1a-substrate-sdk-and-packaging
+    - nunc-pi-1-7-and-eighth-closure.w1b-surface-decontamination
+    agent: software-engineer
+  - id: nunc-pi-1-7-and-eighth-closure.w2c-isolation-lifecycle-projection
+    name: 'Wave 2C: Multi-Session Isolation, Zero-Disk Unconfirmed Fence & Lifecycle/Projection
+      Closure'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ contract-and-simplicity]\n\nConsume the converged 3-pass blind-audit Finding\
+      \ Ledger in docs/PI-1-7-AND-EIGHTH-CLOSURE.md (baseline 28a1fe7) directly without\
+      \ repeating Stage 1 full-repo discovery.\n\nDeliver:\n- [S-1] src/pi/projection.ts,\
+      \ src/pi/manual.ts, src/index.ts: Delete entryOnDisk and all synchronous JSONL\
+      \ readFileSync scans; unify preLeafId-guarded markUnconfirmed across manual\
+      \ M and calibration appendEntry calls, clearing in O(1) RAM when !manager.getEntry(marked).\n\
+      - [S-4, S-6] src/pi/manual.ts, src/pi/projection.ts: Delegate manual.patch edits\
+      \ and ID allocation to memory.ts pure applyMemoryEdits with own-key-safe added\
+      \ and deriveSlotProvenance (\"__proto__\"); skip deriveSlotProvenance on status-only\
+      \ reads; make deriveSlotProvenance single-pass O(B), Map-index withEffectiveMemory,\
+      \ and share candidate filtering.\n- [C-B1] src/pi/projection.ts, src/pi/index.ts,\
+      \ src/index.ts: Key process-wide memory anchors by (sessionManager, sessionId)\
+      \ with targeted clearMemoryAnchors; bind memorySurface and host-settings unambiguously\
+      \ to their owning session/bus.\n- [C-B2] src/index.ts: Make fixed(ctx) exclude\
+      \ index > 0 compaction entries in buildContextEntries() and deduplicate/filter\
+      \ pi.getActiveTools() against pi.getAllTools().\n- [C-B3] src/index.ts, src/pi/manual.ts:\
+      \ Keep cleanupEnabled reads pure without invalidate() side effects; bind compaction\
+      \ freeze/pendingCompaction/terminal settlement to explicit attemptId; emit mechanical-roll\
+      \ completion warnings only after session_compact confirms ownership; preserve\
+      \ mechanicalFallback across unconfirmed manual entries; isolate post-commit\
+      \ viewOf errors in manual.patch; enforce revisionApplies, media-capability check,\
+      \ and prior uiRunning abort in prepareUiCleanup; check SettingsManager.drainErrors()\
+      \ in getHostSettings; defer navigation reset until switch/fork/tree commits.\n\
+      - [C-B4] src/pi/projection.ts, tests/pi/lifecycle.test.ts, tests/pi/slot-provenance.test.ts,\
+      \ tests/pi/manual-memory.test.ts: Require joint target+sourceRefs native-unit\
+      \ verification in withEffectiveMemory (without ownUnits byte-guess overwrite),\
+      \ toolCall argument digest binding on deduplicate, eligibleUsageEntryIds invalidation\
+      \ on retained-K context_edit, firstKeptEntryId retired-history boundary + bounded/Unicode-consistent\
+      \ searchBranchHistory; update Pi 1.7 _persist rollback tests and bound FIFO\
+      \ opens.\n\nImplementation Notes (Non-Binding):\n- Consume applyMemoryEdits\
+      \ from src/engine/memory.ts (added in w1a) and keep HostSettingsSource/MaintenanceEvent\
+      \ owned by src/pi/index.ts (moved in w1b).\n- Keep Pi 1.4-1.6 dirty-leaf unconfirmed\
+      \ fence unit-tested alongside Pi 1.7 automatic rollback behavior.\n\nBoundary:\n\
+      - Owner: software-engineer; Repo mutations only in isolated worktree; reversible\
+      \ git commit.\n- scope:\n  allowed_paths:\n    - src/index.ts\n    - src/pi/projection.ts\n\
+      \    - src/pi/manual.ts\n    - src/pi/index.ts\n    - tests/pi/lifecycle.test.ts\n\
+      \    - tests/pi/native-lifecycle.test.ts\n    - tests/pi/persistence.test.ts\n\
+      \    - tests/pi/projection.test.ts\n    - tests/pi/projection-binding.test.ts\n\
+      \    - tests/pi/projection-matching.test.ts\n    - tests/pi/manual-memory.test.ts\n\
+      \    - tests/pi/memory-contract.test.ts\n    - tests/pi/active-memory.test.ts\n\
+      \    - tests/pi/stable-memory.test.ts\n    - tests/pi/stable-memory-path.test.ts\n\
+      \    - tests/pi/slot-provenance.test.ts\n    - tests/pi/branch-history.test.ts\n\
+      \    - tests/pi/compaction-owner.test.ts\n    - tests/pi/compact-for.test.ts\n\
+      \    - tests/pi/compact-for-lifecycle.test.ts\n    - tests/pi/cleanup-integration.test.ts\n\
+      \    - tests/pi/cleanup-dedup-binding.test.ts\n    - tests/pi/cleanup-source-binding.test.ts\n\
+      \    - tests/pi/settings-memory-tools.test.ts\n  blocked_paths:\n    - plan.yaml\n\
+      \    - package.json\n    - package-lock.json\n    - tsconfig.json\n    - .env*\n\
+      \    - \"**/auth.json\"\n\nAdmit:\n- Inputs: Wave 1 outputs + docs/PI-1-7-AND-EIGHTH-CLOSURE.md\
+      \ (§1.3, §1.4.1, §2 Wave 2c).\n- Targeted verification: npm run build && node\
+      \ --test dist/tests/pi/lifecycle.test.js dist/tests/pi/native-lifecycle.test.js\
+      \ dist/tests/pi/persistence.test.js dist/tests/pi/projection.test.js dist/tests/pi/projection-binding.test.js\
+      \ dist/tests/pi/projection-matching.test.js dist/tests/pi/manual-memory.test.js\
+      \ dist/tests/pi/memory-contract.test.js dist/tests/pi/active-memory.test.js\
+      \ dist/tests/pi/stable-memory.test.js dist/tests/pi/stable-memory-path.test.js\
+      \ dist/tests/pi/slot-provenance.test.js dist/tests/pi/branch-history.test.js\
+      \ dist/tests/pi/compaction-owner.test.js dist/tests/pi/compact-for.test.js dist/tests/pi/compact-for-lifecycle.test.js\
+      \ dist/tests/pi/cleanup-integration.test.js dist/tests/pi/cleanup-dedup-binding.test.js\
+      \ dist/tests/pi/cleanup-source-binding.test.js dist/tests/pi/settings-memory-tools.test.js.\n\
+      - Downstream consumer: nunc-pi-1-7-and-eighth-closure.eighth-closure-gate.\n\
+      \nRecovery:\n- If an engine helper signature from w1a does not fit manual.patch\
+      \ or projection.ts, stop and report BLOCKED with exact signature mismatch rather\
+      \ than mutating src/engine/*.ts."
+    verification: npm run build && node --test dist/tests/pi/lifecycle.test.js dist/tests/pi/native-lifecycle.test.js
+      dist/tests/pi/persistence.test.js dist/tests/pi/projection.test.js dist/tests/pi/projection-binding.test.js
+      dist/tests/pi/projection-matching.test.js dist/tests/pi/manual-memory.test.js
+      dist/tests/pi/memory-contract.test.js dist/tests/pi/active-memory.test.js dist/tests/pi/stable-memory.test.js
+      dist/tests/pi/stable-memory-path.test.js dist/tests/pi/slot-provenance.test.js
+      dist/tests/pi/branch-history.test.js dist/tests/pi/compaction-owner.test.js
+      dist/tests/pi/compact-for.test.js dist/tests/pi/compact-for-lifecycle.test.js
+      dist/tests/pi/cleanup-integration.test.js dist/tests/pi/cleanup-dedup-binding.test.js
+      dist/tests/pi/cleanup-source-binding.test.js dist/tests/pi/settings-memory-tools.test.js
+    evidence_template: '- Commit: <sha>
+
+      - Files changed: <list>
+
+      - Closed items: S-1, S-4, S-6, C-B1, C-B2, C-B3, C-B4 (<brief proof>)
+
+      - Targeted checks: <cmd> -> <PASS/FAIL + counts>
+
+      - Gaps/deferred: <none or list>'
+    refs:
+    - docs/PI-1-7-AND-EIGHTH-CLOSURE.md
+    - src/index.ts
+    - src/pi/projection.ts
+    - src/pi/manual.ts
+    - src/pi/index.ts
+    - tests/pi/lifecycle.test.ts
+    - tests/pi/native-lifecycle.test.ts
+    - tests/pi/persistence.test.ts
+    - tests/pi/projection.test.ts
+    - tests/pi/projection-binding.test.ts
+    - tests/pi/projection-matching.test.ts
+    - tests/pi/manual-memory.test.ts
+    - tests/pi/memory-contract.test.ts
+    - tests/pi/active-memory.test.ts
+    - tests/pi/stable-memory.test.ts
+    - tests/pi/stable-memory-path.test.ts
+    - tests/pi/slot-provenance.test.ts
+    - tests/pi/branch-history.test.ts
+    - tests/pi/compaction-owner.test.ts
+    - tests/pi/compact-for.test.ts
+    - tests/pi/compact-for-lifecycle.test.ts
+    - tests/pi/cleanup-integration.test.ts
+    - tests/pi/cleanup-dedup-binding.test.ts
+    - tests/pi/cleanup-source-binding.test.ts
+    - tests/pi/settings-memory-tools.test.ts
+    depends_on:
+    - nunc-pi-1-7-and-eighth-closure.w1a-substrate-sdk-and-packaging
+    - nunc-pi-1-7-and-eighth-closure.w1b-surface-decontamination
+    agent: software-engineer
+  - id: nunc-pi-1-7-and-eighth-closure.w2d-context-tui-and-ci
+    name: 'Wave 2D: Context Reporting, TUI Overlay, CI Check Parity & Docs Closure'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ contract-and-simplicity]\n\nConsume the converged 3-pass blind-audit Finding\
+      \ Ledger in docs/PI-1-7-AND-EIGHTH-CLOSURE.md (baseline 28a1fe7) directly without\
+      \ repeating Stage 1 full-repo discovery.\n\nDeliver:\n- [C-D1] src/ui/{overlay,index,context-tree}.ts:\
+      \ Render non-SGR source control sequences inert in TUI previews; make NuncUi.shutdown()\
+      \ settle open ctx.ui.custom promises via idempotent done(); guarantee >= 1 visible\
+      \ selectable row on a 10-row viewport even with an error banner; anchor Context\
+      \ message focus to stable entryId:messageIndex IDs across sync(); distinguish\
+      \ unconfirmed vs occupied messages and report explicit candidate/limit token\
+      \ counts on budget rejection in overlay.save.\n- [C-D2] src/pi/context.ts, src/ui/status.ts:\
+      \ Guard captureSentCut on outcome === \"delegate\"; track early pre-beginMaintenance\
+      \ policy failures in entry-bound lastMaintenance; separate organizingTarget\
+      \ from memoryLimit and pending/failed candidates from saved checkpoints in status.ts;\
+      \ attribute unchanged isNuncCarrier messages to M in Last main even after hook\
+      \ appends while reconciling mid-transcript system/tool delta tokens and labeling\
+      \ memoryIndex coordinate spaces explicitly; surface persisted vs applied vs\
+      \ unavailable cleanup counts/reasons; bind contextSurface unambiguously.\n-\
+      \ [S-6] src/pi/context.ts, src/ui/{index,overlay,context-tree}.ts: Use O(M +\
+      \ A) indexed tool associations (including Before frozen view) and share a single-read\
+      \ snapshot across footer and open overlay.\n- [C-D3] scripts/{check,observe-ui,ime-fixture}.mjs,\
+      \ .github/workflows/{ci,publish}.yml, docs/{DEVELOPMENT,UI,ENGINE}.md, tests/pi/ui-cleanup-update.test.ts:\
+      \ Add portable ci selection to scripts/check.mjs (all engine tests, portable\
+      \ pi tests excluding queue.test.ts on Node <26.7.0 and larva.integration.ts\
+      \ only when NUNC_LARVA_EXTENSION is unset, POSIX path normalization, unpacked\
+      \ npm pack tarball smoke + missing-policies negative control); update ci.yml\
+      \ and publish.yml to run check:ci without redundant triple builds; bound FIFO\
+      \ open in ui-cleanup-update.test.ts; use fresh-frame marks in observe-ui.mjs/ime-fixture.mjs;\
+      \ update docs.\n\nImplementation Notes (Non-Binding):\n- Consume accounting.organizingTarget\
+      \ and locked cleanup summary types from src/engine/types.ts (locked in w1a).\n\
+      - Keep inner-loop verification fast via targeted node --test plus script syntax/targeted\
+      \ checks; leave full node scripts/check.mjs all for eighth-closure-gate.\n\n\
+      Boundary:\n- Owner: frontend-engineer; Repo mutations only in isolated worktree;\
+      \ reversible git commit.\n- scope:\n  allowed_paths:\n    - src/pi/context.ts\n\
+      \    - src/ui/context-tree.ts\n    - src/ui/index.ts\n    - src/ui/overlay.ts\n\
+      \    - src/ui/status.ts\n    - scripts/check.mjs\n    - scripts/observe-ui.mjs\n\
+      \    - scripts/ime-fixture.mjs\n    - .github/workflows/ci.yml\n    - .github/workflows/publish.yml\n\
+      \    - docs/DEVELOPMENT.md\n    - docs/UI.md\n    - docs/ENGINE.md\n    - tests/pi/context-view.test.ts\n\
+      \    - tests/pi/overlay.test.ts\n    - tests/pi/overlay-contract.test.ts\n \
+      \   - tests/pi/ui-panel.test.ts\n    - tests/pi/ui-cleanup-update.test.ts\n\
+      \    - tests/pi/footer.test.ts\n    - tests/pi/reporting.test.ts\n    - tests/pi/ime-fixture.test.ts\n\
+      \    - tests/pi/queue.test.ts\n    - tests/pi/retention-target.test.ts\n  blocked_paths:\n\
+      \    - plan.yaml\n    - package.json\n    - package-lock.json\n    - tsconfig.json\n\
+      \    - .env*\n    - \"**/auth.json\"\n\nAdmit:\n- Inputs: Wave 1 outputs + docs/PI-1-7-AND-EIGHTH-CLOSURE.md\
+      \ (§1.1.3, §1.4.2, §2 Wave 2d).\n- Targeted verification: npm run build && node\
+      \ --test dist/tests/pi/context-view.test.js dist/tests/pi/overlay.test.js dist/tests/pi/overlay-contract.test.js\
+      \ dist/tests/pi/ui-panel.test.js dist/tests/pi/ui-cleanup-update.test.js dist/tests/pi/footer.test.js\
+      \ dist/tests/pi/reporting.test.js dist/tests/pi/ime-fixture.test.js dist/tests/pi/retention-target.test.js.\n\
+      - Downstream consumer: nunc-pi-1-7-and-eighth-closure.eighth-closure-gate.\n\
+      \nRecovery:\n- If any required context/UI contract field is absent from src/engine/types.ts\
+      \ or src/pi/projection.ts exports, stop and report BLOCKED with exact field\
+      \ gap rather than editing outside allowed_paths."
+    verification: npm run build && node --test dist/tests/pi/context-view.test.js
+      dist/tests/pi/overlay.test.js dist/tests/pi/overlay-contract.test.js dist/tests/pi/ui-panel.test.js
+      dist/tests/pi/ui-cleanup-update.test.js dist/tests/pi/footer.test.js dist/tests/pi/reporting.test.js
+      dist/tests/pi/ime-fixture.test.js dist/tests/pi/retention-target.test.js
+    evidence_template: '- Commit: <sha>
+
+      - Files changed: <list>
+
+      - Closed items: C-D1, C-D2, C-D3, S-6 (<brief proof>)
+
+      - Targeted checks: <cmd> -> <PASS/FAIL + counts>
+
+      - CI & packaging check script verified: <summary>
+
+      - Gaps/deferred: <none or list>'
+    refs:
+    - docs/PI-1-7-AND-EIGHTH-CLOSURE.md
+    - src/pi/context.ts
+    - src/ui/context-tree.ts
+    - src/ui/index.ts
+    - src/ui/overlay.ts
+    - src/ui/status.ts
+    - scripts/check.mjs
+    - scripts/observe-ui.mjs
+    - scripts/ime-fixture.mjs
+    - .github/workflows/ci.yml
+    - .github/workflows/publish.yml
+    - docs/DEVELOPMENT.md
+    - docs/UI.md
+    - docs/ENGINE.md
+    - tests/pi/context-view.test.ts
+    - tests/pi/overlay.test.ts
+    - tests/pi/overlay-contract.test.ts
+    - tests/pi/ui-panel.test.ts
+    - tests/pi/ui-cleanup-update.test.ts
+    - tests/pi/footer.test.ts
+    - tests/pi/reporting.test.ts
+    - tests/pi/ime-fixture.test.ts
+    - tests/pi/queue.test.ts
+    - tests/pi/retention-target.test.ts
+    depends_on:
+    - nunc-pi-1-7-and-eighth-closure.w1a-substrate-sdk-and-packaging
+    - nunc-pi-1-7-and-eighth-closure.w1b-surface-decontamination
+    agent: frontend-engineer
+  - id: nunc-pi-1-7-and-eighth-closure.eighth-closure-gate
+    name: 'Terminal FULL Gate: Pi 1.7, Multi-Session Isolation, Tarball & Real Larva
+      0.9 Closure'
+    status: pending
+    description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nTerminal\
+      \ read-only FULL phase gate for nunc-pi-1-7-and-eighth-closure against docs/PI-1-7-AND-EIGHTH-CLOSURE.md\
+      \ (converged 3-pass blind-audit Delivery Spec on baseline 28a1fe7). Do not repeat\
+      \ Stage 1 full-repo discovery; audit integrated git diff 28a1fe7..HEAD and execute\
+      \ full end-to-end consolidation verification.\n\nDeliver:\n- Verify every MUST\
+      \ postcondition across §1.1–§1.4 of docs/PI-1-7-AND-EIGHTH-CLOSURE.md on the\
+      \ integrated HEAD (including cross-wave seam integrity between Wave 1 and Wave\
+      \ 2A/2B/2C/2D, absence of shipped .js.map/test-helper contamination in packed\
+      \ tarball, zero entryOnDisk/readFileSync scans, real Consumer(Producer(x)) closed-loop\
+      \ seams, and valid Larva 0.9 integration).\n- Execute and record receipts for:\n\
+      \  1. node scripts/check.mjs ci (including unpacked npm pack tarball smoke +\
+      \ missing-policies negative control);\n  2. Real Larva 0.9 joint verification:\
+      \ NUNC_LARVA_EXTENSION=/Users/tefx/Projects/larva/dist/pi-extension.js node\
+      \ --test dist/tests/pi/larva.integration.js (0 skipped, 0 failed) plus direct\
+      \ unset-env fail-closed negative check;\n  3. Full suite: node scripts/check.mjs\
+      \ all on tefx-mbp-personal.\n- Emit gate.report.v2 with verdict (PASS / FAIL)\
+      \ and exact defect classification (UNCLOSED_ORIGINAL / REPAIR_REGRESSION / MISSED_IN_SCOPE)\
+      \ if any blocker remains.\n\nBoundary:\n- Owner: gate-reviewer; strictly read-only\
+      \ (no_repo_change); no repository mutations or git writes.\n- scope:\n  allowed_paths:\
+      \ []\n  blocked_paths:\n    - \"**/*\"\n\nAdmit:\n- Inputs: Integrated commits\
+      \ from w1a, w1b, w2a, w2b, w2c, w2d; docs/PI-1-7-AND-EIGHTH-CLOSURE.md.\n- Verification\
+      \ commands: node scripts/check.mjs ci; NUNC_LARVA_EXTENSION=/Users/tefx/Projects/larva/dist/pi-extension.js\
+      \ node --test dist/tests/pi/larva.integration.js; node scripts/check.mjs all.\n\
+      \nRecovery:\n- On any test failure, skipped Larva integration test, tarball\
+      \ contamination, or unclosed spec obligation, fail the gate with exact reproduction\
+      \ receipts so the orchestrator routes a bounded repair step before DELTA re-verification."
+    verification: node scripts/check.mjs ci && NUNC_LARVA_EXTENSION=/Users/tefx/Projects/larva/dist/pi-extension.js
+      node --test dist/tests/pi/larva.integration.js && node scripts/check.mjs all
+    evidence_template: '- Verdict: <PASS | FAIL>
+
+      - Reviewed range: 28a1fe7f18a819df799fc5bc11754d066c98bfa1..<HEAD>
+
+      - check.mjs ci (incl. unpacked npm pack smoke + missing-policies negative control):
+      <PASS/FAIL + summary>
+
+      - Real Larva 0.9 integration (NUNC_LARVA_EXTENSION=...): <PASS/FAIL, passed/skipped/failed
+      counts> + unset-env non-zero exit verified (<yes/no>)
+
+      - Full suite (node scripts/check.mjs all on tefx-mbp-personal): <PASS/FAIL +
+      summary>
+
+      - Blockers: <none or list>'
+    refs:
+    - docs/PI-1-7-AND-EIGHTH-CLOSURE.md
+    - package.json
+    - scripts/check.mjs
+    - scripts/bundle.mjs
+    - tests/pi/larva.integration.ts
+    depends_on:
+    - nunc-pi-1-7-and-eighth-closure.w2a-engine-closure
+    - nunc-pi-1-7-and-eighth-closure.w2b-admission-payload-larva
+    - nunc-pi-1-7-and-eighth-closure.w2c-isolation-lifecycle-projection
+    - nunc-pi-1-7-and-eighth-closure.w2d-context-tui-and-ci
+    agent: gate-reviewer
