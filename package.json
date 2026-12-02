@@ -1,6 +1,6 @@
 {
   "name": "pi-nunc",
-  "version": "0.3.5",
+  "version": "0.3.6",
   "description": "In-session rolling context and working memory extension for Pi.",
   "keywords": [
     "pi-package",
