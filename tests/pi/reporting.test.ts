@@ -7,8 +7,9 @@ import { engineConfig } from "../../src/pi/config.js";
 import { budgetLines, capLabel, detailsLines, DIAGNOSTIC_LIMIT, maintenanceLines, quantity } from "../../src/ui/status.js";
 import { NuncUi } from "../../src/ui/index.js";
 import { model } from "../engine/fixtures.js";
-import { fauxAssistantMessage } from "@earendil-works/pi-ai";
-import { assertOnlyCalibrationAppend, fixture, memoryPatch, preparedSurface, surfacePort as port } from "./fixtures.js";
+import { fauxAssistantMessage, type Model, type Provider } from "@earendil-works/pi-ai";
+import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
+import { assertOnlyCalibrationAppend, fixture, memoryPatch, preparedSurface, responsesSSE, surfacePort as port } from "./fixtures.js";
 
 
 test("non-TUI bare /nunc equals /nunc details from ContextSurface; status is unknown; reports do not consume diagnostics", async t => {
@@ -60,6 +61,52 @@ test("non-TUI bare /nunc equals /nunc details from ContextSurface; status is unk
   assert.equal(f.faux.state.callCount, calls);
   assert.deepEqual(f.runtime.session.sessionManager.getEntries(), saved);
   assert.equal(reports.length, beforeReports + 2);
+});
+
+test("last main reports native payload growth without attributing it to transcript blocks", async t => {
+  const openai = openaiProvider();
+  const catalog = openai.getModels().find(candidate => candidate.id === "gpt-4.1");
+  assert(catalog);
+  let sends = 0;
+  const fetch: typeof globalThis.fetch = async () => {
+    sends++;
+    return responsesSSE(catalog.id, "Controlled native response.");
+  };
+  const bound = { apiKey: "offline-fixture-key", fetch, maxRetries: 0 as const };
+  const provider: Provider = {
+    ...openai,
+    streamSimple: (model, context, options) => openai.streamSimple(model as Model<"openai-responses">, context, { ...options, ...bound }),
+    stream: (model, context, options) => openai.stream(model as Model<"openai-responses">, context, { ...options, ...bound } as Parameters<typeof openai.stream>[2]),
+  };
+  let addMetadata = true;
+  const h = await preparedSurface(t, { config: { budget: { inputLimit: 8000 } }, extras: [{ name: "payload-metadata", factory(pi) {
+    pi.on("before_provider_request", event => {
+      if (addMetadata) return { ...(event.payload as Record<string, unknown>), metadata: { note: "x".repeat(500) } };
+    });
+  } }] });
+  new ModelRegistry(h.f.modelRuntime).registerProvider(provider);
+  await h.f.modelRuntime.setRuntimeApiKey("openai", bound.apiKey);
+  await h.f.runtime.session.setModel(catalog);
+  await h.f.runtime.session.prompt("Native payload with metadata");
+  assert.equal(sends, 1);
+  const view = h.context().read(h.ctx());
+  const last = view.lastMain;
+  assert(last?.outcome === "delegate" && last.inputTokens !== undefined && last.layout.heuristic.tokens !== null);
+  const charge = last.inputTokens - last.layout.heuristic.tokens - (last.initialMetadataTokens ?? 0);
+  assert(charge > 0);
+  assert.deepEqual(last.payload, { mode: "replacement", categories: ["metadata"], chargedGrowthTokens: charge, unallocatedOverheadTokens: charge });
+  assert.equal(Object.hasOwn(last, "hostPromptMatchesRequest"), false);
+  assert.equal(Object.hasOwn(last, "resolution"), false);
+  assert.equal(Object.hasOwn(last, "resolutionDetail"), false);
+  const report = detailsLines({ view, diagnostics: [] });
+  assert.match(report, /Scope: last-main · delegate/);
+  assert.match(report, /Delegate is not HTTP success\./);
+  assert.doesNotMatch(report, /Resolution:/);
+
+  addMetadata = false;
+  await h.f.runtime.session.prompt("Unchanged native payload");
+  assert.equal(sends, 2);
+  assert.deepEqual(h.context().read(h.ctx()).lastMain?.payload, { mode: "identity", categories: [] });
 });
 
 test("provider rejection reaches maintenance events and /nunc details without another model call", async t => {

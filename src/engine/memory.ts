@@ -1,6 +1,6 @@
 import type { Message } from "@earendil-works/pi-ai";
 import type { Memory, MechanicalFallbackInfo, RequiredObservation, Slot, ToolResultEdit } from "./types.js";
-import { EngineError, freezeCopy, integer, keys, nonempty, record, requireThat, validateMemory } from "./validation.js";
+import { EngineError, integer, keys, nonempty, record, requireThat, validateMemory } from "./validation.js";
 
 export function emptyMemory(): Memory { return { version: 1, slots: [], nextId: 1 }; }
 export function isMemoryUnchanged(before: Memory, after: Memory): boolean {
@@ -45,7 +45,16 @@ export interface PatchResult {
   retainedKeys: Set<string>;
   patch: Patch;
 }
-export const PATCH_RESPONSE_JSON_SCHEMA = freezeCopy({
+// Freeze the constant schema in place once; no copy of runtime request data.
+function freezeSchema<T>(value: T): T {
+  if (value !== null && typeof value === "object") {
+    for (const child of Object.values(value)) freezeSchema(child);
+    Object.freeze(value);
+  }
+  return value;
+}
+
+export const PATCH_RESPONSE_JSON_SCHEMA = freezeSchema({
   "type": "object",
   "additionalProperties": false,
   "required": [

@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import { semanticEvidence } from "../../bench/live/scenarios.js";
 import assert from "node:assert/strict";
+import type { Context } from "@earendil-works/pi-ai";
 import { legalCuts, mainContext, maintain, validateInterruptedToolBatch } from "../../src/engine/index.js";
 import { reduceToolBodies } from "../../src/engine/request.js";
 import { chooseCut, messageTokens } from "../../src/engine/accounting.js";
@@ -208,14 +209,25 @@ test("supported native images remain real blocks associated with their source; n
   const source = await input(); source.config.imageTokens = 1200;
   const image = { type: "image" as const, data: "aGVsbG8=", mimeType: "image/png" };
   source.active[2]!.messages = [{ role: "user", content: [{ type: "text", text: "What changed here?" }, image], timestamp: 0 }];
+  const { signal, ...snapshot } = source;
+  const before = structuredClone(snapshot);
+  let dispatched: { context: Context; before: Context } | undefined;
   const result = await maintain(source, async request => {
     assert(request.context.messages[0]);
     const content = request.context.messages[0].content; assert(Array.isArray(content));
     assert.deepEqual(content.filter(b => b.type === "image"), [image]);
-    return answer(noChange, request.model);
+    dispatched = { context: request.context, before: structuredClone(request.context) };
+    return answer({ ...noChange, add: [{ key: "note", text: "Image remains in K" }], priority: ["note"] }, request.model);
   });
   assert(result.ok, result.ok ? "" : result.message);
+  const { signal: afterSignal, ...after } = source;
+  assert.deepEqual(after, before);
+  assert.equal(afterSignal, signal);
+  assert(dispatched);
+  assert.deepEqual(dispatched.context, dispatched.before);
+  assert.deepEqual(result.candidate.memory.slots, [{ id: "s1", text: "Image remains in K" }]);
   assert.deepEqual(result.candidate.kept.at(-1)!.messages, source.active[2]!.messages);
+  assert.notEqual(result.candidate.kept.at(-1)!.messages[0], source.active[2]!.messages[0]);
   delete source.config.imageTokens;
   const noBudget = await maintain(source, responder()); assert(noBudget.ok, noBudget.ok ? "" : noBudget.message);
   assert.deepEqual(noBudget.candidate.kept.at(-1)!.messages, source.active[2]!.messages);

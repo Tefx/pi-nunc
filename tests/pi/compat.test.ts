@@ -17,13 +17,13 @@ import { normalizeContext, type Message, type ToolCall, type TextContent, type I
 import { answer, usage } from "../engine/fixtures.js";
 import { fixture } from "./fixtures.js";
 
-test("stable1.x minor and patch updates pass without release-specific changes", () => {
-  assert.equal(SUPPORTED_PI_RANGE, "^1.0.3");
-  for (const version of ["1.0.3", "1.0.4", "1.0.97", "1.1.0", "1.2.8", "1.99.0", "1.1.0+build.007", VERSION]) {
+test("stable Pi 1.7.0 and later 1.x versions pass without release-specific changes", () => {
+  assert.equal(SUPPORTED_PI_RANGE, "^1.7.0");
+  for (const version of ["1.7.0", "1.7.1", "1.8.0", "1.99.0", "1.7.0+build.007", VERSION]) {
     assert.equal(isSupportedPiVersion(version), true, version);
     assert.doesNotThrow(() => assertSupportedPiVersion(version));
   }
-  for (const version of [undefined, 1, "", "0.99.0", "1.0.2", "2.0.0", "1.1.0-beta.1", "1.1", "v1.1.0", "1.01.0", "1.0.03", "1.1.0+", "1.1.0\n", "1.1.0\r", "1.9007199254740992.0"]) {
+  for (const version of [undefined, 1, "", "0.99.0", "1.0.3", "1.6.999", "2.0.0", "1.7.0-beta.1", "1.7", "v1.7.0", "1.07.0", "1.7.03", "1.7.0+", "1.7.0\n", "1.7.0\r", "1.9007199254740992.0"]) {
     assert.equal(isSupportedPiVersion(version), false, String(version));
     assert.throws(() => assertSupportedPiVersion(version), (e: unknown) => e instanceof EngineError && e.code === "CONFIG");
   }

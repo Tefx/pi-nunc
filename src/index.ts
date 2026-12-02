@@ -402,10 +402,7 @@ export default function nunc(pi: ExtensionAPI): void {
       contextView.observeAdmission(event);
     }
     if (event.observation.kind === "main" && event.observation.outcome === "reject") {
-      const detail = event.observation.resolution && (event.observation.resolution === "unavailable" || event.observation.resolution === "protocol-error")
-        ? ` (${event.observation.resolution}${event.observation.resolutionDetail ? `: ${event.observation.resolutionDetail}` : ""})`
-        : "";
-      ui.noteDiagnostic("warning", `Admission ${event.observation.code ?? "reject"}${detail}`);
+      ui.noteDiagnostic("warning", `Admission ${event.observation.code ?? "reject"}`);
     } else if (event.observation.kind === "main" && event.observation.outcome === "delegate" && !headroomWarned && !runwayWarned) {
       ui.recover();
     }
@@ -681,7 +678,6 @@ export default function nunc(pi: ExtensionAPI): void {
       const editedSource = branch.slice(branch.findIndex(entry => entry.id === binding.leafId) + 1)
         .some(entry => entry.type === "context_edit" && sourceEntryIds.has(entry.targetId));
       const sourceUnchanged = !editedSource && revisionApplies(sourceRevision, manager.getSessionId(), manager.getLeafId(), currentEntries, branch) &&
-        isDeepStrictEqual(currentProjection.active.slice(0, projected.active.length), projected.active) &&
         isDeepStrictEqual({ ...currentProjection, active: [] }, { ...projected, active: [] });
       if (sessionUnconfirmed(manager)) throw new EngineError("CANCELLED", "Resource /reload does not reread the session file; resume or switchSession this file before writing");
       if (controller.signal.aborted || event.signal.aborted || String(generation) !== binding.generation ||

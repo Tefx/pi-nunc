@@ -15978,7 +15978,7 @@ phases:
       Verified 104/104 targeted tests and check.mjs ci (936 passed, 0 failed, 2 skipped).
 - id: nunc-ninth-substrate-debloat-closure
   name: Ninth Substrate De-Bloat & Native Pi 1.7 Closure
-  status: pending
+  status: done
   gate: All 5 implementation steps merged cleanly; git diff --shortstat 4e129be..HEAD
     -- src/ shows >= 900 net lines deleted with all docs/NINTH-SUBSTRATE-DEBLOAT-CLOSURE.md
     [Π↓-1]..[Π↓-7] contractions closed and §1.5 protected substrates intact; node
@@ -16018,7 +16018,7 @@ phases:
   - id: nunc-ninth-substrate-debloat-closure.w1a-engine-cleanup-and-substrate
     name: 'Wave 1a: Engine Mechanical Cleanup & Cooperative Substrate De-Bloat ([Π↓-2],
       [Π↓-7a])'
-    status: pending
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ contract-and-simplicity]\n\nConsume the converged audit ledger at docs/NINTH-SUBSTRATE-DEBLOAT-CLOSURE.md\
       \ (§1.3 `[Π↓-2]` and §1.4.3 `[Π↓-7a]`) directly without repeating Stage 1 discovery.\n\
@@ -16093,10 +16093,21 @@ phases:
     - docs/ENGINE.md
     - docs/TOOL-RESULT-CLEANUP.md
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-02T18:05:51.475090Z'
+    done_at: '2026-12-02T18:15:29.353847+00:00'
+    evidence: Rebased 429dd1b onto main and fast-forwarded; worktree and branch vectl/w1a-engine-cleanup-and-substrate
+      removed. Closed [Π↓-2] (deleted compactInvarDocToc, launch-boilerplate stripping,
+      and active compact_toc/strip_boilerplate emission from src/engine/cleanup.ts
+      and src/engine/index.ts while keeping persisted literal compatibility) and [Π↓-7a]
+      (removed recursive freezeCopy deep-cloning/freezing and transcript-wide JSON.stringify
+      in src/engine/{engine,memory,validation}.ts; simplified transientTransportError
+      in src/engine/pi-model.ts). Verified npm run build, 132/132 targeted tests,
+      and 303/303 across all 18 engine test files.
   - id: nunc-ninth-substrate-debloat-closure.w1b-projection-history-and-fastpath
     name: 'Wave 1b: Projection Branch-History Snippet & Fast-Path De-Bloat ([Π↓-6],
       [Π↓-7c])'
-    status: pending
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ contract-and-simplicity]\n\nConsume the converged audit ledger at docs/NINTH-SUBSTRATE-DEBLOAT-CLOSURE.md\
       \ (§1.4.2 `[Π↓-6]` and §1.4.3 `[Π↓-7c]`) directly without repeating Stage 1\
@@ -16163,9 +16174,18 @@ phases:
     - docs/NINTH-SUBSTRATE-DEBLOAT-CLOSURE.md
     - src/pi/projection.ts
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-02T18:05:51.475344Z'
+    done_at: '2026-12-02T18:14:10.769808+00:00'
+    evidence: Rebased efe6d32 onto main and fast-forwarded; worktree and branch vectl/w1b-projection-history-and-fastpath
+      removed. Closed [Π↓-6] (deleted historyClusters, historyWindow, exactTerms from
+      src/pi/projection.ts; replaced with case-insensitive deduplicated query-word
+      substring ranking and <=1200 UTF-16 surrogate-safe snippet) and [Π↓-7c] (O(N)
+      unmutated-reference fast path in withEffectiveMemory). npm run build and 75
+      tests (58 targeted + 17 cleanup-binding/slot-provenance) passed.
   - id: nunc-ninth-substrate-debloat-closure.w1c-host-settings-seam
     name: 'Wave 1c: Stateless Host Settings Seam Contraction ([Π↓-5])'
-    status: pending
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ contract-and-simplicity]\n\nConsume the converged audit ledger at docs/NINTH-SUBSTRATE-DEBLOAT-CLOSURE.md\
       \ (§1.4.1 `[Π↓-5]`) directly without repeating Stage 1 discovery.\n\nDeliver:\n\
@@ -16222,9 +16242,18 @@ phases:
     - src/pi/index.ts
     - docs/PI.md
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-02T18:05:51.475440Z'
+    done_at: '2026-12-02T18:09:43.107958+00:00'
+    evidence: 'Merged 7cc4135 onto main; worktree and branch vectl/w1c-host-settings-seam
+      removed. Closed [Π↓-5]: deleted failedSettings/activeReload/reloading WeakMaps,
+      replaceFailures, drainHostSettingsErrors, checkHostSettingsErrors, and reloadHostSettings
+      from src/pi/index.ts; bindHostSettings is now a minimal stateless event-bus
+      binding reading directly from SettingsManager. Updated docs/PI.md and tests/pi/settings-memory-tools.test.ts;
+      npm run build and 131 tests across settings/lifecycle suites passed.'
   - id: nunc-ninth-substrate-debloat-closure.w1d-consumer-context-ui-and-index
     name: 'Wave 1d: Consumer Context, UI & Index Contraction ([Π↓-7b] + Wave-2 Unblock)'
-    status: pending
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ contract-and-simplicity]\n\nConsume the converged audit ledger at docs/NINTH-SUBSTRATE-DEBLOAT-CLOSURE.md\
       \ (§1.1, §1.2.1, and §1.4.3 `[Π↓-7b]`) directly without repeating Stage 1 discovery.\n\
@@ -16302,10 +16331,20 @@ phases:
     - src/ui/context-tree.ts
     - docs/UI.md
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-02T18:05:51.475527Z'
+    done_at: '2026-12-02T18:14:00.284382+00:00'
+    evidence: Rebased 59d2eef onto main and fast-forwarded; worktree and branch vectl/w1d-consumer-context-ui-and-index
+      removed. Removed runtime reads/UI display for resolution, resolutionDetail,
+      hostPromptMatchesRequest, and last-user-text-append fields across src/index.ts,
+      src/pi/context.ts, src/ui/status.ts, and src/ui/context-tree.ts (preserving
+      temporary type-only bridge on LastMainContext/LastMainPayload for Wave 2); removed
+      redundant post-await active deep-equal in src/index.ts ([Π↓-7b]); updated reporting/ui-panel/overlay-contract
+      tests and docs/UI.md. npm run build and 46/46 targeted tests passed.
   - id: nunc-ninth-substrate-debloat-closure.w2-payload-admission-and-larva-debloat
     name: 'Wave 2: Payload Firewall, Native Pi 1.7 Admission & Header De-Bloat ([Π↓-1],
       [Π↓-3], [Π↓-4])'
-    status: pending
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ contract-and-simplicity]\n\nConsume the converged audit ledger at docs/NINTH-SUBSTRATE-DEBLOAT-CLOSURE.md\
       \ (§1.1 `[Π↓-1]`, §1.2.1 `[Π↓-3]`, §1.2.2 `[Π↓-4]`) directly without repeating\
@@ -16423,9 +16462,25 @@ phases:
     depends_on:
     - nunc-ninth-substrate-debloat-closure.w1d-consumer-context-ui-and-index
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-02T18:14:20.748574Z'
+    done_at: '2026-12-02T18:34:55.588208+00:00'
+    evidence: 'Rebased f96242a onto main and fast-forwarded; worktree and branch vectl/w2-payload-admission-and-larva-debloat
+      removed. Closed [Π↓-1] (contracted src/pi/payload.ts main checks to O(1) serialized
+      JSON token growth, stream/model, authorizedOutput/thinking-budget bounds, image
+      capability, and payloadBound while preserving maintenance invariance), [Π↓-3]
+      (raised SUPPORTED_PI_RANGE to ^1.7.0, deleted larva:resolve-system-prompt:v1
+      RPC, hostPromptMatchesRequest, mid-transcript SystemMessage flattening, and
+      temporary LastMainContext/LastMainPayload type bridge; retired docs/LARVA-PROMPT.md;
+      deleted tests/pi/larva-prompt.test.ts), and [Π↓-4] (replaced declarativeHeaders
+      shadow ModelRuntime.create + InMemoryCredentialStore with direct literal/process.env
+      resolver). Focused suite: 117 passed, 0 failed, 2 optional Dasein skips; real
+      Larva 0.9.0 / Pi 1.7.0 integration: 11 passed, 0 skipped. Remaining out-of-scope
+      fixture tests/pi/overlay.test.ts:623 (`transform` on LastMainPayload) queued
+      for cleanup before ninth-debloat-gate.'
   - id: nunc-ninth-substrate-debloat-closure.ninth-debloat-gate
     name: 'Terminal Gate: Ninth Substrate De-Bloat & Native Pi 1.7 Acceptance'
-    status: pending
+    status: done
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nTerminal\
       \ read-only FULL acceptance gate for phase `nunc-ninth-substrate-debloat-closure`\
       \ against `docs/NINTH-SUBSTRATE-DEBLOAT-CLOSURE.md` (baseline `4e129bed899c1cec008b58c83a7124b593e955c8`).\n\
@@ -16489,4 +16544,285 @@ phases:
     - nunc-ninth-substrate-debloat-closure.w1b-projection-history-and-fastpath
     - nunc-ninth-substrate-debloat-closure.w1c-host-settings-seam
     - nunc-ninth-substrate-debloat-closure.w2-payload-admission-and-larva-debloat
+    - nunc-ninth-substrate-debloat-closure.repair-pi-payload-and-headers
+    - nunc-ninth-substrate-debloat-closure.repair-engine-cleanup-detach
+    - nunc-ninth-substrate-debloat-closure.repair-declarative-header-override
+    - nunc-ninth-substrate-debloat-closure.pivot-declarative-headers-own-env
     agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2026-12-02T20:18:09.964436Z'
+    done_at: '2026-12-02T20:21:39.229116+00:00'
+    evidence: '## Gate Report (gate.report.v2)
+
+      - Verdict: PASS (`DELTA` at `git:496f9fbe22b9f29ccd25270a2e0dd1e24bbfabd7`;
+      validator `valid: true, binding_checked: true, evidence_disposition: POSITIVE_GATE_EVIDENCE`,
+      `/tmp/nunc-ninth-gate-delta3-report.json`)
+
+      - Net `src/` LOC delta (`git diff --shortstat 4e129be..HEAD -- src/`): `15 files
+      changed, 404 insertions(+), 1356 deletions(-)` (**952 net lines deleted**, `>=
+      900`)
+
+      - Independent header probes (`NINTH-02` + `NINTH-02-LITERAL`): 74 passed, 0
+      failed, 0 skipped
+
+      - Admission + request receipts: 61 passed, 0 failed, 0 skipped
+
+      - `env -u NODE_OPTIONS node scripts/check.mjs ci` (incl. unpacked `npm pack`
+      smoke + missing-`policies/default.md` negative control): 858 passed, 0 failed,
+      2 optional Dasein skips
+
+      - `env -u NODE_OPTIONS NUNC_LARVA_EXTENSION=/Users/tefx/Projects/larva/dist/pi-extension.js
+      node --test dist/tests/pi/larva.integration.js`: 11 passed, 0 failed, 0 skipped
+
+      - `env -u NODE_OPTIONS node scripts/check.mjs all` (`tefx-mbp-personal`, reused
+      from `c9bda97`): 1,174 passed, 0 failed, 2 optional Dasein skips (PTY TUI and
+      historical baselines passed)
+
+      - Protected §1.5 substrates & diff/seam audit summary: NONE — all §1.5 protected
+      substrates preserved (`Admission`, `budget.inputLimit`, `MainReceipt`, `cloneWithOutputCap`,
+      `cleanupAnchor`, `cache_warming_decision`, maintenance `PATCH_RESPONSE_JSON_SCHEMA`,
+      persisted `compact_toc`/`strip_boilerplate` checkpoint compatibility, `nunc_memory_read`/`patch`,
+      F7 / `/nunc details`).'
+  - id: nunc-ninth-substrate-debloat-closure.repair-pi-payload-and-headers
+    name: 'Repair: Payload Output-Cap Path Binding & Unset Declarative Header Guard
+      (NINTH-01, NINTH-02)'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ contract-and-simplicity]\n\nBounded post-gate repair for gate findings `NINTH-01`\
+      \ and `NINTH-02` in `nunc-ninth-substrate-debloat-closure`.\n\nDeliver:\n- `[NINTH-01]`\
+      \ `src/pi/payload.ts:authorizePayload`: Require the output-cap path set (`beforeFields`\
+      \ paths vs. `afterFields` paths) to match for `payloadBound` to remain `true`,\
+      \ so adding a non-native output field (such as `max_tokens` on `openai-responses`\
+      \ alongside `max_output_tokens`) marks `payloadBound = false` and prevents receipt\
+      \ reuse, while genuine native cap-value adjustments on the existing cap path(s)\
+      \ preserve `payloadBound = true` and receipt reuse. Keep strict `maintenance`\
+      \ path-set rejection intact.\n- `[NINTH-02]` `src/pi/admission.ts:declarativeHeaders`:\
+      \ Throw an explicit `EngineError(\"CONFIG\", ...)` when a declared header template\
+      \ references an unset environment variable (absent from both `options?.env`\
+      \ and `process.env`) instead of silently omitting the header, while preserving\
+      \ literal headers, escaped `$$`/`$!`, defined env vars (`options?.env` then\
+      \ `process.env`), command-backed `!` rejection, and caller `options?.headers`\
+      \ overrides.\n- Tests: Add discriminating regression tests in `tests/pi/payload.test.ts`\
+      \ (non-native output-cap path addition sets `payloadBound = false` while native\
+      \ cap change keeps `payloadBound = true`) and `tests/pi/admission.test.ts` (unset\
+      \ declarative header env var rejects with `CONFIG` without dispatching, while\
+      \ literal/defined env vars and caller `options.headers` overrides succeed).\n\
+      \nImplementation Notes (Non-Binding):\n- In `src/pi/payload.ts`, `beforeFields`\
+      \ and `afterFields` are already sorted by `OUTPUT_PATHS`; comparing their path\
+      \ lists directly ensures path-set parity without re-introducing vendor field\
+      \ whitelists.\n- In `src/pi/admission.ts`, ensure empty/unset env values fail\
+      \ closed with `EngineError(\"CONFIG\", ...)` before sending the request.\n\n\
+      Boundary:\n- owner: software-engineer\n- authority: repository code and tests\
+      \ within `scope.allowed_paths`\n- material_effects: modifies `src/pi/payload.ts`,\
+      \ `src/pi/admission.ts`, `tests/pi/payload.test.ts`, and `tests/pi/admission.test.ts`\n\
+      - protected_state: Nunc `maintenance` payload invariance and §1.5 protected\
+      \ `Admission` substrates; `policies/default.md`\n- target: local isolated worktree\n\
+      - rollback_class: git-revertable\n- scope:\n  allowed_paths:\n    - src/pi/payload.ts\n\
+      \    - src/pi/admission.ts\n    - tests/pi/payload.test.ts\n    - tests/pi/admission.test.ts\n\
+      \  blocked_paths:\n    - plan.yaml\n    - package.json\n    - package-lock.json\n\
+      \    - tsconfig.json\n    - policies/default.md\n\nAdmit:\n- `npm run build`\
+      \ compiles cleanly with zero TypeScript errors.\n- `node --test dist/tests/pi/payload.test.js\
+      \ dist/tests/pi/admission.test.js dist/tests/pi/request-receipts.test.js` passes\
+      \ with 0 failures.\n- New discriminating tests cover both `NINTH-01` and `NINTH-02`\
+      \ failure and happy paths.\n\nRecovery:\n- If an existing test in another file\
+      \ breaks due to strict unset-env header rejection or `payloadBound` path-set\
+      \ checks, stop and report the exact `file:line` without editing outside `scope.allowed_paths`."
+    verification: npm run build && node --test dist/tests/pi/payload.test.js dist/tests/pi/admission.test.js
+      dist/tests/pi/request-receipts.test.js
+    refs:
+    - src/pi/payload.ts
+    - src/pi/admission.ts
+    - tests/pi/payload.test.ts
+    - tests/pi/admission.test.ts
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-02T19:24:09.276710Z'
+    done_at: '2026-12-02T19:27:14.207925+00:00'
+    evidence: Rebased acbacf3 onto main and fast-forwarded; worktree and branch vectl/repair-pi-payload-and-headers
+      removed. Fixed NINTH-01 in src/pi/payload.ts (require matching output-cap path
+      set between before and after for payloadBound so adding non-native max_tokens
+      to an openai-responses request prevents receipt reuse while native max_output_tokens
+      adjustments still reuse) and NINTH-02 in src/pi/admission.ts (throw EngineError
+      CONFIG when a declared per-model header references an unset env var before transport
+      on both stream and streamSimple, preserving literal/defined env vars and caller
+      overrides). npm run build and 114 tests (70 targeted + 44 related) passed.
+  - id: nunc-ninth-substrate-debloat-closure.repair-engine-cleanup-detach
+    name: 'Repair: Detach Returned Cleanup & Parked Decisions from Caller priorCleanup
+      (NINTH-03)'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ contract-and-simplicity]\n\nBounded post-gate repair for gate finding `NINTH-03`\
+      \ in `nunc-ninth-substrate-debloat-closure`.\n\nDeliver:\n- `[NINTH-03]` `src/engine/engine.ts:maintain`\
+      \ (`finishCleanup`): Detach `survivingCleanup` and `parked` (via `structuredClone`)\
+      \ when constructing returned cleanup results so post-settlement mutations to\
+      \ caller-owned `priorCleanup` (including nested `sourceRefs`/`memoryRefs` and\
+      \ disabled-mode parked entries) cannot mutate returned `candidate.toolResultCleanup`\
+      \ or `fallbackCandidate.toolResultCleanup` on success or `RESPONSE` fallback\
+      \ (and vice versa), with `toolResultCleanup` enabled or disabled, without restoring\
+      \ ingress `freezeCopy` deep-cloning over `MaintenanceInput` or `Context`.\n\
+      - Tests: Add discriminating regression tests in `tests/engine/lifecycle.test.ts`\
+      \ verifying `candidate.toolResultCleanup` and `fallbackCandidate.toolResultCleanup`\
+      \ remain isolated from post-settlement mutations to caller `priorCleanup` (and\
+      \ returned-output mutations do not alias back into caller `priorCleanup`) across\
+      \ both enabled and disabled cleanup modes and both success and `RESPONSE` fallback\
+      \ paths.\n\nImplementation Notes (Non-Binding):\n- Clone at `finishCleanup`\
+      \ boundary (`structuredClone(survivingCleanup)` and `structuredClone(parked)`)\
+      \ so `fallbackCandidate` and final `candidate` each receive independent detached\
+      \ copies without aliasing each other or `frozen.priorCleanup`.\n- Keep `src/engine/engine.ts`\
+      \ free of full-transcript ingress `freezeCopy` / `JSON.stringify` overhead (`[Π↓-7a]`).\n\
+      \nBoundary:\n- owner: software-engineer\n- authority: repository code and tests\
+      \ within `scope.allowed_paths`\n- material_effects: modifies `src/engine/engine.ts`\
+      \ and `tests/engine/lifecycle.test.ts`\n- protected_state: `[Π↓-7a]` cooperative\
+      \ ingress fast path (no `freezeCopy` restoration) and §1.5 protected engine\
+      \ substrates; `policies/default.md`\n- target: local isolated worktree\n- rollback_class:\
+      \ git-revertable\n- scope:\n  allowed_paths:\n    - src/engine/engine.ts\n \
+      \   - tests/engine/lifecycle.test.ts\n  blocked_paths:\n    - plan.yaml\n  \
+      \  - package.json\n    - package-lock.json\n    - tsconfig.json\n    - policies/default.md\n\
+      \nAdmit:\n- `npm run build` compiles cleanly with zero TypeScript errors.\n\
+      - `node --test dist/tests/engine/lifecycle.test.js dist/tests/engine/cleanup.test.js`\
+      \ passes with 0 failures.\n- Post-settlement `priorCleanup` mutation cannot\
+      \ alias into `candidate.toolResultCleanup` or `fallbackCandidate.toolResultCleanup`\
+      \ in enabled or disabled cleanup modes.\n\nRecovery:\n- If any sibling engine\
+      \ test assumes object identity aliasing with `priorCleanup`, stop and report\
+      \ the exact `file:line` without editing outside `scope.allowed_paths`."
+    verification: npm run build && node --test dist/tests/engine/lifecycle.test.js
+      dist/tests/engine/cleanup.test.js
+    refs:
+    - src/engine/engine.ts
+    - tests/engine/lifecycle.test.ts
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-02T19:24:09.276856Z'
+    done_at: '2026-12-02T19:26:14.885153+00:00'
+    evidence: Rebased e2cb960 onto main and fast-forwarded; worktree and branch vectl/repair-engine-cleanup-detach
+      removed. Fixed NINTH-03 in src/engine/engine.ts (finishCleanup deep-clones survivingCleanup
+      and parked decisions so post-settlement caller priorCleanup mutations cannot
+      alter returned candidate/fallbackCandidate toolResultCleanup on success or RESPONSE
+      fallback with cleanup enabled or disabled, while keeping ingress snapshot borrowing);
+      added 4-case regression test in tests/engine/lifecycle.test.ts. npm run build
+      and 60/60 tests (lifecycle + cleanup) passed.
+  - id: nunc-ninth-substrate-debloat-closure.repair-declarative-header-override
+    name: 'Repair: Always Resolve Declarative Model Headers Before Applying Overrides
+      (NINTH-02)'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ contract-and-simplicity]\n\nSurgical post-gate repair closing the remaining\
+      \ `NINTH-02` gap in `src/pi/admission.ts`.\n\nDeliver:\n- `[NINTH-02]` `src/pi/admission.ts:declarativeHeaders`:\
+      \ Always resolve every declared per-model header in `model.headers` before applying\
+      \ `options?.headers` overrides (removing the `overridden.has(normalizedKey)`\
+      \ skip guard and its unused `overridden` set), so any declared per-model header\
+      \ referencing an unset environment variable throws `EngineError(\"CONFIG\",\
+      \ ...)` before transport even when `provider.headers` declares a header of the\
+      \ same name (`prepareRequest`-merged into `options.headers`), while preserving\
+      \ literal headers, escaped `$$`/`$!`, defined env vars (`options?.env` then\
+      \ `process.env`), command-backed `!` rejection, and `options?.headers` override\
+      \ precedence once declared templates resolve.\n- Tests (`tests/pi/admission.test.ts`):\
+      \ Add a discriminating test where `provider.headers` declares `X-Review-Tenant:\
+      \ \"provider-default\"` and `model.headers` declares `X-Review-Tenant: \"${UNSET_VAR}\"\
+      ` with no caller override, verifying both `stream` and `streamSimple` send 0\
+      \ requests and throw before transport; keep caller-override precedence coverage\
+      \ passing with resolvable env vars.\n\nImplementation Notes (Non-Binding):\n\
+      - In `src/pi/admission.ts:30-52`, Pi's `ModelRuntime.prepareRequest` merges\
+      \ `provider.headers` into `options.headers` before invoking the registered provider\
+      \ wrapper, so skipping resolution for keys in `options?.headers` silently bypasses\
+      \ unset `model.headers` templates whenever `provider.headers` shares the key.\
+      \ Removing `overridden` / `if (overridden.has(normalizedKey)) continue;` matches\
+      \ native Pi's `resolveHeadersOrThrow` semantics.\n- In `tests/pi/admission.test.ts:613`,\
+      \ the existing caller-override assertion omits `env: { [envVar]: \"example\"\
+      \ }` and should supply the env var when asserting caller-override precedence\
+      \ so it tests override order rather than skipped resolution.\n\nBoundary:\n\
+      - owner: software-engineer\n- authority: repository code and tests within `scope.allowed_paths`\n\
+      - material_effects: modifies `src/pi/admission.ts` and `tests/pi/admission.test.ts`\n\
+      - protected_state: §1.5 protected `Admission` substrates and `policies/default.md`\n\
+      - target: local isolated worktree\n- rollback_class: git-revertable\n- scope:\n\
+      \  allowed_paths:\n    - src/pi/admission.ts\n    - tests/pi/admission.test.ts\n\
+      \  blocked_paths:\n    - plan.yaml\n    - package.json\n    - package-lock.json\n\
+      \    - tsconfig.json\n    - policies/default.md\n\nAdmit:\n- `npm run build`\
+      \ compiles cleanly with zero TypeScript errors.\n- `node --test dist/tests/pi/admission.test.js`\
+      \ passes with 0 failures, including the new `provider.headers` + unset `model.headers`\
+      \ test on both `stream` and `streamSimple`.\n\nRecovery:\n- If an existing test\
+      \ outside `tests/pi/admission.test.ts` breaks because it relied on an unset\
+      \ `model.headers` env var being skipped when overridden, stop and report the\
+      \ exact `file:line` without editing outside `scope.allowed_paths`."
+    verification: npm run build && node --test dist/tests/pi/admission.test.js
+    refs:
+    - src/pi/admission.ts
+    - tests/pi/admission.test.ts
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-02T19:49:34.322344Z'
+    done_at: '2026-12-02T20:01:44.596953+00:00'
+    evidence: Rebased f749d3e onto main and fast-forwarded; worktree and branch vectl/repair-declarative-header-override
+      removed. Fixed NINTH-02 in src/pi/admission.ts (removed overridden.has(normalizedKey)
+      skip so declarativeHeaders resolves every declared per-model header first, throwing
+      EngineError CONFIG with 0 transport requests on both stream and streamSimple
+      when an env var is unset even if provider.headers or caller options.headers
+      declare the same key, then applying options.headers on top); added regression
+      tests in tests/pi/admission.test.ts. npm run build and 61/61 admission + request-receipts
+      tests passed.
+  - id: nunc-ninth-substrate-debloat-closure.pivot-declarative-headers-own-env
+    name: 'Pivot (Π↓): Own-Property Env Lookup & Unfiltered Empty Literals in declarativeHeaders'
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      [REQUIRES_SKILL: contract-and-simplicity]\n\nDeliver:\n- [PIVOT-1] `src/pi/admission.ts:declarativeHeaders`\
+      \ — resolve `$VAR` / `${VAR}` placeholders exclusively from own non-empty `string`\
+      \ properties (`Object.hasOwn(source, name)` and `typeof source[name] === \"\
+      string\" && source[name].length > 0`), checking `options?.env` first and then\
+      \ `process.env`. Unset `Object.prototype` property names (`${constructor}`,\
+      \ `${toString}`, etc.) MUST fail pre-transport with `EngineError(\"CONFIG\"\
+      , ...)` and 0 HTTP requests, and MUST never shadow own `process.env` entries.\n\
+      - [PIVOT-2] `src/pi/admission.ts:declarativeHeaders` — insert every resolved\
+      \ declared header entry unconditionally (removing the `if (value)` suppression\
+      \ filter), including empty literal headers (`\"\"`), unless overridden or suppressed\
+      \ (`null`) by `options?.headers`.\n- [PIVOT-3] `src/pi/admission.ts:declarativeHeaders`\
+      \ — preserve `!` command-header rejection, `$$`/`$!` escaping, `AbortSignal`\
+      \ handling, and `options?.headers` precedence unchanged without adding shadow\
+      \ runtimes.\n- [PIVOT-4] `tests/pi/admission.test.ts` — extend tests using real\
+      \ `ModelRegistry` and a controlled `fetch` sink across both `stream` and `streamSimple`\
+      \ covering: (1) unset `${constructor}` (with/without `options.env = { UNRELATED:\
+      \ \"1\" }`, `provider.headers`, and caller header override) throws `EngineError(\"\
+      CONFIG\", ...)` pre-transport with 0 HTTP requests; (2) own `process.env.constructor`\
+      \ (restored via `t.after`) with `options.env = { UNRELATED: \"1\" }` and own\
+      \ `options.env.constructor` override both resolve; (3) empty literal `\"X-Empty\"\
+      : \"\"` serializes `\"\"`, overrides to `\"non-empty\"`, and suppresses on `null`.\n\
+      \nImplementation Notes (Non-Binding):\n- `software-architect` arbitrated this\
+      \ repair as `PIVOT_PI_DOWN`: a minimal in-place tightening of `declarativeHeaders`\
+      \ in `src/pi/admission.ts` (zero shadow runtimes, zero changes to `options.headers`\
+      \ precedence).\n- For own-property lookup, checking `options?.env` then `process.env`\
+      \ via `Object.hasOwn(src, name)` + `typeof val === \"string\" && val.length\
+      \ > 0` closes prototype-chain leakage while keeping the helper self-contained.\n\
+      - Always restore `process.env.constructor` via `t.after` (deleting if originally\
+      \ absent or restoring original value) to keep test execution hermetic.\n\nBoundary:\n\
+      - owner: software-engineer\n- authority: repository code and test updates within\
+      \ allowed_paths\n- material_effects: edits `src/pi/admission.ts` and `tests/pi/admission.test.ts`\n\
+      - protected_state: `plan.yaml`, existing `options.headers` precedence, `!` rejection,\
+      \ `$$`/`$!` escaping, and `AbortSignal` behavior\n- target: worktree checkout\
+      \ of `pi-nunc`\n- rollback_class: reversible git commit\n- scope:\n  allowed_paths:\n\
+      \    - src/pi/admission.ts\n    - tests/pi/admission.test.ts\n  blocked_paths:\n\
+      \    - plan.yaml\n    - package.json\n    - tsconfig.json\n\nAdmit:\n- `npm\
+      \ run build && node --test dist/tests/pi/admission.test.js dist/tests/pi/admission-ownership.test.js`\
+      \ exits 0 with all new `stream` and `streamSimple` cases passing.\n- Unset prototype-key\
+      \ placeholders throw `EngineError(\"CONFIG\", ...)` before any `fetch` invocation\
+      \ (0 requests), own `process.env`/`options.env` values resolve cleanly, and\
+      \ empty literal headers round-trip, override, and suppress on `null`.\n\nRecovery:\n\
+      - On failure, inspect failing assertion or typecheck output, fix within `allowed_paths`,\
+      \ and rerun verification. If an unexpected contract conflict arises in `src/pi/admission.ts`,\
+      \ pause and report without expanding scope."
+    verification: npm run build && node --test dist/tests/pi/admission.test.js dist/tests/pi/admission-ownership.test.js
+    refs:
+    - src/pi/admission.ts
+    - tests/pi/admission.test.ts
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-02T20:15:27.276159Z'
+    done_at: '2026-12-02T20:17:59.827217+00:00'
+    evidence: 'Rebased fb65fa8 onto main and fast-forwarded; worktree and branch vectl/pivot-declarative-headers-own-env
+      removed. Applied software-architect PIVOT_PI_DOWN in src/pi/admission.ts (+3
+      LOC): declarativeHeaders resolves $VAR/${VAR} exclusively from own non-empty
+      string entries via Object.hasOwn (options.env then process.env, rejecting unset
+      Object.prototype names like ${constructor} pre-transport on both stream and
+      streamSimple even with provider defaults or caller overrides) and inserts resolved
+      header literals unconditionally (preserving empty "" unless overridden or nulled
+      by options.headers). Added full regression matrix in tests/pi/admission.test.ts;
+      npm run build, 61/61 admission + request-receipts tests, and 11/11 Larva 0.9.0
+      / Pi 1.7.0 integration tests passed.'

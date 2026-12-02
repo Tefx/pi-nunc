@@ -74,15 +74,15 @@ UI 清理超时、模型/凭据不可用或清理响应失败时，仍保存合�
 
 未列出的结果默认保留。保留调用参数、调用/结果关联、工具名、成功/失败状态和消息顺序，只改变获准的正文。
 
-Ordinary context projection never starts new cleanup or rewrites active R between compactions. A manual `nunc_memory_patch` with unchanged M returns no-op and creates no cleanup-only commit. Compaction rules operate only on explicit candidate scope intersected with final retained entries; retired B remains excluded. The opt-in covers `strip_boilerplate`, `deduplicate`, `compact_toc`, `compact_json`, and `clean_terminal` without relaxing keeper, source, association or losslessness checks.
+Ordinary context projection never starts new cleanup or rewrites active R between compactions. A manual `nunc_memory_patch` with unchanged M returns no-op and creates no cleanup-only commit. Compaction rules operate only on explicit candidate scope intersected with final retained entries; retired B remains excluded. The opt-in covers `deduplicate`, `compact_json`, and `clean_terminal` without relaxing keeper, source, association or losslessness checks.
 
 ### 5.1 机械处理
 
 在允许范围内，使用确定规则处理：
 
 - 同源且正文完全一致的重复内容，保留一个完整副本；若依赖范围外的副本，则该副本也必须在下次请求中保留。
-- 重复固定工具提示，保留必要的完整说明和所有动态句柄、状态、限制。
-- 无损 JSON 格式和可逆目录结构紧凑表示、适用终端格式清理；不截断任意长行或去掉诊断数据。
+- Lossless JSON compaction removes whitespace only outside strings while preserving order, duplicate keys and numeric lexemes.
+- Terminal cleanup removes supported ANSI SGR styling and normalizes CRLF to LF; it leaves unsupported control sequences untouched. Neither transform truncates lines or removes diagnostics.
 
 默认保持工具输出未知格式；不得仅按工具名、年龄、成功状态或长度删除。具体支持的格式和私有解析方式由实现者选择，但不能宣称不完整的规则覆盖全部机械机会。机械保留副本也不能被同批语义清理删掉。
 
@@ -146,6 +146,7 @@ type ToolResultEdit = ToolResultRef & {
 ## 8. 兼容与失败
 
 - 旧 session 无清理字段时照常读取；不要求迁移或重写历史。关闭时投影恢复原文，不写回反向迁移。
+- Checkpoints with valid `compact_toc` or `strip_boilerplate` decisions still replay their stored replacements after the usual source and dependency checks. New cleanup never emits either action.
 - 卸载/旧版本无法应用清理时，可恢复到原始活动历史；不承诺这时仍维持清理后的输入大小。已有手工 M 卸载限制不变。
 - 开启状态下已保存的有效清理决定不因进程重启而丢失；新清理机会的旧主请求锚点未知时仍跳过，不猜缓存前缀。
 - 已保存决定无法对应原始条目或来源不符时，该项不应用并披露；来源确实不可用时明确缺失，不能编造原文。新记录为 `sourceRefs` 保存正文、角色及适用工具关联的摘要，恢复时逐项核对。旧记录没有依赖摘要时仍可读取，但依赖被原生 `context_edit` 改写后停用相应清理，恢复目标原文。

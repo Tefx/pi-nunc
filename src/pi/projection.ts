@@ -424,45 +424,6 @@ function branchHistoryCandidates(branch: readonly SessionEntry[], active: readon
   return candidates;
 }
 
-interface HistoryHit { index: number; end: number; term: number; whole: boolean }
-interface HistoryCluster { index: number; end: number; terms: Set<number>; whole: number }
-
-/** Literal Unicode offsets, with whole-word evidence preferred over incidental substrings. */
-function historyClusters(text: string, patterns: readonly RegExp[]): HistoryCluster[] {
-  const hits: HistoryHit[] = patterns.flatMap((pattern, term) => Array.from(text.matchAll(pattern), hit => {
-    const end = hit.index + hit[0].length;
-    return { index: hit.index, end, term, whole:
-      !/[\p{L}\p{N}_]$/u.test(text.slice(Math.max(0, hit.index - 2), hit.index)) &&
-      !/^[\p{L}\p{N}_]/u.test(text.slice(end, end + 2)) };
-  })).sort((a, b) => a.index - b.index);
-  const counts = new Map<number, number>(), ends: number[] = [];
-  const clusters: HistoryCluster[] = [];
-  let right = 0, whole = 0;
-  for (let left = 0; left < hits.length; left++) {
-    const anchor = hits[left]!;
-    while (right < hits.length && hits[right]!.index < anchor.index + 400) {
-      const hit = hits[right]!;
-      counts.set(hit.term, (counts.get(hit.term) ?? 0) + 1);
-      whole += Number(hit.whole);
-      while (ends.length && hits[ends.at(-1)!]!.end <= hit.end) ends.pop();
-      ends.push(right++);
-    }
-    clusters.push({ index: anchor.index, end: hits[ends[0]!]!.end, terms: new Set(counts.keys()), whole });
-    const count = counts.get(anchor.term)! - 1;
-    if (count) counts.set(anchor.term, count); else counts.delete(anchor.term);
-    whole -= Number(anchor.whole);
-    if (ends[0] === left) ends.shift();
-  }
-  return clusters.sort((a, b) => b.terms.size - a.terms.size || b.whole - a.whole || b.index - a.index);
-}
-
-function historyWindow(text: string, cluster: HistoryCluster, limit: number, centered = false): { start: number; end: number } {
-  const start = centered
-    ? Math.max(0, Math.min(text.length - limit, Math.floor((cluster.index + cluster.end - limit) / 2)))
-    : Math.max(0, cluster.index - Math.min(400, Math.floor((limit - Math.min(limit, cluster.end - cluster.index)) / 2)));
-  return { start, end: Math.min(text.length, start + limit, cluster.end + (centered ? limit : 400)) };
-}
-
 function historySlice(text: string, start: number, end: number): string {
   // Preserve code point boundaries without exceeding the UTF-16 budget.
   if (start < end && /[\uDC00-\uDFFF]/.test(text[start]!)) start++;
@@ -470,26 +431,11 @@ function historySlice(text: string, start: number, end: number): string {
   return text.slice(start, end);
 }
 
-function historySnippet(text: string, clusters: readonly HistoryCluster[]): string {
-  const best = clusters[0]!;
-  // A second passage is useful only if it contributes terms missing from the best cluster.
-  let second: HistoryCluster | undefined, additional = 0;
-  for (const cluster of clusters) {
-    if (cluster.end > best.index && cluster.index < best.end) continue;
-    const coverage = [...cluster.terms].filter(term => !best.terms.has(term)).length;
-    if (coverage > additional) { second = cluster; additional = coverage; }
-  }
-  if (second) {
-    const firstRange = historyWindow(text, best, 600);
-    const secondRange = historyWindow(text, second, 595);
-    if (firstRange.end <= secondRange.start || secondRange.end <= firstRange.start) {
-      return [firstRange, secondRange].map(range => historySlice(text, range.start, range.end)).join("\n...\n");
-    }
-    // Context can overlap even when the matching clusters do not. Merge it rather than losing a term.
-    return historySlice(text, Math.min(firstRange.start, secondRange.start), Math.max(firstRange.end, secondRange.end));
-  }
-  const range = historyWindow(text, best, 1200);
-  return historySlice(text, range.start, range.end);
+function historySnippet(text: string, first: RegExpExecArray): string {
+  const limit = 1200;
+  const flank = Math.max(0, Math.min(400, Math.floor((limit - first[0].length) / 2)));
+  const start = Math.max(0, first.index - flank);
+  return historySlice(text, start, Math.min(text.length, start + limit, first.index + first[0].length + flank)).toWellFormed();
 }
 
 /** In-memory selected-branch lookup. Pass effectiveActive() so active cleanup originals can be identified. */
@@ -499,42 +445,40 @@ export function searchBranchHistory(branch: readonly SessionEntry[], active: rea
   requireThat(options.entryIds === undefined || Array.isArray(options.entryIds) && options.entryIds.length <= 10 &&
     options.entryIds.every(id => typeof id === "string" && id.length > 0), "INPUT", "entryIds must contain at most 10 nonempty IDs");
   const candidates = branchHistoryCandidates(branch, active);
-  // Use the same Unicode simple folding for distinct terms and match offsets.
-  const terms = new Set((options.query ?? "").trim().split(/\s+/u).filter(Boolean));
-  const exactTerms: RegExp[] = [], patterns: RegExp[] = [];
-  for (const term of terms) {
-    if (exactTerms.some(pattern => pattern.test(term))) continue;
-    const literal = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    exactTerms.push(new RegExp(`^(?:${literal})$`, "iu"));
-    patterns.push(new RegExp(literal, "giu"));
-  }
+  const terms = new Set((options.query ?? "").split(/\s+/u).filter(Boolean));
+  const patterns = [...terms].map(term => new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "iu"));
   const limit = options.limit ?? 5;
-  const ranked: { candidate: HistoryMessage; index: number; score: number; snippet: string }[] = [];
-  const exact = new Map((options.entryIds ?? []).map(id => [id, [] as { candidate: HistoryMessage; best?: HistoryCluster }[]]));
+  const ranked: { candidate: HistoryMessage; index: number; score: number; first: RegExpExecArray }[] = [];
+  const exact = new Map((options.entryIds ?? []).map(id => [id, [] as { candidate: HistoryMessage; first?: RegExpExecArray }[]]));
   for (const [index, candidate] of candidates.entries()) {
-    const clusters = patterns.length ? historyClusters(candidate.text, patterns) : [];
-    const best = clusters[0];
-    exact.get(candidate.entryId)?.push({ candidate, ...(best ? { best } : {}) });
-    if (!best) continue;
-    const covered = new Set<number>();
-    for (const cluster of clusters) for (const term of cluster.terms) covered.add(term);
-    const score = covered.size;
+    const hits = new Set<string>();
+    let first: RegExpExecArray | undefined;
+    for (const pattern of patterns) {
+      const hit = pattern.exec(candidate.text);
+      if (!hit) continue;
+      // Case-equivalent literals return the same first spelling without changing source offsets.
+      hits.add(hit[0]);
+      if (!first || hit.index < first.index || hit.index === first.index && hit[0].length > first[0].length) first = hit;
+    }
+    exact.get(candidate.entryId)?.push({ candidate, ...(first ? { first } : {}) });
+    if (!first) continue;
+    const score = hits.size;
     if (ranked.length === limit && score < ranked.at(-1)!.score) continue;
-    ranked.push({ candidate, index, score, snippet: historySnippet(candidate.text, clusters) });
+    ranked.push({ candidate, index, score, first });
     ranked.sort((a, b) => b.score - a.score || b.index - a.index);
     if (ranked.length > limit) ranked.pop();
   }
-  const matches = ranked.map(({ candidate, snippet }) => {
-    const { text: _text, ...ref } = candidate;
-    return { ...ref, snippet };
+  const matches = ranked.map(({ candidate, first }) => {
+    const { text, ...ref } = candidate;
+    return { ...ref, snippet: historySnippet(text, first) };
   });
   const entries = [...exact].map(([entryId, source]) => {
     let remaining = 4000;
-    const messages = source.map(({ candidate, best }) => {
+    const messages = source.map(({ candidate, first }) => {
       const { entryId: _entryId, text, ...ref } = candidate;
-      const range = best && text.length > 4000 && remaining > 0
-        ? historyWindow(text, best, remaining, true) : { start: 0, end: Math.min(remaining, text.length) };
-      const body = historySlice(text, range.start, range.end);
+      const start = first && text.length > 4000
+        ? Math.max(0, Math.min(text.length - remaining, first.index + Math.floor((first[0].length - remaining) / 2))) : 0;
+      const body = historySlice(text, start, Math.min(text.length, start + remaining));
       remaining -= body.length;
       return { ...ref, text: body };
     });
@@ -680,16 +624,19 @@ function snapshot(value: unknown): unknown {
   try { return JSON.parse(JSON.stringify(value)); } catch { return undefined; }
 }
 type MessageKey = (value: unknown) => string | undefined;
-/** Request-local keys preserve JSON snapshot equality, including unordered object
- * fields. Never retain this cache across calls: another hook can mutate an object.
+/** Key each message reference once per request. Sort fields during serialization
+ * so equivalent copies and distinct-but-duplicate units still compare by value.
  */
 function messageKeys(): MessageKey {
   const cache = new WeakMap<object, string | undefined>();
   return value => {
     const object = typeof value === "object" && value !== null ? value : undefined;
     if (object && cache.has(object)) return cache.get(object);
-    const normalized = snapshot(value);
-    const key = normalized === undefined ? undefined : canonical(normalized);
+    let key: string | undefined;
+    try {
+      key = JSON.stringify(value, (_field, member: unknown) => record(member)
+        ? Object.fromEntries(Object.keys(member).sort().map(field => [field, member[field]])) : member);
+    } catch { /* Non-JSON messages cannot establish provenance. */ }
     if (object) cache.set(object, key);
     return key;
   };
@@ -717,7 +664,13 @@ type SourceUnit = { entryId: string; messages: readonly object[] };
  * Unmapped/transformed or repeated units never establish source provenance.
  */
 function mappedBoundaries(hook: readonly LayoutMessage[], units: readonly SourceUnit[], key: MessageKey): { unit: SourceUnit; end: number }[] {
-  const unitKeys = units.map(unit => key(unit.messages));
+  if (!units.length) return [];
+  const unitKeys = units.map(({ messages }) => {
+    if (messages.length === 1) return key(messages[0]);
+    const keys = messages.map(key);
+    // The prefix keeps multi-message sequences disjoint from single JSON keys.
+    if (keys.every(value => value !== undefined)) return `:[${keys.join(",")}]`;
+  });
   const counts = new Map<string, number>();
   for (const value of unitKeys) if (value !== undefined) counts.set(value, (counts.get(value) ?? 0) + 1);
   const positions = new Map<string, number[]>();
@@ -759,44 +712,59 @@ export function withEffectiveMemory<T extends LayoutMessage>(messages: readonly 
     if (carriers.has(message)) continue;
     stripped.push(message);
   }
-  const content = renderMemoryWithFallback(memory.slots, session?.mechanicalFallback);
+  const hasMemory = memory.slots.length > 0 || session?.mechanicalFallback !== undefined;
   const key = messageKeys();
-  const units = session?.entries ? sourceUnits(session.entries) : [];
   const owner = session?.sessionManager ?? standalone;
-  const decisions = new Map((session?.enabled === false ? [] : session?.decisions ?? []).map(d => [refKey(d), d]));
-  // Deproject only the exact, unchanged objects produced by this session, never
-  // a foreign hook's identical-looking output. Still require a full native unit.
-  const originals = stripped.map(message => {
+  const decisions = session?.enabled === false ? [] : session?.decisions ?? [];
+  // Deproject only unchanged objects owned by this session. A foreign copy or
+  // in-place edit must still prove its correspondence to the native source.
+  let originals = stripped;
+  for (const [index, message] of stripped.entries()) {
     const owned = ownedReplacements.get(message);
-    return owned && owned.manager === owner && owned.sessionId === session?.sessionId && key(message) === owned.replacementKey
-      ? owned.original as T : message;
-  });
-  const patched = [...stripped];
-  const mappedById = new Map(mappedBoundaries(originals, units, key).map(item => [item.unit.entryId, item]));
-  const calls = [...decisions.values()].some(d => d.action === "deduplicate")
-    ? resultCalls(units.map(unit => ({ ...unit, messages: convertToLlm(unit.messages) }))) : undefined;
-  const effectiveUnits = units.map(unit => {
-    const found = mappedById.get(unit.entryId);
-    if (!found) return unit;
-    const start = found.end - unit.messages.length;
-    return { entryId: unit.entryId, messages: unit.messages.map((message, messageIndex) => {
-      const decision = decisions.get(refKey({ entryId: unit.entryId, messageIndex }));
-      if (originals[start + messageIndex] !== stripped[start + messageIndex]) patched[start + messageIndex] = originals[start + messageIndex]!;
-      if (!decision || unit.outputUsageUnavailable || matchingToolText(message, decision) === undefined ||
-          decision.sourceRefs?.some(ref => !mappedById.get(ref.entryId)?.unit.messages[ref.messageIndex]) ||
-          decision.action === "deduplicate" && (!calls || !validDedup(decision, calls, mappedById))) return message;
-      const replaced = { ...structuredClone(message), content: [{ type: "text" as const, text: decision.text }] };
-      ownedReplacements.set(replaced, { manager: owner, sessionId: session!.sessionId, original: structuredClone(message), replacementKey: key(replaced)! });
-      patched[start + messageIndex] = replaced as unknown as T;
-      return replaced;
-    }) };
-  });
-  if (memory.slots.length === 0 && !session?.mechanicalFallback) {
+    if (owned && owned.manager === owner && owned.sessionId === session?.sessionId && key(message) === owned.replacementKey) {
+      if (originals === stripped) originals = [...stripped];
+      originals[index] = owned.original as T;
+    }
+  }
+  const units = session?.entries && (hasMemory || decisions.length || originals !== stripped) ? sourceUnits(session.entries) : [];
+  let mapped = mappedBoundaries(originals, units, key);
+  let patched = stripped;
+  if (decisions.length || originals !== stripped) {
+    const byRef = new Map(decisions.map(d => [refKey(d), d]));
+    const mappedById = new Map(mapped.map(item => [item.unit.entryId, item]));
+    const calls = decisions.some(d => d.action === "deduplicate")
+      ? resultCalls(units.map(unit => ({ ...unit, messages: convertToLlm(unit.messages) }))) : undefined;
+    const effectiveUnits = units.map(unit => {
+      const found = mappedById.get(unit.entryId);
+      if (!found) return unit;
+      const start = found.end - unit.messages.length;
+      return { entryId: unit.entryId, messages: unit.messages.map((message, messageIndex) => {
+        const index = start + messageIndex;
+        const decision = byRef.get(refKey({ entryId: unit.entryId, messageIndex }));
+        let effective = message, replacement = originals[index]!;
+        if (decision && message.role === "toolResult" && !unit.outputUsageUnavailable && matchingToolText(message, decision) !== undefined &&
+            !decision.sourceRefs?.some(ref => !mappedById.get(ref.entryId)?.unit.messages[ref.messageIndex]) &&
+            (decision.action !== "deduplicate" || calls && validDedup(decision, calls, mappedById))) {
+          effective = { ...structuredClone(message), content: [{ type: "text" as const, text: decision.text }] };
+          ownedReplacements.set(effective, { manager: owner, sessionId: session!.sessionId, original: structuredClone(message), replacementKey: key(effective)! });
+          replacement = effective as unknown as T;
+        }
+        if (replacement !== stripped[index]) {
+          if (patched === stripped) patched = [...stripped];
+          patched[index] = replacement;
+        }
+        return effective;
+      }) };
+    });
+    // Rewrites can introduce or remove ambiguity; unchanged views share the first mapping.
+    if (hasMemory && (patched !== stripped || originals !== stripped)) mapped = mappedBoundaries(patched, effectiveUnits, key);
+  }
+  if (!hasMemory) {
     if (session) clearMemoryAnchors(session.sessionId, owner);
     return patched;
   }
+  const content = renderMemoryWithFallback(memory.slots, session?.mechanicalFallback);
   const existing = session ? lookupAnchor(session.sessionId, owner) : undefined;
-  const mapped = mappedBoundaries(patched, effectiveUnits, key);
   const reuse = existing?.content === content ? reusableIndex(patched, existing, mapped, key) : undefined;
   const index = reuse ?? legalTail(patched);
   const carrier = {
@@ -818,7 +786,8 @@ export function withEffectiveMemory<T extends LayoutMessage>(messages: readonly 
       ...(last ? { boundary: { entryId: last.unit.entryId, messages: last.unit.messages.map(snapshot) } } : {}),
     });
   }
-  return [...patched.slice(0, index), carrier, ...patched.slice(index)];
+  patched.splice(index, 0, carrier);
+  return patched;
 }
 
 /** Usage before a checkpoint or an active-source edit described a retired prefix. */

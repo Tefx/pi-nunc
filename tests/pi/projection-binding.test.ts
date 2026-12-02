@@ -156,6 +156,8 @@ test("bundled extension and standalone Pi entrypoint share carrier and anchor au
   assert.equal(carrierIndexIn(replaced), firstIndex, "standalone projection reuses the bundled anchor");
   assert.equal(replaced.filter(isNuncCarrier).length, 1, "standalone projection removes the bundled carrier");
   assert(!replaced.includes(first[firstIndex!]!));
+  assert(replaced.every((message, index) => index === firstIndex || message === extended[index]));
+  assert.equal(carrierIndexIn(extended), firstIndex, "projection does not rewrite the caller's array");
 
   clearMemoryAnchors(sessionId);
   assert.equal(peekMemoryAnchor(sessionId), undefined);

@@ -11,7 +11,7 @@ import { PATCH_RESPONSE_JSON_SCHEMA } from "../../src/engine/memory.js";
 import { piComplete } from "../../src/engine/pi-model.js";
 import { messageTokens, textTokens } from "../../src/engine/accounting.js";
 import type { AdmissionObservation } from "../../src/pi/admission.js";
-import { authorizePayload, classifyPayloadChange, jsonView, payloadMode, payloadOutputCeiling } from "../../src/pi/payload.js";
+import { authorizePayload, jsonView, payloadOutputCeiling } from "../../src/pi/payload.js";
 import { fixture } from "./fixtures.js";
 
 function googleSSE(content: string | { functionCall: { id: string; name: string; args: Record<string, unknown> } }, usage: {
@@ -37,30 +37,6 @@ async function googleBody(model: Model<"google-generative-ai">): Promise<unknown
   assert(body && typeof body === "object");
   return body;
 }
-
-test("native Google serializer config control fields reject before HTTP", { timeout: 30000 }, async () => {
-  const google = googleProvider();
-  const catalog = google.getModels().find(m => m.id === "gemini-2.5-flash");
-  assert(catalog && catalog.api === "google-generative-ai");
-  const before = await googleBody(catalog);
-  assert.equal((before as { config?: { maxOutputTokens?: number } }).config?.maxOutputTokens, 128);
-  const context = { messages: [{ role: "user" as const, content: "Synthetic question", timestamp: 1 }] };
-  const auth = (after: unknown) => {
-    const afterView = jsonView(after);
-    const delta = classifyPayloadChange(before, afterView, payloadMode(before, afterView, after, before));
-    authorizePayload({ model: catalog, delta, before, after, inputTokens: 100, inputLimit: 50000, authorizedOutput: 128, context });
-  };
-  const rec = before as { config: Record<string, unknown> };
-  assert.throws(() => auth({ ...rec, config: { ...rec.config, maxOutputTokens: 256 } }), /native serialized ceiling|exceeds authorization/);
-  assert.throws(() => auth({ ...rec, config: { ...rec.config, systemInstruction: "Synthetic new instructions" } }), /unvalidated payload input/);
-  assert.throws(() => auth({ ...rec, config: { ...rec.config, tools: [{ functionDeclarations: [{ name: "synthetic_tool" }] }] } }), /unvalidated payload tools/);
-  assert.throws(() => auth({ ...rec, config: { ...rec.config, thinkingConfig: { thinkingBudget: 256 } } }), /unvalidated payload thinking/);
-  assert.throws(() => auth({ ...rec, config: { ...rec.config, candidateCount: 2 } }), /unrecognized payload field/);
-  assert.throws(() => auth({ ...rec, config: { ...rec.config, cachedContent: "cachedContents/synthetic" } }), /unrecognized payload field/);
-  assert.throws(() => auth({ ...rec, config: { ...rec.config, responseModalities: ["AUDIO"] } }), /unrecognized payload field/);
-  auth(before);
-  auth({ ...rec, config: { ...rec.config, temperature: 0 } });
-});
 
 test("native Google serializer hits baseUrl loopback; nested control rewrite is zero-send", { timeout: 90000 }, async t => {
   const google = googleProvider();
@@ -269,8 +245,16 @@ for (const providerFactory of [googleProvider, googleVertexProvider]) test(`${pr
       onPayload: payload => {
         const before = jsonView(payload) as { config: Record<string, unknown> };
         const after = { ...before, config: { ...before.config, responseMimeType: "application/json", responseJsonSchema: PATCH_RESPONSE_JSON_SCHEMA, ...control } };
-        authorizePayload({ model: boundModel, before, after, delta: classifyPayloadChange(before, after, "replacement", true),
-          inputTokens: 100, inputLimit: 50000, authorizedOutput: 128, context: { messages: [] }, allowGoogleMaintenanceJsonSchema: true });
+        authorizePayload({
+          kind: "maintenance",
+          model: boundModel,
+          before,
+          after,
+          replacement: { value: after, original: payload },
+          inputTokens: 100,
+          inputLimit: 50000,
+          authorizedOutput: 128,
+        });
         return after;
       },
     }).result();
@@ -287,9 +271,10 @@ for (const providerFactory of [googleProvider, googleVertexProvider]) test(`${pr
   const result = f.events.at(-1)!.result;
   assert(result.ok, result.ok ? "" : result.message);
   mutation = { responseMimeType: "application/json", responseJsonSchema: PATCH_RESPONSE_JSON_SCHEMA };
-  await f.runtime.session.prompt("Main requests cannot opt into the maintenance schema");
-  assert.equal(bodies.length, 1);
-  assert.equal(observations.at(-1)?.outcome, "reject");
+  await f.runtime.session.prompt("Cooperative main requests may set response schema");
+  assert.equal(bodies.length, 2);
+  assert.equal(observations.at(-1)?.outcome, "delegate");
+  assert.equal(observations.at(-1)?.payload?.mode, "replacement");
 });
 
 test("canonical Google schema adds no external growth at the input boundary", async () => {
@@ -297,11 +282,17 @@ test("canonical Google schema adds no external growth at the input boundary", as
   const before = await googleBody(catalog);
   const rec = before as { config: Record<string, unknown> };
   const after = { ...rec, config: { ...rec.config, responseMimeType: "application/json", responseJsonSchema: structuredClone(PATCH_RESPONSE_JSON_SCHEMA) } };
-  const delta = classifyPayloadChange(before, after, "replacement", true);
-  assert.equal(delta.grewTokens, 0); assert.deepEqual(delta.categories, []);
-  const args = { model: catalog, before, after, context: { messages: [] }, inputTokens: 500, inputLimit: 500, authorizedOutput: 128 };
-  authorizePayload({ ...args, delta, allowGoogleMaintenanceJsonSchema: true });
-  assert.throws(() => authorizePayload({ ...args, delta: classifyPayloadChange(before, after, "replacement") }), /unrecognized payload/);
+  const args = { model: catalog, before, after, inputTokens: 500, inputLimit: 500, authorizedOutput: 128 };
+  authorizePayload({
+    ...args,
+    kind: "maintenance",
+    inspect: ({ observation, chargedTokens, payloadBound }) => {
+      assert.equal(chargedTokens, 0);
+      assert.equal(payloadBound, true);
+      assert.deepEqual(observation.categories, []);
+    },
+  });
+  assert.throws(() => authorizePayload({ ...args, kind: "main" }), /Payload input growth/);
 });
 
 test("piComplete clones Google payloads and preserves native thinking", async () => {

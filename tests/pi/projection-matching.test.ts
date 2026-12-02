@@ -16,7 +16,13 @@ test("projection maps a large history to its complete source prefix", () => {
   const entries = messages.map((message, index) => source(String(index), message));
   const result = withEffectiveMemory(messages, memory, { sessionId: "indexed-scale", entries, decisions: [] });
   assert.equal(carrierIndexIn(result), messages.length);
-  assert.deepEqual(result.slice(0, -1), messages);
+  assert.notEqual(result, messages);
+  assert(result.slice(0, -1).every((message, index) => message === messages[index]));
+  assert.deepEqual(peekMemoryAnchor("indexed-scale")?.prefixEntryIds, entries.map(item => item.id));
+  const tail = user("more history");
+  const extended = withEffectiveMemory([...result, tail], memory, { sessionId: "indexed-scale", entries: [...entries, source("tail", tail)] });
+  assert.equal(carrierIndexIn(extended), messages.length);
+  assert.equal(extended.at(-1), tail);
   assert.deepEqual(peekMemoryAnchor("indexed-scale")?.prefixEntryIds, entries.map(item => item.id));
 });
 
@@ -76,4 +82,25 @@ test("own cleanup replacement is restored when disabled and applied again withou
   const sameBytes = structuredClone(result(cleaned)!);
   const notOwned = withEffectiveMemory([sameBytes], memory, { ...session, enabled: false });
   assert.equal(result(notOwned), sameBytes, "byte-identical foreign replacements are not ours to restore");
+  const mutated = result(cleaned)!;
+  mutated.content = [{ type: "text", text: "changed after cleanup" }];
+  const notRestored = withEffectiveMemory(cleaned, memory, { ...session, enabled: false });
+  assert.equal(result(notRestored), mutated);
+  assert.deepEqual(result(notRestored)?.content, [{ type: "text", text: "changed after cleanup" }]);
+  assert.equal(carrierIndexIn(cleaned), 0, "the caller array keeps its original carrier");
+});
+
+test("a cleanup rewrite that creates a duplicate does not bind either effective result", () => {
+  clearMemoryAnchors();
+  const tool = (text: string) => ({ role: "toolResult" as const, toolCallId: "call", toolName: "read", content: [{ type: "text" as const, text }], isError: false, timestamp: 1 });
+  const original = tool("full original body"), duplicate = tool("short"), tail = user("continue");
+  const decisions: ToolResultDecision[] = [{ entryId: "result", messageIndex: 0, toolCallId: "call", toolName: "read", kind: "semantic", action: "replace", text: "short", originalLength: 18, cleanedLength: 5, netSavings: 13 }];
+  const session = { sessionId: "cleanup-duplicates", entries: [source("result", original), source("duplicate", duplicate), source("tail", tail)], decisions };
+  const messages = [original, duplicate, tail];
+  const projected = withEffectiveMemory(messages, memory, session);
+  assert.deepEqual(projected[0], projected[1]);
+  assert.equal(projected[1], duplicate);
+  assert.equal(messages[0], original);
+  assert.equal(carrierIndexIn(projected), 3);
+  assert.deepEqual(peekMemoryAnchor(session.sessionId)?.prefixEntryIds, ["tail"]);
 });

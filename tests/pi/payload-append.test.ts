@@ -1,32 +1,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { Api, Context, Model, Provider } from "@earendil-works/pi-ai";
+import type { Api, Model, Provider } from "@earendil-works/pi-ai";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { openrouterProvider } from "@earendil-works/pi-ai/providers/openrouter";
 import { xaiProvider } from "@earendil-works/pi-ai/providers/xai";
-import { estimateContextTokens, estimateTextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { ModelRegistry, type InlineExtension } from "@earendil-works/pi-coding-agent";
-import { EngineError } from "../../src/engine/validation.js";
 import { applyLastUserTextAppend, SYNTHETIC_LAST_USER_APPEND, SYNTHETIC_LAST_USER_APPEND_B } from "./append-fixture.js";
-import {
-  authorizePayload, classifyPayloadChange, jsonView, lastUserTextAppend, payloadMode,
-} from "../../src/pi/payload.js";
-import { model } from "../engine/fixtures.js";
+import type { PayloadObservation } from "../../src/pi/payload.js";
 import { responsesSSE, fixture } from "./fixtures.js";
 
 const SYNTHETIC = SYNTHETIC_LAST_USER_APPEND;
 const SYNTHETIC_B = SYNTHETIC_LAST_USER_APPEND_B;
-
-function authorize(before: unknown, after: unknown, extra: Partial<Parameters<typeof authorizePayload>[0]> = {}) {
-  const beforeView = jsonView(before);
-  const afterView = jsonView(after);
-  const delta = classifyPayloadChange(beforeView, afterView, payloadMode(beforeView, afterView, after, before));
-  authorizePayload({
-    model, delta, before, after, inputTokens: 10, inputLimit: 8000, authorizedOutput: 8192,
-    context: extra.context ?? { messages: [] }, ...extra,
-  });
-  return delta;
-}
 
 
 function completionsSSE(modelId: string, text: string) {
@@ -49,7 +33,7 @@ async function nativeAppend(t: { after: (fn: () => Promise<void> | void) => void
   assert(catalog);
   let sends = 0;
   const bodies: Record<string, unknown>[] = [];
-  const admissions: Array<{ outcome?: string; code?: string; payload?: { mode?: string; categories?: string[]; transform?: string } }> = [];
+  const admissions: Array<{ outcome?: string; code?: string; payload?: PayloadObservation }> = [];
   const transport: typeof fetch = async (resource, init) => {
     sends++;
     bodies.push(await new Request(resource, init).json() as Record<string, unknown>);
@@ -75,118 +59,6 @@ async function nativeAppend(t: { after: (fn: () => Promise<void> | void) => void
   return { f, catalog, sends: () => sends, bodies, admissions };
 }
 
-test("last-user append wraps Completions string content and Responses array prefix", () => {
-  const completions = { model: "engine-test", stream: true, max_tokens: 16, messages: [{ role: "system", content: "sys" }, { role: "user", content: "ask" }] };
-  const wrapped = applyLastUserTextAppend(completions, SYNTHETIC);
-  assert.equal(wrapped.changed, true);
-  assert.deepEqual((wrapped.payload as { messages: unknown[] }).messages[0], { role: "system", content: "sys" });
-  assert.deepEqual((wrapped.payload as { messages: { content: unknown }[] }).messages[1]?.content, [
-    { type: "text", text: "ask" }, { type: "text", text: SYNTHETIC },
-  ]);
-  assert.equal(lastUserTextAppend(jsonView(completions), jsonView(wrapped.payload)).ok, true);
-
-  const responses = {
-    model: "engine-test", stream: true, max_output_tokens: 16,
-    input: [
-      { role: "user", content: [{ type: "input_text", text: "first" }, { type: "input_text", text: "second" }] },
-      { type: "function_call", call_id: "c1", name: "read", arguments: "{}" },
-      { role: "user", content: [{ type: "input_text", text: "latest" }, { type: "input_image", image_url: "https://invalid.example/x.png" }] },
-    ],
-    tools: [{ type: "function", name: "read" }],
-  };
-  const added = applyLastUserTextAppend(responses, SYNTHETIC);
-  assert.equal(added.changed, true);
-  const after = added.payload as { input: Array<{ content?: unknown }>; tools: unknown };
-  assert.deepEqual(after.input[0], responses.input[0]);
-  assert.deepEqual(after.input[1], responses.input[1]);
-  assert.deepEqual(after.tools, responses.tools);
-  assert.deepEqual(after.input[2]?.content, [
-    { type: "input_text", text: "latest" },
-    { type: "input_image", image_url: "https://invalid.example/x.png" },
-    { type: "input_text", text: SYNTHETIC },
-  ]);
-  const delta = authorize(responses, added.payload);
-  assert(delta.categories.includes("input"));
-  assert.equal(delta.imagesAdded, 0);
-  assert.equal(delta.append.ok, true);
-
-  const twice = applyLastUserTextAppend(wrapped.payload, SYNTHETIC_B);
-  assert.equal(twice.changed, true);
-  assert.equal(lastUserTextAppend(jsonView(completions), jsonView(twice.payload)).ok, true);
-  authorize(completions, twice.payload);
-  const twiceContent = (twice.payload as { messages: { content: Array<{ text?: string }> }[] }).messages[1]?.content;
-  assert.equal(twiceContent?.at(-2)?.text, SYNTHETIC);
-  assert.equal(twiceContent?.at(-1)?.text, SYNTHETIC_B);
-  const framed = { ...(twice.payload as Record<string, unknown>), metadata: { note: "y".repeat(50) } };
-  authorize(completions, framed);
-});
-
-test("unvalidated last-user rewrite, reorder, netting, media replace and tool change stay rejected", () => {
-  const before = {
-    model: "engine-test", stream: true, max_tokens: 16,
-    messages: [
-      { role: "user", content: "keep" },
-      { role: "user", content: [{ type: "text", text: "latest" }, { type: "image_url", image_url: { url: "https://invalid.example/a.png" } }] },
-    ],
-    tools: [{ type: "function", name: "read" }],
-  };
-  const replace = structuredClone(before);
-  replace.messages[1] = { role: "user", content: "rewritten" };
-  assert.equal(lastUserTextAppend(jsonView(before), jsonView(replace)).ok, false);
-  assert.throws(() => authorize(before, replace), EngineError);
-
-  const reorder = { ...before, messages: [before.messages[1], before.messages[0]] };
-  assert.throws(() => authorize(before, reorder), EngineError);
-
-  const netted = { ...before, messages: [{ role: "user", content: [{ type: "text", text: "keep" }, { type: "text", text: "latest" }, { type: "text", text: SYNTHETIC }] }] };
-  assert.throws(() => authorize(before, netted), EngineError);
-
-  const media = applyLastUserTextAppend(before, SYNTHETIC);
-  assert.equal(media.changed, true);
-  const replacedMedia = structuredClone(media.payload) as typeof before;
-  const last = replacedMedia.messages[1] as { content: Array<{ type?: string; image_url?: { url: string } }> };
-  last.content[1] = { type: "image_url", image_url: { url: "https://invalid.example/b.png" } };
-  assert.throws(() => authorize(before, replacedMedia), EngineError);
-
-  const tools = applyLastUserTextAppend(before, SYNTHETIC);
-  const changedTools = { ...(tools.payload as typeof before), tools: [{ type: "function", name: "write" }] };
-  assert.throws(() => authorize(before, changedTools), /unvalidated payload input,tools/);
-});
-
-test("append charges Nunc input headroom separately from Pi estimateContextTokens occupancy", () => {
-  const before = { model: "engine-test", stream: true, max_tokens: 800, messages: [{ role: "user", content: "hi" }] };
-  const after = applyLastUserTextAppend(before, "x".repeat(400));
-  assert.equal(after.changed, true);
-  assert.throws(() => authorize(before, after.payload, { inputTokens: 7900, inputLimit: 8000 }), /remaining safe input/);
-
-  const grok = { ...model, id: "grok-4.6", api: "openai-responses" as const, contextWindow: 500000, maxTokens: 500000 };
-  const smallPrompt = "a".repeat(4000);
-  const pContext: Context = { messages: [{ role: "user", content: smallPrompt, timestamp: 1 }] };
-  assert.equal(estimateContextTokens(pContext.messages).tokens, estimateTextTokens(smallPrompt));
-  const pBefore = { model: grok.id, stream: true, max_output_tokens: 494904, input: [{ role: "user", content: smallPrompt }] };
-  const pSmall = applyLastUserTextAppend(pBefore, "x".repeat(20));
-  assert.equal(pSmall.changed, true);
-  authorize(pBefore, pSmall.payload, { model: grok, context: pContext, inputTokens: 10000, inputLimit: 450000, authorizedOutput: grok.maxTokens });
-
-  const prompt = `First task ${"a".repeat(80000)}`;
-  const context: Context = { systemPrompt: "Perform the current task.", messages: [{ role: "user", content: prompt, timestamp: 1 }] };
-  const occupied = estimateContextTokens(context.messages).tokens;
-  const cap = 475870;
-  assert(occupied + cap < grok.contextWindow);
-  const grokBefore = { model: grok.id, stream: true, max_output_tokens: cap, input: [{ role: "user", content: prompt }] };
-  const grokSmall = applyLastUserTextAppend(grokBefore, SYNTHETIC);
-  authorize(grokBefore, grokSmall.payload, { model: grok, context, inputTokens: 90000, inputLimit: 450000, authorizedOutput: grok.maxTokens });
-  const grokHuge = applyLastUserTextAppend(grokBefore, "x".repeat(200000));
-  assert.throws(() => authorize(grokBefore, grokHuge.payload, { model: grok, context, inputTokens: 90000, inputLimit: 450000, authorizedOutput: grok.maxTokens }), /after native output clamp/);
-
-  const orGrok = { ...model, id: "x-ai/grok-4.6", api: "openai-completions" as const, contextWindow: 500000, maxTokens: 450000 };
-  const orBefore = { model: orGrok.id, stream: true, max_tokens: 450000, messages: [{ role: "user", content: prompt }] };
-  const orSmall = applyLastUserTextAppend(orBefore, SYNTHETIC);
-  authorize(orBefore, orSmall.payload, { model: orGrok, context, inputTokens: 90000, inputLimit: 450000, authorizedOutput: orGrok.maxTokens });
-  const orHuge = applyLastUserTextAppend(orBefore, "x".repeat(200000));
-  assert.throws(() => authorize(orBefore, orHuge.payload, { model: orGrok, context, inputTokens: 90000, inputLimit: 450000, authorizedOutput: orGrok.maxTokens }), /after native output clamp/);
-});
-
 test("stock loader last-user append reaches Responses HTTP; original text and tools stay", { timeout: 90000 }, async t => {
   const run = await nativeAppend(t, { inputLimit: 8000, inject: payload => {
     const result = applyLastUserTextAppend(payload, SYNTHETIC);
@@ -201,7 +73,7 @@ test("stock loader last-user append reaches Responses HTTP; original text and to
   assert.equal(lastUser.content.at(-1)?.type, "input_text");
   assert.equal(lastUser.content.at(-1)?.text, SYNTHETIC);
   assert(lastUser.content.some(part => part.type === "input_text" && part.text?.includes("Native last-user append request")));
-  assert(run.admissions.some(a => a.outcome === "delegate" && a.payload?.transform === "last-user-text-append"));
+  assert(run.admissions.some(a => a.outcome === "delegate" && a.payload?.mode === "replacement" && a.payload.categories.includes("input")));
   assert.doesNotMatch(JSON.stringify(run.admissions), new RegExp(SYNTHETIC));
 });
 
@@ -218,7 +90,7 @@ test("two last-user append hooks reach Responses HTTP with both suffix parts", {
     !!item && typeof item === "object" && (item as { role?: unknown }).role === "user");
   assert.equal(lastUser?.content.at(-2)?.text, SYNTHETIC);
   assert.equal(lastUser?.content.at(-1)?.text, SYNTHETIC_B);
-  assert(run.admissions.some(a => a.outcome === "delegate" && a.payload?.transform === "last-user-text-append"));
+  assert(run.admissions.some(a => a.outcome === "delegate" && a.payload?.mode === "replacement" && a.payload.categories.includes("input")));
 });
 
 test("xai grok-4.6 80k last-user append reaches Responses HTTP; overlarge append is zero-send", { timeout: 90000 }, async t => {
@@ -239,14 +111,14 @@ test("xai grok-4.6 80k last-user append reaches Responses HTTP; overlarge append
   const lastUser = [...input].reverse().find((item): item is { content: Array<{ text?: string }> } =>
     !!item && typeof item === "object" && (item as { role?: unknown }).role === "user");
   assert.equal(lastUser?.content.at(-1)?.text, SYNTHETIC);
-  assert(small.admissions.some(a => a.outcome === "delegate" && a.payload?.transform === "last-user-text-append"));
+  assert(small.admissions.some(a => a.outcome === "delegate" && a.payload?.mode === "replacement" && a.payload.categories.includes("input")));
 
   const huge = await nativeAppend(t, {
     provider: xai, catalog, sse: responsesSSE, prompt,
     inject: payload => { const result = applyLastUserTextAppend(payload, "x".repeat(200000)); return result.changed ? result.payload : undefined; },
   });
   assert.equal(huge.sends(), 0);
-  assert(huge.admissions.some(a => a.outcome === "reject" && a.code === "CAPACITY" && a.payload?.transform === "last-user-text-append"));
+  assert(huge.admissions.some(a => a.outcome === "reject" && a.code === "CAPACITY" && a.payload?.mode === "replacement" && a.payload.categories.includes("input")));
   const last = huge.f.runtime.session.messages.at(-1);
   assert.equal(last?.role, "assistant");
   assert.match(last.role === "assistant" ? last.errorMessage ?? "" : "", /context_length_exceeded: Nunc local CAPACITY/);

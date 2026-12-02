@@ -516,7 +516,7 @@ test("later hooks appear only on last-main; independent calls and queued D stay 
   assert.equal(JSON.stringify(maintained.lastMaintenance?.before).includes(HOOK_B), false);
 });
 
-test("native serializer last-user appends are observed without diagnostic bodies; unmapped rewrites reject", async t => {
+test("native serializer appends and cooperative rewrites are observed without diagnostic bodies", async t => {
   const catalog = openaiProvider().getModels().find(m => m.id === "gpt-4.1");
   assert(catalog);
   let sends = 0;
@@ -550,10 +550,10 @@ test("native serializer last-user appends are observed without diagnostic bodies
   assert.equal(sends, 1);
   const last = captured.context().read(captured.ctx()).lastMain;
   assert.equal(last?.outcome, "delegate");
-  assert.equal(last?.payload?.transform, "last-user-text-append");
-  assert.equal(last?.payload?.addedText?.includes(SYNTHETIC_LAST_USER_APPEND), true);
-  assert.equal(last?.payload?.addedText?.includes(SYNTHETIC_LAST_USER_APPEND_B), true);
-  assert(last?.payload?.addedTokens !== undefined && last.payload.addedTokens >= textTokens(SYNTHETIC_LAST_USER_APPEND + SYNTHETIC_LAST_USER_APPEND_B));
+  assert.equal(last?.payload?.mode, "replacement");
+  assert(last?.payload?.chargedGrowthTokens && last.payload.chargedGrowthTokens >= textTokens(SYNTHETIC_LAST_USER_APPEND + SYNTHETIC_LAST_USER_APPEND_B));
+  assert(!JSON.stringify(last).includes(SYNTHETIC_LAST_USER_APPEND));
+  assert(!JSON.stringify(last).includes(SYNTHETIC_LAST_USER_APPEND_B));
   assert.equal(JSON.stringify(admissions).includes(SYNTHETIC_LAST_USER_APPEND), false);
   assert.equal(JSON.stringify(admissions).includes(SYNTHETIC_LAST_USER_APPEND_B), false);
 
@@ -561,7 +561,7 @@ test("native serializer last-user appends are observed without diagnostic bodies
   const replaceBound = { apiKey: "offline-fixture-key", fetch: (async (resource, init) => {
     replaceSends++;
     await new Request(resource, init).json();
-    return new Response("", { status: 500 });
+    return responsesSSE(catalog.id, "Controlled response after cooperative replacement.");
   }) as typeof fetch, maxRetries: 0 as const };
   const replaceProvider: Provider = {
     ...openai,
@@ -585,12 +585,12 @@ test("native serializer last-user appends are observed without diagnostic bodies
   new ModelRegistry(g.modelRuntime).registerProvider(replaceProvider);
   await g.modelRuntime.setRuntimeApiKey("openai", "offline-fixture-key");
   await g.runtime.session.setModel(catalog);
-  await g.runtime.session.prompt("Unmapped rewrite");
-  const rejected = replaced.context().read(replaced.ctx()).lastMain;
-  assert.equal(rejected?.outcome, "reject", JSON.stringify(rejected?.payload));
-  assert.equal(replaceSends, 0);
-  assert.notEqual(rejected?.payload?.transform, "last-user-text-append");
-  assert.equal(rejected?.payload?.unmappedIncrement?.unknown, true);
+  await g.runtime.session.prompt("Cooperative rewrite");
+  const rewritten = replaced.context().read(replaced.ctx()).lastMain;
+  assert.equal(rewritten?.outcome, "delegate", JSON.stringify(rewritten?.payload));
+  assert.equal(replaceSends, 1);
+  assert(rewritten?.payload?.categories.includes("input"));
+  assert(!JSON.stringify(rewritten).includes("replaced-not-append"));
 });
 
 test("session/path/reload drop observations; read does not write or compact", async t => {
@@ -718,7 +718,7 @@ test("tool definitions and frozen F survive later model change; snapshots stay d
   assert.notEqual(invalidated.lastMaintenance?.before.system.text, "mutated-freeze");
 });
 
-test("append plus metadata exposes text tokens separately from charged overhead; initial metadata is visible", async t => {
+test("append plus metadata charges unattributed serialized growth; initial metadata is separate", async t => {
   const catalog = openaiProvider().getModels().find(m => m.id === "gpt-4.1");
   assert(catalog);
   let sends = 0;
@@ -755,10 +755,9 @@ test("append plus metadata exposes text tokens separately from charged overhead;
   assert.equal(sends, 1);
   const last = captured.context().read(captured.ctx()).lastMain;
   assert.equal(last?.outcome, "delegate");
-  assert.equal(last?.payload?.transform, "last-user-text-append");
-  assert.equal(last?.payload?.addedTokens, textTokens(SYNTHETIC_LAST_USER_APPEND));
-  assert(last?.payload?.chargedGrowthTokens !== undefined && last.payload.chargedGrowthTokens > (last.payload.addedTokens ?? 0));
-  assert.equal(last.payload?.unallocatedOverheadTokens, (last.payload?.chargedGrowthTokens ?? 0) - (last.payload?.addedTokens ?? 0));
+  assert.equal(last?.payload?.mode, "replacement");
+  assert(last?.payload?.chargedGrowthTokens !== undefined && last.payload.chargedGrowthTokens > textTokens(SYNTHETIC_LAST_USER_APPEND));
+  assert.equal(last.payload.unallocatedOverheadTokens, last.payload.chargedGrowthTokens);
   assert(last.inputTokens !== undefined && last.layout.heuristic.tokens !== null);
   const accounted = (last.layout.heuristic.tokens ?? 0) + (last.initialMetadataTokens ?? 0) + (last.payload?.chargedGrowthTokens ?? 0);
   assert.equal(last.inputTokens, accounted);

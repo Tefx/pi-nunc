@@ -70,14 +70,13 @@ function scopeLastMain(last: LastMainContext | undefined, add: (node: CtxNode) =
       id: "last-main:payload",
       label: "Payload",
       description: last.payload.mode,
-      preview: payloadPreview(last),
-      children: last.payload.addedText !== undefined ? [add({
-        id: "last-main:payload:added",
-        label: "added text",
-        ...(last.payload.addedTokens !== undefined ? { description: `${last.payload.addedTokens} tok` } : {}),
-        preview: last.payload.addedText,
-        children: [],
-      })] : [],
+      preview: [
+        `payload ${last.payload.mode} [${last.payload.categories.join(",") || "none"}]`,
+        last.payload.chargedGrowthTokens !== undefined ? `chargedGrowthTokens ${last.payload.chargedGrowthTokens}` : "",
+        last.payload.unallocatedOverheadTokens !== undefined ? `unallocatedOverheadTokens ${last.payload.unallocatedOverheadTokens}` : "",
+        last.initialMetadataTokens !== undefined ? `initialMetadataTokens ${last.initialMetadataTokens}` : "",
+      ].filter(Boolean).join("\n"),
+      children: [],
     }));
   }
   if (last.layout.unavailable) {
@@ -313,20 +312,6 @@ function messageChildren(prefix: string, messages: readonly ContextMessage[], as
 }
 
 function lastMainSummary(last: LastMainContext): string { return lastMainLines(last).join("\n"); }
-
-function payloadPreview(last: LastMainContext): string {
-  const payload = last.payload;
-  if (!payload) return "payload not observed";
-  return [
-    `payload ${payload.mode} [${payload.categories.join(",") || "none"}]`,
-    payload.transform !== undefined ? `transform ${payload.transform}` : "",
-    payload.addedTokens !== undefined ? `addedTokens ${payload.addedTokens}` : "",
-    payload.chargedGrowthTokens !== undefined ? `chargedGrowthTokens ${payload.chargedGrowthTokens}` : "",
-    payload.unallocatedOverheadTokens !== undefined ? `unallocatedOverheadTokens ${payload.unallocatedOverheadTokens}` : "",
-    last.initialMetadataTokens !== undefined ? `initialMetadataTokens ${last.initialMetadataTokens}` : "",
-    payload.unmappedIncrement ? `unmappedIncrement ${payload.unmappedIncrement.tokens} unknown` : "",
-  ].filter(Boolean).join("\n");
-}
 
 function maintenanceSummary(last: LastMaintenanceContext): string {
   const cut = last.cut ? `B ${last.cut.retiredEntryIds.length} · K ${last.cut.keptEntryIds.length} · firstKept ${last.cut.firstKeptEntryId}` : "B/K unknown (no extraction cut yet)";

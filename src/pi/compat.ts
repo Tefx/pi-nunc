@@ -18,14 +18,14 @@ export function satisfiesStableRange(version: string, range: string): boolean {
     (minor! > floorMinor! || minor === floorMinor && patch! >= floorPatch!);
 }
 
-/** Runtime policy: stable1.x from the tested public-API baseline; Pi supplies host peers. */
-export const SUPPORTED_PI_RANGE = "^1.0.3";
+/** Runtime policy: stable Pi from the native context_with_system baseline; Pi supplies host peers. */
+export const SUPPORTED_PI_RANGE = "^1.7.0";
 export function isSupportedPiVersion(version: unknown): boolean {
   if (typeof version !== "string") return false;
   const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.exec(version);
   if (!match || match[0] !== version) return false;
   const [major, minor, patch] = match.slice(1, 4).map(Number);
-  return [major, minor, patch].every(Number.isSafeInteger) && major === 1 && (minor! > 0 || patch! >= 3);
+  return [major, minor, patch].every(Number.isSafeInteger) && major === 1 && minor! >= 7;
 }
 export function assertSupportedPiVersion(version: unknown): void {
   if (!isSupportedPiVersion(version)) throw new EngineError("CONFIG", `Nunc requires stable Pi ${SUPPORTED_PI_RANGE}; found ${String(version)}. Prereleases and other major versions require explicit compatibility work.`);

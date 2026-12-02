@@ -123,11 +123,8 @@ export interface CurrentContext {
   budget: ContextBudget;
 }
 export interface LastMainPayload extends PayloadObservation {
-  addedTokens?: number;
-  addedText?: string;
   chargedGrowthTokens?: number;
   unallocatedOverheadTokens?: number;
-  unmappedIncrement?: { tokens: number; unknown: true };
 }
 export interface LastMainContext {
   scope: "last-main";
@@ -138,11 +135,8 @@ export interface LastMainContext {
   outcome: "delegate" | "reject";
   streamFailure?: "error";
   code?: string;
-  resolution?: AdmissionObservation["resolution"];
-  resolutionDetail?: AdmissionObservation["resolutionDetail"];
   estimator?: AdmissionObservation["estimator"];
   estimateReason?: AdmissionObservation["estimateReason"];
-  hostPromptMatchesRequest?: boolean;
   anchorTrailingMessages?: number;
   inputTokens?: number;
   inputLimit?: number;
@@ -291,11 +285,8 @@ export function createContextSurface(options: {
           ...(streamFailure ? { streamFailure } : {}),
           layout: unavailableLayout(),
           ...(observation.code ? { code: observation.code } : {}),
-          ...(observation.resolution ? { resolution: observation.resolution } : {}),
-          ...(observation.resolutionDetail ? { resolutionDetail: observation.resolutionDetail } : {}),
           ...(observation.estimator ? { estimator: observation.estimator } : {}),
           ...(observation.estimateReason ? { estimateReason: observation.estimateReason } : {}),
-          ...(observation.hostPromptMatchesRequest === undefined ? {} : { hostPromptMatchesRequest: observation.hostPromptMatchesRequest }),
           ...(observation.anchorTrailingMessages === undefined ? {} : { anchorTrailingMessages: observation.anchorTrailingMessages }),
           ...(observation.inputTokens === undefined ? {} : { inputTokens: observation.inputTokens }),
           ...(observation.inputLimit === undefined ? {} : { inputLimit: observation.inputLimit }),
@@ -496,24 +487,13 @@ function measureBudget(model: Model<Api>, config: EngineConfig, fixed: FixedCont
 
 function payloadView(observation: PayloadObservation | undefined, growth: AdmissionLayoutEvent["payloadGrowth"]): LastMainPayload | undefined {
   if (!observation && !growth) return;
-  const base: LastMainPayload = observation ? { ...observation } : { mode: "noop", categories: [] };
-  if (!growth) return base;
-  base.chargedGrowthTokens = growth.chargedTokens;
-  if (growth.append) {
-    base.transform ??= "last-user-text-append";
-    if (growth.addedTokens !== undefined) base.addedTokens = growth.addedTokens;
-    if (growth.addedText !== undefined) base.addedText = growth.addedText;
-    const overhead = growth.chargedTokens - (growth.addedTokens ?? 0);
-    if (overhead > 0) base.unallocatedOverheadTokens = overhead;
-    return base;
-  }
-  const categories = observation?.categories ?? [];
-  if (categories.some(category => category === "input" || category === "tools" || category === "media")) {
-    base.unmappedIncrement = { tokens: growth.chargedTokens, unknown: true };
-  } else if (growth.chargedTokens > 0) {
-    base.unallocatedOverheadTokens = growth.chargedTokens;
-  }
-  return base;
+  const charged = growth?.chargedTokens ?? 0;
+  return {
+    mode: observation?.mode ?? "noop",
+    categories: observation?.categories ?? [],
+    // No part of the payload charge is attributed to transcript blocks.
+    ...(charged > 0 ? { chargedGrowthTokens: charged, unallocatedOverheadTokens: charged } : {}),
+  };
 }
 
 function captureSentCut(current: LastMaintenanceContext | undefined, context: Context): void {

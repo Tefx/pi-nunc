@@ -24,8 +24,25 @@ test("unmapped, partially mapped and ambiguous source boundaries rebuild without
     const changed = mode === "partial" ? [entry("root", "ancestor"), entry("b", "original B")] : mode === "ambiguous" ? old : [entry("b", "original B")];
     const next = withEffectiveMemory(nextPrefix, memory, { sessionId: mode, entries: changed });
     assert.equal(carrierIndexIn(next), nextPrefix.length);
-    assert.deepEqual(next.filter((_, i) => i !== carrierIndexIn(next)), nextPrefix);
+    assert(next.slice(0, -1).every((message, index) => message === nextPrefix[index]));
   }
+});
+
+test("rewritten carrier objects are stripped by identity, but edited copies stay in history", () => {
+  const history = user("native source");
+  const session = { sessionId: "carrier-copy", entries: [entry("source", history.content)] };
+  const first = withEffectiveMemory([history], memory, session);
+  const carrier = first[1]!;
+  const copy = { ...structuredClone(carrier), content: "copied and edited by a hook" };
+  const rewritten = Object.assign(carrier, { content: copy.content });
+  const hook = [history, rewritten, copy];
+  const projected = withEffectiveMemory(hook, memory, session);
+  assert.equal(carrierIndexIn(projected), 1);
+  assert.equal(projected[0], history);
+  assert.equal(projected[2], copy);
+  assert.notEqual(projected[1], rewritten);
+  assert.equal(hook[1], rewritten);
+  assert.equal(carrierIndexIn([copy]), undefined);
 });
 
 test("real loader cloned/modified hook on a disjoint selected path cannot reuse an unbound prefix", async t => {

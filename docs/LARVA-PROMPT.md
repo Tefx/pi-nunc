@@ -1,3 +1,7 @@
+> **Status: RETIRED HISTORICAL REFERENCE (Ninth Closure)**
+>
+> `larva:resolve-system-prompt:v1` and `hostPromptMatchesRequest` were retired in favor of Pi `1.7.0`'s native two-phase `context` → `context_with_system` pipeline (`docs/NINTH-SUBSTRATE-DEBLOAT-CLOSURE.md` §1.2). This document is retained only for historical `plan.yaml` reference integrity; do not implement against it.
+
 # Larva 请求级系统指令桥接
 
 Compatibility: Pi `1.7.0` and Larva `0.9.0`. See [PI-1-7-AND-EIGHTH-CLOSURE.md](PI-1-7-AND-EIGHTH-CLOSURE.md) §1.2.3.

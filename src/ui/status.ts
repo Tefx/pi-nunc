@@ -178,7 +178,6 @@ export function lastMainLines(last: LastMainContext | undefined): string[] {
     `Observed: ${new Date(last.observedAt).toISOString()}`,
     `Scope: last-main · ${last.outcome}${last.code ? ` ${last.code}` : ""}`,
   ];
-  if (last.resolution) lines.push(`Resolution: ${last.resolution}${last.resolutionDetail ? ` (${last.resolutionDetail})` : ""}`);
   if (last.estimator) lines.push(`Estimator: ${last.estimator}`);
   const position = memoryIndexLine(last.layout, "last-main");
   if (position) lines.push(position);

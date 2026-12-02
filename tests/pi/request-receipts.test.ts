@@ -114,7 +114,6 @@ test("user then idle custom then real tool then second callback reuses the earli
   assert(!env.f.calls[1]?.systemPrompt?.includes("<turn-override>"));
   assert(!env.f.calls[2]?.systemPrompt?.includes("<turn-override>"));
   const toolAdmission = mains(env.observations).filter(o => o.outcome === "delegate").at(-1);
-  assert.equal(toolAdmission?.hostPromptMatchesRequest, true);
   const toolAssistant = [...env.f.runtime.session.messages].reverse().find(message => message.role === "assistant" && message.stopReason !== "toolUse");
   assert(toolAssistant?.role === "assistant");
   const lowUsage = toolAssistant.usage.totalTokens;

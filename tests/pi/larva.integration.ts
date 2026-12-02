@@ -8,7 +8,7 @@ import { type Api, type Model, type Provider } from "@earendil-works/pi-ai";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { openaiCodexProvider } from "@earendil-works/pi-ai/providers/openai-codex";
 import { ModelRegistry, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { LARVA_RESOLVE_SYSTEM_PROMPT_EVENT, type AdmissionObservation } from "../../src/pi/admission.js";
+import type { AdmissionObservation } from "../../src/pi/admission.js";
 import { applyLastUserTextAppend } from "./append-fixture.js";
 import { memorySurface, type MemorySurface } from "../../src/pi/manual.js";
 import { renderMemory } from "../../src/engine/memory.js";
@@ -158,7 +158,7 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string)
   });
 }
 
-await t.test("real loader loads user-supplied Larva v1 and resolves system prompt through native Responses serializer", async t => {
+await t.test("real loader loads Larva and composes system prompt through native Responses serializer", async t => {
   const admissions: AdmissionObservation[] = [];
   const bodies: Record<string, unknown>[] = [];
 
@@ -209,7 +209,6 @@ await t.test("real loader loads user-supplied Larva v1 and resolves system promp
   const main = admissions.filter(a => a.kind === "main").at(-1);
   assert(main);
   assert.equal(main.outcome, "delegate");
-  assert.equal(main.resolution, "resolved");
 });
 
 await t.test("stable actual Larva state leaves target instructions unchanged in native Codex serializer and establishes reusable receipt", async t => {
@@ -267,7 +266,6 @@ await t.test("stable actual Larva state leaves target instructions unchanged in 
   const turn1 = admissions.filter(a => a.kind === "main").at(-1);
   assert(turn1);
   assert.equal(turn1.outcome, "delegate");
-  assert.equal(turn1.resolution, "resolved");
   assert.equal(turn1.estimator, "pi-heuristic");
 
   // Turn 2: stable state repeat must reuse receipt and keep payload instructions unchanged
@@ -278,7 +276,6 @@ await t.test("stable actual Larva state leaves target instructions unchanged in 
   const turn2 = admissions.filter(a => a.kind === "main").at(-1);
   assert(turn2);
   assert.equal(turn2.outcome, "delegate");
-  assert.equal(turn2.resolution, "resolved");
   assert.equal(turn2.estimator, "pi-usage-backed");
   assert.equal(turn2.estimateReason, "matching-receipt");
 });
@@ -408,7 +405,6 @@ await t.test("temporary borrow and automatic restoration with grant/revoke/grant
   // Check Nunc admission for continuation turn
   const contAdmission = admissions.filter(a => a.kind === "main" && a.outcome === "delegate" && a.payload)[1];
   assert(contAdmission);
-  assert.equal(contAdmission.resolution, "resolved");
   assert.equal(contAdmission.payload?.mode, "identity");
 
   assert.equal(surfaceRef!.patch(ctxRef!, { expectedRevision: surfaceRef!.read(ctxRef!).revision, update: [{ id: "s1", text: "M3 after automatic restoration" }] }).ok, true);
@@ -428,10 +424,9 @@ await t.test("temporary borrow and automatic restoration with grant/revoke/grant
   // Wire instructions for idle turn strictly equals the Turn 1 primary wire instructions
   assert.equal(idleInstr, wireInstructions(bodies[0]!));
 
-  // Check Nunc admission for idle callback turn: restored primary prompt resolved and receipt reused
+  // Check Nunc admission for idle callback turn: restored primary prompt composed and receipt reused
   const idleAdmission = admissions.filter(a => a.kind === "main" && a.outcome === "delegate").at(-1);
   assert(idleAdmission);
-  assert.equal(idleAdmission.resolution, "resolved");
   assert.equal(idleAdmission.estimator, "pi-usage-backed");
   assert.equal(idleAdmission.estimateReason, "matching-receipt");
   assert.equal(idleAdmission.receiptBreakdown?.currentMTokens, memoryTokens(surfaceRef!.read(ctxRef!).memory.slots));
@@ -440,24 +435,26 @@ await t.test("temporary borrow and automatic restoration with grant/revoke/grant
   assert.equal((bodies[2]!.input as unknown[]).filter(item => JSON.stringify(item).includes("M3 after automatic restoration")).length, 1);
 });
 
-await t.test("real resource reload invalidates old resolver listener and native maintenance stays isolated", async t => {
-  let capturedBus: any;
-  let maintenanceActive = false;
-  let maintenanceResolverEmissions = 0;
+await t.test("native two-phase context -> context_with_system composition survives reload and keeps maintenance isolated", async t => {
+  const admissions: AdmissionObservation[] = [];
+  const bodies: Record<string, unknown>[] = [];
+  const phases: string[] = [];
 
   const f = await fixture({
     extensions: [larvaExtensionPath],
     flagValues: [["larva-mode", "auto"]],
-    bus(b) {
-      capturedBus = b;
-      const origEmit = b.emit;
-      b.emit = (channel, data) => {
-        if (channel === LARVA_RESOLVE_SYSTEM_PROMPT_EVENT && maintenanceActive) {
-          maintenanceResolverEmissions++;
-        }
-        return origEmit(channel, data);
-      };
-    },
+    extras: [{
+      name: "two-phase-observer",
+      factory(pi) {
+        pi.events.on("nunc:admission", val => {
+          const observation = val as AdmissionObservation;
+          admissions.push(observation);
+          if (observation.kind === "main") phases.push("admission");
+        });
+        pi.on("context", () => { phases.push("context"); });
+        pi.on("context_with_system", () => { phases.push("context_with_system"); });
+      },
+    }],
   });
   t.after(async () => {
     await f.close();
@@ -468,7 +465,15 @@ await t.test("real resource reload invalidates old resolver listener and native 
   assert(model);
   const credential = oauthFixture();
   await f.credentials.modify(model.provider, async () => credential);
-  const bound = { apiKey: credential.access, fetch: async () => codexSSE(model.id, "Reload test."), transport: "sse" as const, maxRetries: 0 as const };
+  const transport: typeof fetch = async (resource, init) => {
+    const request = new Request(resource, init);
+    const bytes = Buffer.from(await request.arrayBuffer());
+    const decoded = request.headers.get("content-encoding") === "zstd" ? zstdDecompressSync(bytes) : bytes;
+    bodies.push(JSON.parse(decoded.toString("utf8")) as Record<string, unknown>);
+    phases.push("provider");
+    return codexSSE(model.id, "Two-phase composition test.");
+  };
+  const bound = { apiKey: credential.access, fetch: transport, transport: "sse" as const, maxRetries: 0 as const };
   const nativeModel = (m: Model<any>): Model<"openai-codex-responses"> => ({ ...m, api: "openai-codex-responses" });
   new ModelRegistry(f.modelRuntime).registerProvider({
     ...provider,
@@ -476,38 +481,35 @@ await t.test("real resource reload invalidates old resolver listener and native 
     streamSimple: (m, context, options) => provider.streamSimple(nativeModel(m), context, { ...options, ...bound }),
   });
   await f.runtime.session.setModel(model);
-
   await f.runtime.session.prompt("/larva-persona synth-codex-primary");
 
-  // Step 1: Prove exactly ONE resolver reply from initial instance
-  let repliesBefore = 0;
-  capturedBus.emit(LARVA_RESOLVE_SYSTEM_PROMPT_EVENT, {
-    scope: "main",
-    systemPrompt: "test",
-    reply: () => { repliesBefore++; },
-  });
-  assert.equal(repliesBefore, 1);
+  // Step 1: Verify two-phase context -> context_with_system -> Admission composition
+  phases.length = 0;
+  await f.runtime.session.prompt("Before reload");
+  assert.deepEqual(phases, ["context", "context_with_system", "admission", "provider"]);
+  assert.equal(bodies.length, 1);
+  assert(wireInstructions(bodies[0]!).includes("synth-codex-primary"));
+  assert.equal(admissions.filter(a => a.kind === "main").at(-1)?.outcome, "delegate");
 
-  // Step 2: Native maintenance isolation - count emissions during compact()
+  // Step 2: Native maintenance isolation - maintenance must not carry Larva persona instructions
   f.seed();
-  f.respond(memoryPatch);
-  maintenanceActive = true;
+  phases.length = 0;
   await f.runtime.session.compact();
-  maintenanceActive = false;
-  // Maintenance must cause exactly ZERO resolver event emissions!
-  assert.equal(maintenanceResolverEmissions, 0);
+  assert.deepEqual(phases, ["provider"]);
+  assert.equal(admissions.at(-1)?.kind, "maintenance");
+  assert.equal(admissions.at(-1)?.outcome, "delegate");
+  assert.equal(bodies.length, 2);
+  assert(!wireInstructions(bodies[1]!).includes("synth-codex-primary"), "maintenance must stay isolated from Larva persona instructions");
 
-  // Step 3: Real resource reload
+  // Step 3: Real resource reload preserves single two-phase composition without duplicate persona prompts
   await f.runtime.session.reload();
-
-  // Step 4: After real reload, old listener was invalidated; exactly ONE reply from new instance
-  let repliesAfter = 0;
-  capturedBus.emit(LARVA_RESOLVE_SYSTEM_PROMPT_EVENT, {
-    scope: "main",
-    systemPrompt: "test",
-    reply: () => { repliesAfter++; },
-  });
-  assert.equal(repliesAfter, 1, "Old instance must be unregistered; exactly one new resolver replies");
+  phases.length = 0;
+  await f.runtime.session.prompt("After reload");
+  assert.deepEqual(phases, ["context", "context_with_system", "admission", "provider"]);
+  assert.equal(bodies.length, 3);
+  const afterReloadInstr = wireInstructions(bodies.at(-1)!);
+  assert.equal(afterReloadInstr.split("You are synthetic persona synth-codex-primary.").length - 1, 1);
+  assert.equal(admissions.filter(a => a.kind === "main").at(-1)?.outcome, "delegate");
 });
 
 await t.test("genuine late change at before_provider_request validates and charges growth", async t => {
@@ -560,9 +562,9 @@ await t.test("genuine late change at before_provider_request validates and charg
   const main = admissions.filter(a => a.kind === "main" && a.outcome === "delegate" && a.payload).at(-1);
   assert(main);
   assert.equal(main.outcome, "delegate");
-  assert.equal(main.resolution, "resolved");
   assert(main.payload);
-  assert.equal(main.payload.transform, "last-user-text-append");
+  assert.equal(main.payload.mode, "replacement");
+  assert(main.payload.categories.includes("input"));
 });
 
 await t.test("real Pi/Larva/Nunc joint loop: model-tool M mutation, native serializer wire payload verification, tail carrier, and usage-backed receipt reuse", async t => {
@@ -711,7 +713,6 @@ await t.test("real Pi/Larva/Nunc joint loop: model-tool M mutation, native seria
   // Check Nunc admission for Prompt 2: must reuse receipt!
   const main2 = admissions.filter(a => a.kind === "main" && a.outcome === "delegate").at(-1)!;
   assert(main2);
-  assert.equal(main2.resolution, "resolved");
   assert.equal(main2.estimator, "pi-usage-backed");
   assert.equal(main2.estimateReason, "matching-receipt");
   assert(main2.receiptBreakdown?.currentMTokens! > 0);
@@ -1133,7 +1134,6 @@ await t.test("mid-conversation SystemMessage.sections updates and late post-free
 
   const main2 = admissions.filter(a => a.kind === "main").at(-1)!;
   assert.equal(main2.outcome, "delegate");
-  assert.equal(main2.resolution, "resolved");
 });
 
 await t.test("actual Larva default persona cannot keep an unauthorized model after native RPC startup restore", { timeout: 90000 }, async t => {

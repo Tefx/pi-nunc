@@ -617,7 +617,7 @@ export async function runSegment(job: WorkerJob, overrides: { controlledModels?:
         report.prerequisites.push({ check: "composed provider wrapper actually delegated during continuation", status: wrapped ? "PROVEN" : "UNPROVEN" });
         if (input.overrides?.some(o => o.requirement === "stable-memory-larva")) {
           const main = report.requests?.filter(r => r.kind === "main") ?? [];
-          report.prerequisites.push({ check: "actual Larva v1 resolved every composed main request", status: main.length > 0 && main.every(r => r.admission?.resolution === "resolved") ? "PROVEN" : "UNPROVEN" });
+          report.prerequisites.push({ check: "composed main requests delegated with actual Larva loaded", status: main.length > 0 && main.every(r => r.admission?.outcome === "delegate") ? "PROVEN" : "UNPROVEN" });
         }
       }
       if (selection.id === "m2") for (const continuation of ["b2", "d2", "f"]) {

@@ -157,16 +157,3 @@ export function legalCuts(active: ActiveEntry[]): number[] {
   requireResolvedToolBatch(pending);
   return cuts;
 }
-
-/** Copy on entry, not after awaiting the provider. Freeze only detached plain task data. */
-export function freezeCopy<T>(value: T): T {
-  const copy = structuredClone(value);
-  function freeze(v: unknown): void {
-    if (v !== null && typeof v === "object") {
-      for (const child of Object.values(v)) freeze(child);
-      Object.freeze(v);
-    }
-  }
-  freeze(copy);
-  return copy;
-}

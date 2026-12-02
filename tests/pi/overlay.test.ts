@@ -610,7 +610,7 @@ test("preview and error carriage returns cannot overwrite borders; short termina
   }
 });
 
-test("context nodes distinguish unobserved memory and expose fallback carrier and payload transform", async t => {
+test("context nodes distinguish unobserved memory and expose fallback carrier and payload mode", async t => {
   const { context, ctx } = await prepared(t);
   const observed = context().read(ctx());
   const { memory: _memory, memoryIndex: _index, ...withoutMemory } = observed.current.layout;
@@ -620,10 +620,10 @@ test("context nodes distinguish unobserved memory and expose fallback carrier an
   const layout: ContextLayout = { ...withoutMemory, memory: { slots: [], tokens: 20 }, memoryIndex: 0 };
   const last: LastMainContext = { scope: "last-main", observedAt: 0, sessionId: "test", leafId: null,
     model: { provider: "test", id: "test", api: "test" }, outcome: "delegate", layout,
-    payload: { mode: "identity", categories: [], transform: "codex-system-instructions" } };
+    payload: { mode: "identity", categories: [] } };
   const nodes = buildContextNodes({ current: { ...observed.current, layout }, lastMain: last });
   assert.match(nodes.get("current:M")!.preview, /R projection insertion point, zero-based\): 0/);
-  assert.match(nodes.get("last-main:payload")!.preview, /transform codex-system-instructions/);
+  assert.match(nodes.get("last-main:payload")!.preview, /payload identity \[none\]/);
   assert(lastMainLines(last).includes("Memory index (normalized request transcript, zero-based): 0"));
   delete layout.memoryIndex;
   assert(lastMainLines(last).includes("Memory index (normalized request transcript, zero-based): unknown"));

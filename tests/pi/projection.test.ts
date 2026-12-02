@@ -27,7 +27,9 @@ test("native edits share active, history, originals and anchor projection semant
   assert(projected.active.find(entry => entry.entryId === assistant)?.outputUsageUnavailable);
   assert.equal(originalResults(projected, [{ entryId: tool, messageIndex: 0 }], manager.getBranch())[0]?.text, "Edited visible body");
   const messages = manager.buildSessionContext().messages;
-  withEffectiveMemory(messages, projected.memory, { sessionId: manager.getSessionId(), entries });
+  const effective = withEffectiveMemory(messages, projected.memory, { sessionId: manager.getSessionId(), entries });
+  assert.equal(carrierIndexIn(effective), messages.length);
+  assert(effective.slice(0, -1).every((message, index) => message === messages[index]));
   assert.deepEqual(peekMemoryAnchor(manager.getSessionId())?.prefixEntryIds, projected.active.map(entry => entry.entryId));
   manager.appendCompaction("Retired", custom, 1000);
   const retired = project(manager.buildContextEntries());
@@ -110,6 +112,16 @@ test("saved cleanup digests distinguish block partitions and malformed cleanup c
   assert.equal(project(changed).cleanup.length, 0);
   manager.appendCustomEntry(MANUAL_MEMORY_TYPE, { nunc: before.memory, toolResultCleanup: {} });
   assert.equal(project(manager.buildContextEntries()).unavailable.length, 1);
+
+  for (const action of ["compact_toc", "strip_boilerplate"] as const) {
+    manager.appendCompaction("", id, 1000, { toolResultCleanup: sealDecisions(before.active, [{ ...decision, action, kind: "mechanical" }]) });
+    const entries = manager.buildContextEntries(), restored = project(entries);
+    assert.deepEqual(restored.cleanup.map(item => item.action), [action]);
+    const messages = withEffectiveMemory(manager.buildSessionContext().messages, restored.memory, { sessionId: manager.getSessionId(), entries, decisions: restored.cleanup });
+    const result = messages[0];
+    assert(result?.role === "toolResult");
+    assert.deepEqual(result.content, [{ type: "text", text: decision.text }]);
+  }
 });
 
 test("real main tool loop and extraction retain complete bodies, arguments, associations, and visible custom/bash/branch projections", async t => {

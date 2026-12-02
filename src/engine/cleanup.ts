@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
 import type { ActiveEntry, CleanupSkipped, CleanupUnavailable, Memory, Omission, SourceRef, ToolResultDecision, ToolResultEdit, ToolResultCleanupResult, ToolResultRef } from "./types.js";
 import { isMemoryUnchanged } from "./memory.js";
 import { canonical, integer, nonempty, record } from "./validation.js";
@@ -22,14 +21,6 @@ export function formatReplaceMarker(ref: ToolResultRef, summaryText: string): st
 
 export function formatDeduplicateMarker(target: ToolResultRef, keeper: ToolResultRef): string {
   return `[Nunc: identical tool result deduplicated; identical to entry ${keeper.entryId} message ${keeper.messageIndex}]`;
-}
-
-export function formatBoilerplateMarker(firstRef: ToolResultRef): string {
-  return `[Nunc: repeated tool boilerplate stripped; see entry ${firstRef.entryId} message ${firstRef.messageIndex}]`;
-}
-
-export function formatTocMarker(): string {
-  return `[Nunc reversible Invar TOC v2]`;
 }
 
 /**
@@ -95,119 +86,6 @@ export function cleanTerminalText(text: string): string | null {
   const cleaned = text.replace(SGR_ONLY_REGEX, "").replace(/\r\n/g, "\n");
   if (cleaned !== text && cleaned.length < text.length) {
     return cleaned;
-  }
-  return null;
-}
-
-export interface InvarDocSection {
-  level: number;
-  title: string;
-  slug: string;
-  line_start: number;
-  line_end: number;
-  char_count: number;
-  path?: string;
-  children?: InvarDocSection[];
-}
-
-export interface InvarDocTocPayload {
-  frontmatter?: Record<string, unknown> | null;
-  sections: InvarDocSection[];
-}
-
-// Only this bounded TOC shape has a compact reversible representation. Unknown
-// section fields or unsafe numeric metadata leave the original untouched.
-const MAX_TOC_DEPTH = 64;
-function losslessJsonValue(value: unknown, depth = 0): boolean {
-  if (depth > MAX_TOC_DEPTH) return false;
-  if (value === null || typeof value === "string" || typeof value === "boolean") return true;
-  if (typeof value === "number") return Number.isSafeInteger(value) && !Object.is(value, -0);
-  const values = Array.isArray(value) ? value : record(value) ? Object.values(value) : null;
-  return values !== null && values.every(child => losslessJsonValue(child, depth + 1));
-}
-
-function validateInvarSection(s: unknown, depth = 0): s is InvarDocSection {
-  if (depth > MAX_TOC_DEPTH || !record(s) || Object.keys(s).some(k => !["level", "title", "slug", "line_start", "line_end", "char_count", "path", "children"].includes(k))) return false;
-  if (!integer(s.level, 1) || typeof s.title !== "string" || typeof s.slug !== "string") return false;
-  if (!integer(s.line_start, 0) || !integer(s.line_end, 0) || !integer(s.char_count, 0)) return false;
-  if ([s.level, s.line_start, s.line_end, s.char_count].some(n => !Number.isSafeInteger(n) || Object.is(n, -0))) return false;
-  if ("path" in s && typeof s.path !== "string") return false;
-  if ("children" in s && (!Array.isArray(s.children) || !s.children.every(child => validateInvarSection(child, depth + 1)))) return false;
-  return true;
-}
-
-// Flags distinguish absent path/children from present empty values. JSON escaping
-// handles arbitrary titles, slugs, delimiters and newlines without a custom grammar.
-function encodeSection(s: InvarDocSection): unknown[] {
-  const flags = ("path" in s ? 1 : 0) | ("children" in s ? 2 : 0);
-  return [flags, s.level, s.title, s.slug, s.line_start, s.line_end, s.char_count,
-    ...("path" in s ? [s.path] : []), ...("children" in s ? [s.children!.map(encodeSection)] : [])];
-}
-
-function decodeSection(value: unknown, depth = 0): InvarDocSection | null {
-  if (depth > MAX_TOC_DEPTH || !Array.isArray(value) || !integer(value[0], 0) || value[0] > 3 || value.length !== 7 + (value[0] & 1 ? 1 : 0) + (value[0] & 2 ? 1 : 0)) return null;
-  const [flags, level, title, slug, line_start, line_end, char_count] = value;
-  const section: InvarDocSection = { level, title, slug, line_start, line_end, char_count };
-  let next = 7;
-  if (flags & 1) section.path = value[next++];
-  if (!validateInvarSection(section, depth)) return null;
-  if (flags & 2) {
-    const children = value[next];
-    if (!Array.isArray(children)) return null;
-    const decoded = children.map(child => decodeSection(child, depth + 1));
-    if (decoded.some(child => child === null)) return null;
-    section.children = decoded as InvarDocSection[];
-  }
-  return section;
-}
-
-/** Compact only recognized TOCs; preserve every supported field and its presence. */
-export function compactInvarDocToc(text: string): string | null {
-  let parsed: unknown;
-  try { parsed = JSON.parse(text); } catch { return null; }
-  if (!record(parsed) || Object.keys(parsed).some(k => k !== "sections" && k !== "frontmatter") ||
-    !Array.isArray(parsed.sections) || parsed.sections.length === 0 || !parsed.sections.every(section => validateInvarSection(section)) ||
-    ("frontmatter" in parsed && parsed.frontmatter !== null && !record(parsed.frontmatter)) ||
-    ("frontmatter" in parsed && !losslessJsonValue(parsed.frontmatter))) return null;
-  // Only stringify after proving depth is bounded. Reject duplicate properties
-  // and lexically altered values rather than silently collapsing them.
-  if (JSON.stringify(parsed) !== (losslessCompactJson(text) ?? text.trim())) return null;
-  const payload = ["frontmatter" in parsed ? 1 : 0, ...("frontmatter" in parsed ? [parsed.frontmatter] : []),
-    parsed.sections.map(encodeSection)];
-  const encoded = `${formatTocMarker()}\n${JSON.stringify(payload)}`;
-  // JSON object member order is immaterial; compare every parsed value and
-  // array position while rejecting dropped or synthesized optional fields.
-  const restored = decodeInvarDocToc(encoded);
-  return restored && isDeepStrictEqual(restored, parsed) && encoded.length < text.length ? encoded : null;
-}
-
-/** Reconstruct the exact supported JSON value tree, including optional-field presence. */
-export function decodeInvarDocToc(encoded: string): InvarDocTocPayload | null {
-  if (!encoded.startsWith(`${formatTocMarker()}\n`)) return null;
-  let payload: unknown;
-  try { payload = JSON.parse(encoded.slice(formatTocMarker().length + 1)); } catch { return null; }
-  if (!Array.isArray(payload) || (payload[0] !== 0 && payload[0] !== 1) || payload.length !== (payload[0] === 1 ? 3 : 2)) return null;
-  const sections = payload.at(-1);
-  if (!Array.isArray(sections) || sections.length === 0) return null;
-  const decoded = sections.map(section => decodeSection(section));
-  if (decoded.some(s => s === null)) return null;
-  const frontmatter = payload[0] === 1 ? payload[1] : undefined;
-  if (payload[0] === 1 && frontmatter !== null && !record(frontmatter)) return null;
-  if (payload[0] === 1 && !losslessJsonValue(frontmatter)) return null;
-  return { ...(payload[0] === 1 ? { frontmatter: frontmatter as Record<string, unknown> | null } : {}), sections: decoded as InvarDocSection[] };
-}
-
-// Exact observed Larva acceptance prefix, ending before the dynamic session
-// suffix. The prefix is only stripped when a complete copy remains visible.
-export const KNOWN_LAUNCH_BOILERPLATES = [
-  "Larva subagent accepted. Do not treat this accepted result as task evidence; a Larva subagent result callback is still pending. Do not use shell sleep polling. For automation that depends on the child result, use larva_subagent_wait, larva_subagent_select, or larva_subagent_events with exact task_id handles. Use bounded larva_subagent_wait checkpoints followed by larva_subagent_status or larva_subagent_events inspection; these observer reads never extend the child no-progress deadline. For known long-silent work, set a larger no_progress_timeout_ms before spawn because this version has no live extension mechanism. For conversational Pi continuation, yield for the larva-subagent-result push callback.\n---\n",
-];
-
-function matchKnownBoilerplate(text: string): string | null {
-  for (const pattern of KNOWN_LAUNCH_BOILERPLATES) {
-    if (text.startsWith(pattern)) {
-      return pattern;
-    }
   }
   return null;
 }
@@ -386,9 +264,6 @@ export function decideToolResultCleanup(options: CleanupDecisionOptions): ToolRe
   const protectedKeepers = new Set<string>();
   const mechanicalDecisions = new Map<string, ToolResultDecision>();
 
-  // Boilerplate keeper tracker: pattern -> keeper in retainedEntries
-  const boilerplateKeepers = new Map<string, ToolResultRef>();
-
   // Deduplication tracker: sameSourceKey -> keeper in retainedEntries
   const seenIdentical = new Map<string, ToolResultRef>();
 
@@ -405,37 +280,6 @@ export function decideToolResultCleanup(options: CleanupDecisionOptions): ToolRe
       const call = toolCallMap.get(key);
       const isRetained = retainedMessageKeys.has(key);
 
-      // Track known launch boilerplate keeper (must be retained)
-      const matchedBoilerplate = matchKnownBoilerplate(text);
-      if (matchedBoilerplate !== null) {
-        const family = `${toolName}\0${matchedBoilerplate}`;
-        const existingBp = boilerplateKeepers.get(family);
-        if (!existingBp && isRetained) {
-          boilerplateKeepers.set(family, ref);
-        } else if (existingBp && candidateScopeSet.has(key)) {
-          // Preserve the dynamic suffix byte for byte, including leading whitespace.
-          const remainder = text.slice(matchedBoilerplate.length);
-          const cleaned = `${formatBoilerplateMarker(existingBp)}\n${remainder}`;
-          const netSavings = text.length - cleaned.length;
-          if (netSavings > 0) {
-            protectedKeepers.add(refKey(existingBp));
-            mechanicalDecisions.set(key, {
-              entryId: ref.entryId,
-              messageIndex: ref.messageIndex,
-              toolCallId: message.toolCallId,
-              toolName,
-              kind: "mechanical",
-              action: "strip_boilerplate",
-              text: cleaned,
-              originalLength: text.length,
-              cleanedLength: cleaned.length,
-              netSavings,
-              sourceRefs: [existingBp],
-            });
-          }
-        }
-      }
-
       // Deduplication: require matching toolName AND call arguments
       if (call) {
         const sameSourceKey = `${toolName}\0${call.argsJson}\0${text}`;
@@ -445,7 +289,7 @@ export function decideToolResultCleanup(options: CleanupDecisionOptions): ToolRe
           if (isRetained) {
             seenIdentical.set(sameSourceKey, ref);
           }
-        } else if (candidateScopeSet.has(key) && !mechanicalDecisions.has(key)) {
+        } else if (candidateScopeSet.has(key)) {
           const marker = formatDeduplicateMarker(ref, existing);
           const netSavings = text.length - marker.length;
           if (netSavings > 0) {
@@ -467,29 +311,8 @@ export function decideToolResultCleanup(options: CleanupDecisionOptions): ToolRe
         }
       }
 
-      // If not deduplicated or stripped, check Invar TOC, JSON compaction, and terminal cleaning
+      // If not deduplicated, try JSON compaction and terminal cleaning.
       if (candidateScopeSet.has(key) && !mechanicalDecisions.has(key)) {
-        // Family: Reversible Invar Doc TOC
-        const compactToc = compactInvarDocToc(text);
-        if (compactToc !== null) {
-          const netSavings = text.length - compactToc.length;
-          if (netSavings > 0) {
-            mechanicalDecisions.set(key, {
-              entryId: ref.entryId,
-              messageIndex: ref.messageIndex,
-              toolCallId: message.toolCallId,
-              toolName,
-              kind: "mechanical",
-              action: "compact_toc",
-              text: compactToc,
-              originalLength: text.length,
-              cleanedLength: compactToc.length,
-              netSavings,
-            });
-            continue;
-          }
-        }
-
         // Family: Truly lossless JSON compact
         const compactJson = losslessCompactJson(text);
         if (compactJson !== null) {
@@ -608,7 +431,7 @@ export function decideToolResultCleanup(options: CleanupDecisionOptions): ToolRe
       continue;
     }
 
-    // Protected keeper check across all families (deduplication & boilerplate)
+    // Keep the full original for deduplicated results.
     if (protectedKeepers.has(key)) {
       skipped.push({
         entryId: edit.entryId,

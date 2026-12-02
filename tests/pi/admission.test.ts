@@ -1,17 +1,19 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { runInNewContext } from "node:vm";
 import { createAssistantMessageEventStream, fauxProvider, InMemoryCredentialStore, type Api, type SimpleStreamOptions, type TranscriptContext, fauxAssistantMessage, getCurrentSystemPrompt, getCurrentTools, getSystemMessageText, normalizeContext, renderSystemMessageUpdate, type AssistantMessage, type AzureOpenAIResponsesOptions, type Model, type Context, type SystemMessage, type Tool, type ToolReference } from "@earendil-works/pi-ai";
 import { fixture, memoryPatch, responsesSSE } from "./fixtures.js";
 import { answer, sourceRecords } from "../engine/fixtures.js";
 import { project } from "../../src/pi/projection.js";
 import { outputFloor, messageTokens, requestTokens, textTokens } from "../../src/engine/accounting.js";
-import { Admission, LARVA_RESOLVE_SYSTEM_PROMPT_EVENT, type AdmissionObservation, type ResolveSystemPromptRequest } from "../../src/pi/admission.js";
+import { Admission, type AdmissionObservation } from "../../src/pi/admission.js";
 import { Type } from "typebox";
 import { createEventBus, ModelRuntime, ModelRegistry, type ExtensionAPI, type ExtensionContext, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { contextSurface } from "pi-nunc/pi";
 import { buildContextNodes } from "../../src/ui/context-tree.js";
 import { engineConfig } from "../../src/pi/config.js";
 import { omitsRouteOutputCap } from "../../src/engine/pi-model.js";
+import { EngineError, engineErrorCode } from "../../src/engine/validation.js";
 import { outputCapState } from "../../src/pi/payload.js";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 
@@ -435,55 +437,6 @@ test("real Nunc compaction plus continuation preserves native replayed system an
   assert(contTools.some(t => t.name === "persisted_helper"), "Continuation request must preserve active tools via native replay");
 });
 
-test("Larva system prompt resolution with mid-conversation system updates preserves updates without double application", async t => {
-  let resolverCalls = 0;
-  let turn = 0;
-  const f = await fixture({
-    extras: [{
-      name: "larva-mid-convo-test",
-      factory(pi) {
-        pi.events.on("larva:resolve-system-prompt:v1", data => {
-          resolverCalls++;
-          const req = data as ResolveSystemPromptRequest;
-          req.reply({ status: "ok", systemPrompt: "RESOLVED_BASE_PROMPT\n" + req.systemPrompt });
-        });
-        pi.on("before_agent_start", event => {
-          turn++;
-          if (turn === 1) {
-            event.systemPromptOptions.sections.project_rules = "Original project rules";
-          } else {
-            event.systemPromptOptions.sections.project_rules = "Updated project rules";
-            event.systemPromptOptions.sections.extra_info = "Extra info";
-          }
-        });
-      },
-    }],
-  });
-  t.after(() => f.close());
-
-  f.respond(() => fauxAssistantMessage("Turn 1 response"));
-  await f.runtime.session.prompt("Turn 1 query");
-
-  f.respond(() => fauxAssistantMessage("Turn 2 response"));
-  await f.runtime.session.prompt("Turn 2 query");
-
-  assert.equal(resolverCalls, 2, "Resolver called once per prompt turn");
-  const sentCall = f.calls.at(-1)!;
-  const effectivePrompt = getCurrentSystemPrompt(sentCall.messages);
-
-  // Resolved base prompt is present
-  assert(effectivePrompt.includes("RESOLVED_BASE_PROMPT"));
-  // Mid-convo update was applied on top
-  assert(effectivePrompt.includes("Updated project rules"));
-  assert(effectivePrompt.includes("Extra info"));
-  // Original base prompt was replaced
-  assert(!effectivePrompt.includes("Original project rules"));
-
-  // Check that "Updated project rules" only occurs ONCE (not applied twice)
-  const occurrences = (effectivePrompt.match(/Updated project rules/g) || []).length;
-  assert.equal(occurrences, 1, "Mid-convo section update must appear exactly once, not duplicated");
-});
-
 test("fixed context preserves constrainedSampling metadata and effective system prompt from transcript without loss", async t => {
   const toolWithSampling: ToolDefinition = {
     name: "constrained_reader",
@@ -563,18 +516,14 @@ test("explicit empty transcript prompt/tools do not revive host defaults in fixe
   assert.equal(f.events[0]?.result.ok, true);
 });
 
-test("resolved system history keeps the delivered memory index and conversation layout exact", async t => {
+test("native system history keeps the delivered memory index and conversation layout exact", async t => {
   const observations: AdmissionObservation[] = [];
   let api: ExtensionAPI;
   let ctx: ExtensionContext;
-  const f = await fixture({ extras: [{ name: "resolved-memory-layout", factory(pi) {
+  const f = await fixture({ extras: [{ name: "native-memory-layout", factory(pi) {
     api = pi;
     pi.on("session_start", (_event, current) => { ctx = current; });
     pi.events.on("nunc:admission", value => observations.push(value as AdmissionObservation));
-    pi.events.on(LARVA_RESOLVE_SYSTEM_PROMPT_EVENT, value => {
-      const request = value as ResolveSystemPromptRequest;
-      request.reply({ status: "ok", systemPrompt: "Resolved persona\n" + request.systemPrompt });
-    });
   } }] });
   t.after(() => f.close());
   f.seed(); f.respond(memoryPatch);
@@ -585,11 +534,11 @@ test("resolved system history keeps the delivered memory index and conversation 
   f.runtime.session.agent.state.messages = sm.buildSessionContext().messages;
   f.respond(context => {
     assert(!("systemPrompt" in context), "delegation carries one normalized representation");
-    assert.equal(context.messages.filter(m => m.role === "system").length, 1);
+    assert(context.messages.filter(m => m.role === "system").length > 1, "Admission does not flatten native system history");
     assert(!getCurrentSystemPrompt(context.messages).includes("remove me"));
     return fauxAssistantMessage("Continued");
   });
-  await f.runtime.session.prompt("Continue with resolved state");
+  await f.runtime.session.prompt("Continue with native state");
   const observed = observations.filter(o => o.kind === "main").at(-1)!;
   assert.equal(observed.outcome, "delegate");
   assert.equal(observed.memoryPresent, true);
@@ -602,6 +551,95 @@ test("resolved system history keeps the delivered memory index and conversation 
   assert.equal(view.layout.memoryIndex, index);
   assert.equal(view.layout.messageCount, request.messages.filter(m => m.role !== "system").length - 1);
 });
+
+test("foreign EngineError codes survive admission failure formatting", async t => {
+  const foreign: unknown = runInNewContext('Object.assign(new Error("Settings are invalid"), { name: "EngineError", code: "CONFIG" })');
+  assert(!(foreign instanceof Error));
+  assert.equal(engineErrorCode(new EngineError("CAPACITY", "Local limit")), "CAPACITY");
+  assert.equal(engineErrorCode(foreign), "CONFIG");
+  assert.equal(engineErrorCode({ name: "EngineError", code: "CONFIG" }), undefined);
+  assert.equal(engineErrorCode(Object.assign(new Error(), { name: "EngineError", code: "OTHER" })), undefined);
+
+  const faux = fauxProvider({ api: "openai-completions", provider: "offline-settings", models: [{ id: "offline" }] });
+  const registry = new ModelRegistry(await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null, refreshOnCreate: false, allowModelNetwork: false }));
+  registry.registerProvider(faux.provider);
+  const model = faux.getModel();
+  const signal = new AbortController().signal;
+  const sessionId = "settings-session";
+  const ctx = { model, signal, sessionManager: { getSessionId: () => sessionId }, modelRegistry: registry } as unknown as ExtensionContext;
+  const events = createEventBus();
+  const codes: unknown[] = [];
+  events.on("nunc:admission", value => codes.push((value as AdmissionObservation).code));
+  const admission = new Admission({ events } as unknown as ExtensionAPI, () => { throw foreign; });
+  admission.ensure(ctx);
+  t.after(() => admission.close(ctx));
+  const response = await registry.streamSimple(model, { messages: [{ role: "user", content: "Offline probe", timestamp: 0 }] }, { signal, sessionId }).result();
+  assert.equal(response.stopReason, "error");
+  assert.match(response.errorMessage ?? "", /Nunc local CONFIG;.*Settings are invalid/);
+  assert.deepEqual(codes, ["CONFIG"]);
+});
+
+for (const providerDefault of [undefined, "provider-default"]) {
+  test(`declarative model headers resolve before either stream sends (${providerDefault ?? "no provider default"})`, async t => {
+    const envVar = "constructor";
+    const previous = Object.hasOwn(process.env, envVar) ? process.env[envVar] : undefined;
+    delete process.env[envVar];
+    t.after(() => {
+      if (previous === undefined) delete process.env[envVar];
+      else process.env[envVar] = previous;
+    });
+    const registry = new ModelRegistry(await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null, refreshOnCreate: false, allowModelNetwork: false }));
+    const provider = "header-fixture", id = "offline";
+    registry.registerProvider(provider, { api: "openai-responses", baseUrl: "https://example.invalid/v1", apiKey: "offline-key",
+      ...(providerDefault === undefined ? {} : { headers: { "X-Review-Tenant": providerDefault } }),
+      models: [{ id, name: "Offline", contextWindow: 60000, maxTokens: 8192, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        reasoning: false, input: ["text"], headers: { "X-Review-Tenant": "tenant-${constructor}", "X-Literal": "literal", "X-Empty": "" } }] });
+    const model = registry.find(provider, id);
+    assert(model);
+    const ctx = { model, modelRegistry: registry } as unknown as ExtensionContext;
+    const admission = new Admission({ events: createEventBus() } as unknown as ExtensionAPI, () => assert.fail("Independent SDK call must not enter session admission"));
+    admission.ensure(ctx);
+    t.after(() => admission.close(ctx));
+    const context = normalizeContext({ messages: [{ role: "user", content: "Check declared headers", timestamp: 1 }] });
+    const received: Headers[] = [];
+    const fetch: typeof globalThis.fetch = async (resource, init) => {
+      received.push(new Request(resource, init).headers);
+      return responsesSSE(id, "Controlled response");
+    };
+    const entries = ["stream", "streamSimple"] as const;
+    const unrelatedEnv = { UNRELATED: "1" };
+    const callerHeaders = { "x-review-tenant": "caller-override" };
+    for (const entry of entries) {
+      for (const env of [unrelatedEnv, undefined]) {
+        for (const headers of [undefined, callerHeaders]) {
+          const response = await registry[entry](model, context, { fetch, ...(env ? { env } : {}), ...(headers ? { headers } : {}) }).result();
+          assert.equal(response.stopReason, "error", entry);
+          assert.match(response.errorMessage ?? "", /Failed to resolve declarative model header "X-Review-Tenant" from environment variable: constructor/);
+          assert.equal(received.length, 0, `${entry} must not start transport`);
+        }
+      }
+    }
+    process.env[envVar] = "proc-tenant";
+    // Pi's prepared headers apply last, but only after successful resolution.
+    const successCases: { env: Record<string, string>; headers?: Record<string, string | null>; tenant: string; empty: string | null }[] = [
+      { env: unrelatedEnv, tenant: providerDefault ?? "tenant-proc-tenant", empty: "" },
+      { env: { constructor: "opt-tenant" }, tenant: providerDefault ?? "tenant-opt-tenant", empty: "" },
+      { env: unrelatedEnv, headers: { ...callerHeaders, "x-empty": "non-empty" }, tenant: "caller-override", empty: "non-empty" },
+      { env: { constructor: "" }, headers: { "x-empty": null }, tenant: providerDefault ?? "tenant-proc-tenant", empty: null },
+    ];
+    for (const entry of entries) {
+      for (const { env, headers, tenant, empty } of successCases) {
+        const response = await registry[entry](model, context, { fetch, env, ...(headers ? { headers } : {}) }).result();
+        assert.equal(response.stopReason, "stop", response.errorMessage ?? "");
+        assert.equal(received.length, 1, entry);
+        const sent = received.pop()!;
+        assert.equal(sent.get("x-review-tenant"), tenant, entry);
+        assert.equal(sent.get("x-literal"), "literal", entry);
+        assert.equal(sent.get("x-empty"), empty, entry);
+      }
+    }
+  });
+}
 
 // Controlled serialized payloads exercise Admission's real wrapper/callback and
 // completion receipt path. Native serializers have separate Google/OpenAI tests.
@@ -767,6 +805,21 @@ test("post-authorization clamp clones every cap path, reports final cap, and pre
   assert.equal(h.observations.at(-1)?.receiptBreakdown?.observedU, 12004);
 });
 
+for (const addAlias of [true, false]) test(`Responses receipt reuse after ${addAlias ? "adding max_tokens" : "adjusting max_output_tokens"}`, async t => {
+  const h = await harness(t, "openai-responses");
+  const prefix = { role: "user" as const, content: "Establish receipt", timestamp: 1 };
+  const body = { model: h.model.id, stream: true, max_output_tokens: 4096, input: [prefix] };
+  const first = await h.run(body, [prefix], payload => addAlias
+    ? { ...payload as typeof body, max_tokens: body.max_output_tokens }
+    : { ...payload as typeof body, max_output_tokens: 2048 });
+  assert.equal(first.stopReason, "stop", first.errorMessage ?? "");
+  assert.equal(h.sent.length, 1);
+  const messages = [prefix, first, { role: "user" as const, content: "Continue", timestamp: 2 }];
+  const next = await h.run({ ...body, input: messages }, messages);
+  assert.equal(next.stopReason, "stop", next.errorMessage ?? "");
+  assert.equal(h.observations.at(-1)?.estimateReason, addAlias ? "no-receipt" : "matching-receipt");
+});
+
 test("provider replacement invalidates completed receipts before the next projection is bound", async t => {
   const h = await harness(t);
   const prefix = { role: "user" as const, content: "establish receipt", timestamp: 1 };
@@ -785,7 +838,7 @@ test("hook expansion and input over-budget growth reject before clamp", async t 
   const body = { max_tokens: 90000, messages: [{ role: "user", content: "x".repeat(20000) }] };
   const expanded = await h.run(body, undefined, p => ({ ...p as typeof body, max_tokens: 90001 }));
   assert.equal(expanded.stopReason, "error");
-  assert.match(expanded.errorMessage ?? "", /native serialized ceiling/);
+  assert.match(expanded.errorMessage ?? "", /exceeds authorization/);
   const grown = await h.run(body, undefined, p => ({ ...p as typeof body, metadata: { text: "z".repeat(400000) } }));
   assert.equal(grown.stopReason, "error");
   assert.match(grown.errorMessage ?? "", /remaining context/);
@@ -794,7 +847,6 @@ test("hook expansion and input over-budget growth reject before clamp", async t 
 
 for (const thinking of [
   { thinking: { budget_tokens: 1 } },
-  ...["thinking_budget", "thinking_token_budget", "thinking_budget_tokens"].flatMap(key => [{ [key]: 1 }, { thinking: { [key]: 1 } }]),
   { config: { generationConfig: { thinkingConfig: { thinkingBudget: 1 } } } },
   ...["root", "config", "generationConfig"].map(key => key === "root" ? { thinkingConfig: { thinkingBudget: 1 } } : { [key]: { thinkingConfig: { thinkingBudget: 1 } } }),
 ]) test(`positive coupled thinking budget skips clamp: ${JSON.stringify(thinking)}`, async t => {
@@ -853,11 +905,9 @@ test("Responses cap authorization follows the serialized payload rather than sub
     const h = await harness(t, "openai-responses", subscription);
     assert.equal((await h.run(body)).stopReason, "stop");
     const reduce = (payload: unknown) => ({ ...payload as typeof body, max_output_tokens: 8192 });
-    const invented = await h.run(body, undefined, reduce);
-    assert.equal(invented.stopReason, "error");
-    assert.match(invented.errorMessage ?? "", /output cap field was .*added/);
-    assert.equal(h.sent.length, 1, "rejected hook never reaches controlled transport");
-    assert.equal(h.observations.at(-1)?.outcome, "reject");
+    assert.equal((await h.run(body, undefined, reduce)).stopReason, "stop");
+    assert.equal(h.sent.length, 2, "a valid cap is authorized on a capped API");
+    assert.equal(h.observations.at(-1)?.outputCapTokens, 8192);
     assert.equal((await h.run({ ...body, max_output_tokens: 16384 }, undefined, reduce)).stopReason, "stop");
     assert.equal(h.observations.at(-1)?.outputCapTokens, 8192);
   }

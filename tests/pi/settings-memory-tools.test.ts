@@ -4,7 +4,7 @@ import { resolveMemoryTools, parseNuncSettings } from "../../src/pi/config.js";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createEventBus, SettingsManager, type EventBus } from "@earendil-works/pi-coding-agent";
-import { bindHostSettings, memorySurface, reloadHostSettings, type HostSettingsBinding, type HostSettingsSource } from "pi-nunc/pi";
+import { bindHostSettings, memorySurface, type HostSettingsBinding, type HostSettingsSource } from "pi-nunc/pi";
 import { fixture, preparedSurface } from "./fixtures.js";
 
 test("parseNuncSettings validates shape and rejects non-boolean memoryTools", () => {
@@ -204,7 +204,9 @@ test("shared memory and host-settings bindings require unambiguous owners", asyn
   assert.equal(memorySurface({ events: bus }, b.ctx().sessionManager), b.memory());
   await writeFile(join(a.f.agentDir, "settings.json"), JSON.stringify({ nunc: { toolResultCleanup: false } }));
   const source = SettingsManager.create(a.f.cwd, a.f.agentDir);
-  assert.throws(() => bindHostSettings(bus, source), /exactly one Nunc owner/);
+  const ownerError = { code: "CONFIG", message: /exactly one Nunc owner/ };
+  assert.throws(() => bindHostSettings(createEventBus(), source), ownerError);
+  assert.throws(() => bindHostSettings(bus, source), ownerError);
   assert.equal(a.memory().read(a.ctx()).cleanup?.enabled, true);
   assert.equal(b.memory().read(b.ctx()).cleanup?.enabled, true);
   bindHostSettings(bus, source, { sessionManager: a.ctx().sessionManager });
@@ -224,31 +226,19 @@ for (const scope of ["global", "project"] as const) test(`invalid ${scope} setti
   assert.equal(f.faux.state.callCount, 0);
 });
 
-for (const scope of ["global", "project"] as const) test(`bound ${scope} settings require mediated reload or a fresh manager`, async t => {
+for (const scope of ["global", "project"] as const) test(`bound ${scope} settings follow native manager reloads without rebinding`, async t => {
   const { f, pi, ctx, context } = await preparedSurface(t, { diskSettings: true, configFlag: false });
-  // Keep the stock fallback healthy, including its cwd's project settings.
+  // Keep the unbound stock settings separate from the supplied manager.
   const cwd = join(f.dir, "bound-work"), agentDir = join(f.dir, "bound-agent");
   await mkdir(join(cwd, ".pi"), { recursive: true });
   await mkdir(agentDir);
   const path = join(scope === "global" ? agentDir : join(cwd, ".pi"), "settings.json");
-  const broken = '{"nunc": {';
-  await writeFile(path, broken);
-  const create = () => SettingsManager.create(cwd, agentDir, { projectTrusted: true });
-  const manager = create();
-  const bind = (source = manager) => bindHostSettings(pi().events, source, { sessionManager: ctx().sessionManager });
+  const writeLimit = (inputLimit: number) => writeFile(path, JSON.stringify({ nunc: { budget: { inputLimit } } }));
+  await writeLimit(12345);
+  const manager = SettingsManager.create(cwd, agentDir, { projectTrusted: true });
   await f.runtime.session.reload({ beforeSessionStart: () => bindHostSettings(pi().events, manager) });
 
-  const blocked = async (step: string) => {
-    const before = f.faux.state.callCount;
-    await f.runtime.session.prompt(step);
-    const reply = f.runtime.session.messages.at(-1);
-    assert.equal(reply?.role, "assistant");
-    assert.equal(reply.stopReason, "error");
-    assert.match(reply.errorMessage ?? "", new RegExp(`Nunc local CONFIG.*Cannot load ${scope} settings`));
-    assert(reply.errorMessage?.includes(path));
-    assert.equal(f.faux.state.callCount, before, step);
-  };
-  const delegates = async (step: string, inputLimit?: number) => {
+  const delegates = async (step: string, inputLimit: number) => {
     const before = f.faux.state.callCount;
     await f.runtime.session.prompt(step);
     const reply = f.runtime.session.messages.at(-1);
@@ -257,88 +247,41 @@ for (const scope of ["global", "project"] as const) test(`bound ${scope} setting
     assert.equal(f.faux.state.callCount, before + 1, step);
     const sent = context().read(ctx()).lastMain;
     assert.equal(sent?.outcome, "delegate");
-    assert.equal(sent.inputLimitEnforced, inputLimit !== undefined);
-    if (inputLimit !== undefined) assert.equal(sent.inputLimit, inputLimit);
+    assert.equal(sent.inputLimitEnforced, true);
+    assert.equal(sent.inputLimit, inputLimit);
   };
 
-  await blocked("Malformed bound settings reject before transport");
-  if (scope === "global") manager.setDefaultModel("updated-in-memory");
-  else manager.setProjectPackages(["npm:example"]);
-  await blocked("In-memory setters do not clear the failure");
-  await writeFile(path, "{}");
-  await blocked("Editing to an empty document does not clear the failure");
+  await delegates("Use the manager's loaded settings", 12345);
+  await writeFile(path, '{"nunc": {');
   await manager.reload();
-  bind();
-  await blocked("Native reload and rebind do not clear the failure");
-  await writeFile(path, broken);
-  await blocked("Re-corrupting without reload remains blocked");
+  await delegates("Keep the manager's last valid settings after a parse error", 12345);
+  assert.deepEqual(manager.drainErrors().map(issue => ({ scope: issue.scope, path: issue.path })), [{ scope, path }]);
 
-  for (const rebind of [false, true]) for (const inputLimit of [undefined, 12345]) {
-    await writeFile(path, JSON.stringify(inputLimit === undefined ? {} : { nunc: { budget: { inputLimit } } }));
-    await reloadHostSettings(manager);
-    if (rebind) bind();
-    await delegates(`Mediated recovery (${rebind ? "with" : "without"} rebind, limit ${inputLimit ?? "unset"})`, inputLimit);
-    await writeFile(path, broken);
-    await reloadHostSettings(manager);
-    await blocked("Mediated reload of broken settings blocks again");
-  }
-
-  await writeFile(path, "{}");
-  bind(create());
-  await delegates("A fresh manager loads the repaired settings");
-  bind();
-  await blocked("The previously failed manager still has not reloaded the repair");
+  await writeLimit(23456);
+  await delegates("A disk edit alone does not update the manager", 12345);
+  await manager.reload();
+  await delegates("Read the new settings from the same manager", 23456);
 });
 
-test("mediated reloads serialize and keep issues drained by a read during reload", async () => {
+test("bound settings follow project trust changes without rebinding", () => {
   const bus = createEventBus();
   let source: HostSettingsSource | undefined;
   bus.on("nunc:host-settings", value => (value as HostSettingsBinding)(settings => { source = settings; }));
-  let loads = 0;
-  const interleaved = Promise.withResolvers<unknown>();
+  const global = { toolResultCleanup: true };
+  const project = { toolResultCleanup: false };
   const manager = SettingsManager.fromStorage({ withLock(scope, read) {
-    if (scope === "global") loads++;
-    // Initial load: broken global. First reload: broken project. Second: both healthy.
-    read((loads === 1 && scope === "global") || (loads === 2 && scope === "project") ? '{"nunc": {' : "{}");
-    if (loads === 2 && scope === "project") queueMicrotask(() => {
-      try { source?.readSettings(); interleaved.resolve(undefined); }
-      catch (error) { interleaved.resolve(error); }
-    });
+    read(JSON.stringify({ nunc: scope === "global" ? global : project }));
   } }, { projectTrusted: true });
   bindHostSettings(bus, manager);
   assert(source);
-  const first = reloadHostSettings(manager);
-  const second = reloadHostSettings(manager);
-  await first;
-  assert.equal(loads, 2);
-  const during = await interleaved.promise;
-  assert(during instanceof Error);
-  assert.match(during.message, /Cannot load global settings/, "pre-reload failure stays sticky until settlement");
-  assert.throws(source.readSettings, { code: "CONFIG", message: /Cannot load project settings/ });
-  await second;
-  assert.equal(loads, 3);
-  assert.equal(source.readSettings().nunc, undefined);
-});
-
-test("project trust revocation clears only project failures and re-trust detects a still-broken file", async () => {
-  const bus = createEventBus();
-  let source: HostSettingsSource | undefined;
-  bus.on("nunc:host-settings", value => (value as HostSettingsBinding)(settings => { source = settings; }));
-  let globalBroken = false;
-  const manager = SettingsManager.fromStorage({ withLock(scope, read) {
-    read(scope === "project" || globalBroken ? '{"nunc": {' : "{}");
-  } }, { projectTrusted: true });
-  bindHostSettings(bus, manager);
-  assert(source);
-  assert.throws(source.readSettings, { code: "CONFIG", message: /Cannot load project settings/ });
+  assert.equal(source.isProjectTrusted?.(), true);
+  assert.deepEqual(source.readSettings().nunc, project);
   manager.setProjectTrusted(false);
-  assert.equal(source.readSettings().nunc, undefined);
+  assert.equal(source.isProjectTrusted?.(), false);
+  assert.deepEqual(source.readSettings().nunc, global);
   manager.setProjectTrusted(true);
-  assert.throws(source.readSettings, { code: "CONFIG", message: /Cannot load project settings/ });
-  globalBroken = true;
-  await reloadHostSettings(manager);
-  manager.setProjectTrusted(false);
-  assert.throws(source.readSettings, { code: "CONFIG", message: /Cannot load global settings/ });
+  assert.equal(source.isProjectTrusted?.(), true);
+  assert.deepEqual(source.readSettings().nunc, project);
 });
 
 for (const configFlag of [false, true]) test(`unknown settings keys are ignored only with an explicit Nunc config (${configFlag})`, async t => {

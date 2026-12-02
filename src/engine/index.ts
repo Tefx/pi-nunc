@@ -9,16 +9,9 @@ export {
   formatOmitMarker,
   formatReplaceMarker,
   formatDeduplicateMarker,
-  formatBoilerplateMarker,
-  formatTocMarker,
   losslessCompactJson,
   cleanTerminalText,
-  compactInvarDocToc,
-  decodeInvarDocToc,
-  KNOWN_LAUNCH_BOILERPLATES,
   type CleanupDecisionOptions,
-  type InvarDocSection,
-  type InvarDocTocPayload,
 } from "./cleanup.js";
 export { hardMemoryLimit, memoryTarget, mainContext, memoryPlan, memoryTokens, messageTokens, requestTokens, messagePlanningEstimate, historyPlanningEstimate, mainPlanningEstimate, observeUsage } from "./accounting.js";
 export { legalCuts, EngineError, validateConfig, validateInterruptedToolBatch, validateMemory } from "./validation.js";

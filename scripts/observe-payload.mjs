@@ -51,14 +51,14 @@ try {
   assert.equal(f.requests.length, beforeModel);
   const beforeRewrite = f.requests.length;
   await p.send('/fixture-payload-mode rewrite-user');
-  await p.prompt('Last-user text replacement must not send');
-  assert.equal(f.requests.length, beforeRewrite);
+  await p.prompt('Cooperative user-text rewrite sends');
+  assert.equal(f.requests.length, beforeRewrite + 1);
   const beforeAppendOverflow = f.requests.length;
   await p.send('/fixture-payload-mode append-overflow');
   await p.prompt('Last-user append overflow must not send');
   assert.equal(f.requests.length, beforeAppendOverflow);
   assert(f.log.some(e => e.type === 'admission' && e.data.outcome === 'reject' && e.data.payload));
-  assert(f.log.some(e => e.type === 'admission' && e.data.outcome === 'reject' && e.data.payload?.transform === 'last-user-text-append' && e.data.code === 'CAPACITY'));
+  assert(f.log.some(e => e.type === 'admission' && e.data.outcome === 'reject' && e.data.payload?.mode === 'replacement' && e.data.payload?.categories?.includes('input') && e.data.code === 'CAPACITY'));
   assert(!JSON.stringify(f.log.filter(e => e.type === 'admission')).includes('outside-selection'));
   assert(!JSON.stringify(f.log).includes('nunc-synthetic-last-user-append'));
   await p.send('/fixture-payload-mode identity');
@@ -75,8 +75,9 @@ try {
   await p.quit();
   outcome = {
     status: 'PROVEN_CONTROLLED',
-    safeSends: 5,
-    zeroSend: ['overcap', 'nostream', 'grow', 'illegal-model', 'rewrite-user', 'append-overflow'],
+    safeSends: 6,
+    zeroSend: ['overcap', 'nostream', 'grow', 'illegal-model', 'append-overflow'],
+    cooperativeRewriteSends: true,
     maintenanceIdentity: true,
     maintenanceOvercapZeroSend: true,
     memoryQuality: 'UNPROVEN: controlled service',

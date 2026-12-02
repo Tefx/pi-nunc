@@ -5,7 +5,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-test("stock TUI: footer, overlay tabs/search/edit/delete, commands, inflight, editor draft", { timeout: 120000 }, () => {
+test("stock TUI: F7 overlay, /nunc details, diagnostics, editing, and in-flight requests", { timeout: 120000 }, () => {
   const root = fileURLToPath(new URL("../../../", import.meta.url));
   const result = spawnSync(process.execPath, ["scripts/observe-ui.mjs"], {
     cwd: root, encoding: "utf8", timeout: 110000, maxBuffer: 8_000_000,
@@ -19,7 +19,10 @@ test("stock TUI: footer, overlay tabs/search/edit/delete, commands, inflight, ed
   const stock = join(root, ".scratch/stock");
   assert.deepEqual(existsSync(stock) ? readdirSync(stock).filter(name => name.startsWith(`nunc-stock-${result.pid}-`)) : [], []);
   assert.equal(report.status, "PASS");
+  assert.equal(report.footer, true);
   assert.equal(report.overlay, true);
+  assert.deepEqual(report.commands, ["details", "status-unknown", "unknown"]);
+  assert.equal(report.diagnosticsNav, true);
   assert.equal(report.savedManual, true);
   assert.equal(report.inflightPreserved, true);
   assert.equal(report.projectionResponsive, true);

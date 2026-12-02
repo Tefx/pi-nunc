@@ -63,7 +63,7 @@ function fixture(options: { rows?: number; text?: string; failure?: string; unco
         messageCount: 1, blockCount: 1, packagingTokens: 0, extraInputTokens: 0,
         heuristic: { tokens: 6, unknown: false }, associations: [],
       },
-      payload: { mode: "replacement", categories: ["input"], transform: "last-user-text-append", addedTokens: 3, addedText: "APPENDED_TEXT", chargedGrowthTokens: 5 },
+      payload: { mode: "replacement", categories: ["input"], chargedGrowthTokens: 5, unallocatedOverheadTokens: 5 },
     },
     lastMaintenance: {
       scope: "last-maintenance", observedAt: 2, sessionId: "s", leafId: "l",
@@ -239,6 +239,14 @@ test("context arrows move the list; page keys scroll preview; recent scopes dril
   f.overlay.handleInput("\x1b[A");
   f.overlay.handleInput("\r");
   assert.match(clean(f.overlay.render(90)), /Observation|initialMetadataTokens|Payload|hello observed|REQ_SYS/);
+  f.overlay.handleInput("\x1b[B");
+  f.overlay.handleInput("\x1b[B");
+  const payload = clean(f.overlay.render(90));
+  assert.match(payload, /payload replacement \[input\]/);
+  assert.match(payload, /chargedGrowthTokens 5/);
+  assert.match(payload, /unallocatedOverheadTokens 5/);
+  assert.match(payload, /initialMetadataTokens 7/);
+  assert.deepEqual(buildContextNodes(f.contextView()).get("last-main:payload")?.children, []);
 });
 
 test("jumping from a scrolled Context slot starts its Slots preview at the top", () => {

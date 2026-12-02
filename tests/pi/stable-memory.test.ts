@@ -84,9 +84,14 @@ test("withEffectiveMemory: content change rebuilds at the new request tail", () 
 test("withEffectiveMemory: empty M drops the carrier", () => {
   clearMemoryAnchors();
   const session = sourceSession("s-empty", "one");
-  withEffectiveMemory([user("one")], memory([{ id: "s1", text: "note" }]), session);
-  const emptied = withEffectiveMemory([user("one"), assistant("ok")], emptyMemory(), session);
+  const first = withEffectiveMemory([user("one")], memory([{ id: "s1", text: "note" }]), session);
+  const reply = assistant("ok");
+  const source = [...first, reply];
+  const emptied = withEffectiveMemory(source, emptyMemory(), session);
   assert.equal(clonedCarrierIndex(emptied), undefined);
+  assert.equal(emptied[0], first[0]);
+  assert.equal(emptied[1], reply);
+  assert.equal(clonedCarrierIndex(source), 1);
   assert.equal(peekMemoryAnchor("s-empty"), undefined);
 });
 

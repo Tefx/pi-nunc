@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { getEventListeners } from "node:events";
-import { maintain } from "../../src/engine/index.js";
-import { answer, input, responder, usage } from "./fixtures.js";
+import { decideToolResultCleanup, maintain } from "../../src/engine/index.js";
+import { answer, assistant, input, responder, tool, usage, user } from "./fixtures.js";
 
 test("explicit input and output excess take precedence over an incomplete response", async () => {
   const source = await input();
@@ -108,26 +108,65 @@ test("visible terminal and usage survive cancellation during response accounting
   assert.equal(result.observations.usage.output, usage.output);
 });
 
-test("freeze entire transaction before await; mutable host data cannot rewrite model/policy/source/boundary", async () => {
+test("maintain passes model/context, detaches abort listener on settlement, and returns detached binding and kept copies", async () => {
   const source = await input();
   let reached!: () => void, finish!: (value: unknown) => void;
   const reachedProvider = new Promise<void>(resolve => { reached = resolve; });
   const original = structuredClone({ active: source.active, binding: source.binding, model: source.model });
   const pending = maintain(source, async request => {
-    assert(Object.isFrozen(request.model)); assert(Object.isFrozen(request.context));
+    assert.deepEqual(request.model, original.model);
+    assert(Array.isArray(request.context.messages) && request.context.messages.length > 0);
     reached(); return new Promise(resolve => { finish = resolve; });
   });
   await reachedProvider;
-  source.model.id = "changed"; source.model.contextWindow = 100; source.config.triggerTokens = 1;
-  source.policy = { builtin: "modified while running", user: "later preferences" };
-  source.active[2]!.messages[0]!.content = "mutated later";
-  source.binding.generation = "next";
   finish(answer(undefined, original.model));
   const result = await pending; assert(result.ok, result.ok ? "" : result.message);
-  assert.deepEqual(result.binding, original.binding); // adapter MUST compare this before Pi handoff
-  assert.deepEqual(result.candidate.kept.at(-1)!.messages, original.active[2]!.messages);
   assert.equal(getEventListeners(source.signal, "abort").length, 0);
+  assert.deepEqual(result.binding, original.binding); // adapter MUST compare this before Pi handoff
+  assert.notEqual(result.binding, source.binding);
+  assert.deepEqual(result.candidate.kept.at(-1)!.messages, original.active[2]!.messages);
+  assert.notEqual(result.candidate.kept.at(-1), source.active[2]);
+
+  result.binding.generation = "mutated-result";
+  result.candidate.kept.at(-1)!.messages[0]!.content = "mutated-result";
+  assert.equal(source.binding.generation, original.binding.generation);
+  assert.deepEqual(source.active[2]!.messages, original.active[2]!.messages);
+
+  source.binding.generation = "mutated-source";
+  source.active[2]!.messages[0]!.content = "mutated-source";
+  assert.equal(result.binding.generation, "mutated-result");
+  assert.equal(result.candidate.kept.at(-1)!.messages[0]!.content, "mutated-result");
 });
+
+for (const enabled of [true, false]) for (const fallback of [false, true]) test(
+  `${fallback ? "RESPONSE fallback" : "successful candidate"} detaches saved cleanup when ${enabled ? "enabled" : "disabled"}`,
+  async () => {
+    const source = await input();
+    source.active = [source.active[0]!, user("current", "continue"),
+      assistant("call", [{ type: "toolCall", id: "a", name: "read", arguments: {} }]),
+      tool("scoped", "a", '{\n  "value": [1, 2, 3]\n}')];
+    source.eligibleKeptEntryIds = ["current"];
+    source.config.toolResultCleanup = enabled;
+    const { applied } = decideToolResultCleanup({
+      active: source.active, retainedEntries: source.active.slice(1), candidateScope: [{ entryId: "scoped", messageIndex: 0 }],
+      initialMemory: source.memory, finalMemory: source.memory, mechanicalWhenMemoryUnchanged: true,
+    });
+    const [saved] = applied;
+    assert.equal(saved?.action, "compact_json");
+    source.priorCleanup = applied;
+    const expected = structuredClone(saved);
+
+    const result = await maintain(source, async request => ({ ...answer(undefined, request.model), stopReason: fallback ? "length" : "stop" }));
+    assert.equal(result.ok, !fallback, result.ok ? "Expected a RESPONSE fallback" : result.message);
+    if (!result.ok) assert.equal(result.code, "RESPONSE");
+    const cleanup = (result.ok ? result.candidate : result.fallbackCandidate)?.toolResultCleanup;
+    assert(cleanup);
+
+    saved.text = "mutated after settlement";
+    assert.deepEqual(cleanup.applied, enabled ? [expected] : []);
+    assert.deepEqual(cleanup.persisted, enabled ? undefined : [expected]);
+  },
+);
 
 test("model rejection preserves cause and original memory; listener removed on success and failure", async () => {
   const source = await input(); const sentinel = new Error("controlled provider failed");

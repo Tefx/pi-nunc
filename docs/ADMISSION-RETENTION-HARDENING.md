@@ -1,6 +1,6 @@
 # Admission, Retention, and Diagnostic Hardening
 
-Status: **Implemented contract. Current behavior is described in PI.md and ENGINE.md; live acceptance requires its own evidence.**
+Status: **Implemented historical hardening contract. Current behavior is described in PI.md, ENGINE.md, and NINTH-SUBSTRATE-DEBLOAT-CLOSURE.md (Ninth Closure retired Section 4's `larva:resolve-system-prompt:v1` / `resolution` / `resolutionDetail` and Section 3's active `compact_toc` / `strip_boilerplate` rules). Live acceptance requires its own evidence.**
 
 This specification defines `pi-nunc`-only changes addressing three production telemetry issues observed on `v0.2.3`:
 

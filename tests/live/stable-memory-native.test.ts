@@ -134,7 +134,7 @@ test("verify-live completes every stable-memory scenario through real loader, HT
         assert.equal(setting?.scope, "isolated-task-child");
         assert(setting.configFile.startsWith(selection.target.stateRoot + "/"));
         assert.deepEqual(JSON.parse(await readFile(setting.configFile, "utf8")), { enabled: false });
-        assert(segment.requests.filter((r: any) => r.kind === "main").every((r: any) => r.admission?.resolution === "resolved"));
+        assert(segment.requests.filter((r: any) => r.kind === "main").every((r: any) => r.admission?.outcome === "delegate"));
       } else {
         assert(!segment.actions.some((r: any) => r.event?.phase === "larva-compaction-owner"), "No Larva configuration is injected without explicit composition selection");
       }

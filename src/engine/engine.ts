@@ -7,7 +7,7 @@ import { applyPatch, renderMemory } from "./memory.js";
 import { decideToolResultCleanup, applyToolResultCleanup, disabledToolResultCleanup, projectCleanedMessage, retainedToolResultCleanup } from "./cleanup.js";
 import { mainAdmissionLimit, chooseCut, extractionOutputPlan, hardMemoryLimit, historyPlanningEstimate, mainPlanningEstimate, memoryPlan, memoryTokens, messagePlanningEstimate, observeUsage, unknownUsage } from "./accounting.js";
 import { extractionContext, planExtractionRequest, resolveExtractionRequest, validateExtractionResponseCapacity } from "./request.js";
-import { EngineError, freezeCopy, integer, legalCuts, nonempty, record, requireThat, validateConfig, validateMemory } from "./validation.js";
+import { EngineError, integer, legalCuts, nonempty, record, requireThat, validateConfig, validateMemory } from "./validation.js";
 
 function cancelled(signal: AbortSignal): void {
   requireThat(!signal.aborted, "CANCELLED", "Maintenance cancelled before candidate handoff");
@@ -68,21 +68,15 @@ function targetCuts(active: readonly ActiveEntry[], cuts: readonly number[], pri
   return fits.reverse();
 }
 
-/** No persistence or business tools. One extraction, with bounded transient transport retry; no repair/replay. */
-export async function maintain(input: MaintenanceInput, complete: Complete): Promise<MaintenanceResult> {
+/** No persistence or business tools. One extraction with bounded transient transport retry.
+ * The caller owns the snapshot and keeps it stable until settlement; complete reads the request. */
+export async function maintain(frozen: MaintenanceInput, complete: Complete): Promise<MaintenanceResult> {
   const start = performance.now();
-  const signal = input.signal;
+  const signal = frozen.signal;
   let fallbackCandidate: MaintenanceCandidate | undefined;
   const observations: Observations = { requests: 0, elapsedMs: 0, usage: unknownUsage(), accounting: null, omissions: [], droppedSlotIds: [] };
   try {
     cancelled(signal);
-    // Validate JSON serializability before recursive freezing; host data must be plain snapshots.
-    try { JSON.stringify({ ...input, signal: undefined }); }
-    catch (cause) { throw new EngineError("INPUT", "Maintenance input is not JSON serializable", { cause }); }
-    const { signal: _signal, ...data } = input;
-    let frozen: typeof data;
-    try { frozen = freezeCopy(data); }
-    catch (cause) { throw new EngineError("INPUT", "Cannot freeze the plain maintenance snapshot", { cause }); }
     validateConfig(frozen.config);
     validateMemory(frozen.memory);
     requireThat(record(frozen.binding) && Object.values(frozen.binding).length === 3 && nonempty(frozen.binding.sessionId) && nonempty(frozen.binding.leafId) && nonempty(frozen.binding.generation), "INPUT", "Missing session/path/options binding");
@@ -138,7 +132,7 @@ export async function maintain(input: MaintenanceInput, complete: Complete): Pro
     const cleanupBasis = { active: frozen.active, initialMemory: frozen.memory, retainedEntries: kept, priorCleanup: survivingCleanup,
       extractionCleanup: priorCleanup, disabled, mechanicalWhenMemoryUnchanged: true };
     const finishCleanup = (result: ReturnType<typeof decideToolResultCleanup>) => ({
-      ...result, applied: [...survivingCleanup, ...result.applied], ...parked,
+      ...result, applied: [...structuredClone(survivingCleanup), ...result.applied], ...structuredClone(parked),
     });
     if (!target) {
       fallbackCandidate = {
@@ -195,7 +189,7 @@ export async function maintain(input: MaintenanceInput, complete: Complete): Pro
       observations.requests++;
       return complete(request);
     });
-    const response = await withCancellation(() => extractionComplete({ model: frozen.model, context: freezeCopy(context), outputTokens: resolved.outputTokens,
+    const response = await withCancellation(() => extractionComplete({ model: frozen.model, context, outputTokens: resolved.outputTokens,
       ...(resolved.calibratedUndercountTokens > 0 ? { calibratedUndercountTokens: resolved.calibratedUndercountTokens } : {}), signal }), signal);
     const wireCap = record(response) ? maintenanceWireOutputCap(response) : undefined;
     if (wireCap !== undefined) observations.accounting.outputCapTokens = wireCap;
@@ -216,7 +210,7 @@ export async function maintain(input: MaintenanceInput, complete: Complete): Pro
     // cancelled responses and HTTP 429 must never become a capacity refusal.
     const usableOverflowResponse = response.stopReason === "error" || record(response.usage) &&
       integer(response.usage.input) && integer(response.usage.cacheRead) && integer(response.usage.output);
-    const throttled = typeof response.errorMessage === "string" && rateLimited(response.errorMessage);
+    const throttled = rateLimited(typeof response.errorMessage === "string" ? response.errorMessage : "", response);
     if (response.stopReason !== "aborted" && !throttled && usableOverflowResponse && isContextOverflow(response as unknown as AssistantMessage, frozen.model.contextWindow)) {
       observations.providerOverflow = { provider: frozen.model.provider, api: frozen.model.api, modelId: frozen.model.id, mode,
         sourceEntryIds: frozen.active.map(entry => entry.entryId), estimatedInputTokens: resolved.extractionTokens,
@@ -272,9 +266,9 @@ export async function maintain(input: MaintenanceInput, complete: Complete): Pro
     // The explicit target transaction above additionally requires its requested projection to fit.
     cancelled(signal);
     observations.elapsedMs = performance.now() - start;
-    return { ok: true, binding: frozen.binding, candidate: {
+    return { ok: true, binding: { ...frozen.binding }, candidate: {
       memory: applied.memory, summary: renderMemory(applied.memory.slots), firstKeptEntryId: kept[0]!.entryId,
-      kept, retiredEntryIds: frozen.active.slice(0, cut).map(e => e.entryId),
+      kept: fallbackCandidate?.kept ?? structuredClone(kept), retiredEntryIds: frozen.active.slice(0, cut).map(e => e.entryId),
       toolResultCleanup: cleanupResult,
     }, observations };
   } catch (cause) {

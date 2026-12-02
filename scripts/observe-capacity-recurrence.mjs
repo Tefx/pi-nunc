@@ -5,7 +5,6 @@
 import assert from 'node:assert/strict';
 import { StockFixture, text } from './stock-driver.mjs';
 import { estimateTextTokens } from '@earendil-works/pi-ai/utils/estimate';
-import { canonical } from '../dist/src/engine/validation.js';
 import { SYNTHETIC_LAST_USER_APPEND } from '../dist/tests/pi/append-fixture.js';
 
 for (const test of [
@@ -78,19 +77,22 @@ for (const test of [
         assert.equal(user.content.length, 2);
         assert.deepEqual(user.content.pop(), { type: 'input_text', text: SYNTHETIC_LAST_USER_APPEND });
         assert.deepEqual(user.content, [{ type: 'input_text', text: 'next' }]);
-        const chargedGrowth = Math.max(
-          estimateTextTokens(canonical(sent)) - estimateTextTokens(canonical(before)),
-          estimateTextTokens(canonical(sent.input)) - estimateTextTokens(canonical(before.input)),
-          estimateTextTokens(SYNTHETIC_LAST_USER_APPEND),
-        );
+        const chargedGrowth = Math.max(0, estimateTextTokens(JSON.stringify(sent)) - estimateTextTokens(JSON.stringify(before)));
         assert(chargedGrowth > 0);
         assert.equal(observation.inputTokens, beforeInput + chargedGrowth);
         assert(observation.inputTokens > observation.plannedInputLimit);
-        assert.equal(observation.payload.transform, 'last-user-text-append');
+        assert.equal(observation.payload.mode, 'replacement');
+        assert(observation.payload.categories.includes('input'));
+        // The next prompt exercises ordinary continuation, not a second payload
+        // growth attempt after Pi has resized output for the previous turn.
+        await p.send('/fixture-payload-mode observe');
       }
+      const sentBeforeContinuation = f.requests.length;
       await p.prompt('Continue once');
+      assert.equal(f.requests.length, sentBeforeContinuation + 1);
       const entries = (await p.command('get_entries')).entries;
-      assert.equal(entries.at(-1).message.stopReason, 'stop');
+      const finalAssistant = entries.findLast(entry => entry.type === 'message' && entry.message.role === 'assistant');
+      assert.equal(finalAssistant?.message.stopReason, 'stop', finalAssistant?.message.errorMessage);
       for (const value of test.fresh ? ['Continue once'] : ['First evidence', 'Recent evidence', 'next', 'Continue once']) {
         assert.equal(entries.filter(e => e.type === 'message' && e.message.role === 'user' && text(e.message) === value).length, 1);
       }

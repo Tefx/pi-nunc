@@ -1,15 +1,15 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual, types } from "node:util";
-import { createAssistantMessageEventStream, getCurrentSystemPrompt, getCurrentTools, getInitialSystemMessage, InMemoryCredentialStore, lazyStream, normalizeContext, type Api, type AssistantMessage, type Context, type Model, type Provider, type SimpleStreamOptions, type SystemMessage, type TranscriptContext } from "@earendil-works/pi-ai";
-import { ModelRuntime, type ExtensionAPI, type ExtensionContext, type ModelRegistry } from "@earendil-works/pi-coding-agent";
+import { createAssistantMessageEventStream, getCurrentSystemPrompt, getCurrentTools, lazyStream, normalizeContext, type Api, type AssistantMessage, type Context, type Model, type Provider, type SimpleStreamOptions, type TranscriptContext } from "@earendil-works/pi-ai";
+import type { ExtensionAPI, ExtensionContext, ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { validateInterruptedToolBatch, type MechanicalFallbackInfo, type Complete, type EngineConfig, type Memory } from "../engine/index.js";
-import { inputLimit, isSystemMessage, mainAdmissionLimit, memoryTokens, messageTokens, outputFloor, requestTokens, textTokens, usableAssistantUsageTokens } from "../engine/accounting.js";
+import { estimateContextTokens, inputLimit, isSystemMessage, mainAdmissionLimit, memoryTokens, messageTokens, outputFloor, requestTokens, textTokens, usableAssistantUsageTokens } from "../engine/accounting.js";
 import { renderMemoryWithFallback } from "../engine/memory.js";
 import { carrierIndexIn, isNuncCarrier, peekMemoryAnchor } from "./projection.js";
 import { EngineError, engineErrorCode, integer, record } from "../engine/validation.js";
 import { omitsRouteOutputCap, recordMaintenanceWireOutputCap } from "../engine/pi-model.js";
-import { authorizePayload, jsonView, outputCapPaths, type PayloadObservation } from "./payload.js";
+import { authorizePayload, hasCoupledThinkingBudget, jsonView, outputCapPaths, type PayloadObservation } from "./payload.js";
 
 type Installation = {
   wrapper: Provider;
@@ -26,35 +26,30 @@ function installedInterposer(provider: Provider | undefined): Installation | und
   if (entry.wrapper === provider) return entry;
 }
 
-function declarativeHeaders(legacy: Installation["legacy"]) {
-  const models = legacy?.models?.filter(model => (model.type ?? "chat") === "chat" && Object.keys(model.headers ?? {}).length);
-  if (!models?.length) return;
-  // Registering a native provider removes Pi's declarative layer. Resolve its
-  // per-model headers with the public runtime in isolation: no real credentials,
-  // disk configuration, network, or custom auth/stream hooks in this resolver.
-  const provider = "nunc-header-resolution";
-  const apiKey = "nunc-header-resolution";
-  let resolver: Promise<ModelRuntime> | undefined;
-  const modelIds = new Set(models.map(model => model.id));
-  return (model: Model<Api>, context: Context | TranscriptContext, options: Parameters<Provider["stream"]>[2],
-    send: (model: Model<Api>, context: Context | TranscriptContext, options: Parameters<Provider["stream"]>[2]) => ReturnType<Provider["stream"]>) => {
-    if (!modelIds.has(model.id)) return send(model, context, options);
-    return lazyStream(model, async () => {
-      resolver ??= ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null, refreshOnCreate: false }).then(runtime => {
-        runtime.registerProvider(provider, { ...(legacy?.api ? { api: legacy.api } : {}),
-          baseUrl: "https://invalid.example", apiKey, models });
-        return runtime;
+type ProviderOptions = Parameters<Provider["stream"]>[2];
+function declarativeHeaders(declared: Record<string, string>, options: ProviderOptions): Record<string, string | null> {
+  const ownEnv = (source: unknown, name: string) =>
+    record(source) && Object.hasOwn(source, name) && typeof source[name] === "string" && source[name].length > 0
+      ? source[name] : undefined;
+  const headers = new Map<string, [string, string | null]>();
+  // Pi may have already merged provider defaults into options.headers. Resolve
+  // every model header before applying those prepared headers.
+  for (const [key, template] of Object.entries(declared)) {
+    // Match Pi's literal/environment forms, without executing command values.
+    if (template.startsWith("!")) throw new EngineError("CONFIG", `Command-backed declarative model header ${key} is unsupported`);
+    const value = template.replace(/\$([$!])|\$\{([^}]*)\}|\$([A-Za-z_]\w*)/g,
+      (match: string, escaped?: string, braced?: string, bare?: string) => {
+        if (escaped) return escaped;
+        const name = braced ?? bare;
+        if (!name || !/^[A-Za-z_]\w*$/.test(name)) return match;
+        const resolved = ownEnv(options?.env, name) ?? ownEnv(process.env, name);
+        if (!resolved) throw new EngineError("CONFIG", `Failed to resolve declarative model header "${key}" from environment variable: ${name}`);
+        return resolved;
       });
-      const runtime = await resolver;
-      options?.signal?.throwIfAborted();
-      const resolved = await runtime.getAuth({ ...model, provider }, { apiKey,
-        ...(options?.env ? { env: options.env } : {}), ...(options?.signal ? { signal: options.signal } : {}) });
-      if (!resolved) throw new EngineError("CONFIG", "Declarative model headers could not be resolved");
-      const headers = new Map(Object.entries(resolved.auth.headers ?? {}).map(([key, value]) => [key.toLowerCase(), [key, value]]));
-      for (const [key, value] of Object.entries(options?.headers ?? {})) headers.set(key.toLowerCase(), [key, value]);
-      return send(model, context, { ...options, headers: Object.fromEntries(headers.values()) });
-    }, undefined, options?.signal);
-  };
+    headers.set(key.toLowerCase(), [key, value]);
+  }
+  for (const [key, value] of Object.entries(options?.headers ?? {})) headers.set(key.toLowerCase(), [key, value]);
+  return Object.fromEntries(headers.values());
 }
 
 type CallRecord = {
@@ -93,17 +88,6 @@ interface MainSnapshot {
 }
 /** In-process bound for completed receipts; not a call or token cap. */
 const MAIN_RECEIPT_LIMIT = 8;
-export const LARVA_RESOLVE_SYSTEM_PROMPT_EVENT = "larva:resolve-system-prompt:v1";
-export type SystemPromptResolutionStatus = "resolved" | "legacy-no-reply" | "unavailable" | "protocol-error";
-export type SystemPromptResolutionDetail = "not ready" | "damaged managed boundaries" | "ambiguous managed boundaries" | "damaged legacy boundaries" | "invalid request" | "unavailable" | "duplicate-reply" | "invalid-payload" | "dispatch-error";
-export type ResolveSystemPromptResult =
-  | { status: "ok"; systemPrompt: string }
-  | { status: "unavailable"; reason: string };
-export type ResolveSystemPromptRequest = {
-  scope: "main";
-  systemPrompt: string;
-  reply: (result: ResolveSystemPromptResult) => void;
-};
 export type AdmissionEstimateReason = "matching-receipt" | "no-receipt" | "model-mismatch" | "system-mismatch" | "tools-mismatch" | "messages-mismatch" | "payload-unbound" | "usage-unusable" | "lifecycle-reset";
 export interface ReceiptBreakdown {
   observedU: number;
@@ -144,8 +128,6 @@ function carrierMatches(messages: (Context | TranscriptContext)["messages"], bin
 export interface AdmissionObservation {
   kind: "main" | "maintenance" | "unknown";
   outcome: "delegate" | "reject";
-  resolution?: SystemPromptResolutionStatus;
-  resolutionDetail?: SystemPromptResolutionDetail;
   inputTokens?: number;
   inputLimit?: number;
   inputLimitEnforced?: boolean;
@@ -156,7 +138,6 @@ export interface AdmissionObservation {
   outputCapTokens?: number | null;
   estimator?: "pi-heuristic" | "pi-usage-backed";
   estimateReason?: AdmissionEstimateReason;
-  hostPromptMatchesRequest?: boolean;
   anchorTrailingMessages?: number;
   receiptBreakdown?: ReceiptBreakdown;
   code?: string;
@@ -174,29 +155,7 @@ export interface AdmissionLayoutEvent {
   observation: AdmissionObservation;
   initialMetadataTokens?: number;
   projection?: { memory: Memory; rCount: number; memoryIndex?: number };
-  payloadGrowth?: {
-    grewTokens: number;
-    inputGrewTokens: number;
-    chargedTokens: number;
-    append: boolean;
-    addedTokens?: number;
-    addedText?: string;
-  };
-}
-
-function hasCoupledThinkingBudget(body: unknown): boolean {
-  if (!record(body)) return false;
-  const positive = (v: unknown) => typeof v === "number" && v > 0;
-  const thinking = record(body.thinking) ? body.thinking : {};
-  if (positive(thinking.budget_tokens) || record(body.additionalModelRequestFields) &&
-      record(body.additionalModelRequestFields.thinking) && positive(body.additionalModelRequestFields.thinking.budget_tokens)) return true;
-  for (const container of [body, thinking]) {
-    if (["thinking_budget", "thinking_token_budget", "thinking_budget_tokens"].some(key => positive(container[key]))) return true;
-  }
-  for (const container of [body, body.config, body.generationConfig, record(body.config) ? body.config.generationConfig : undefined]) {
-    if (record(container) && record(container.thinkingConfig) && positive(container.thinkingConfig.thinkingBudget)) return true;
-  }
-  return false;
+  payloadGrowth?: { chargedTokens: number };
 }
 
 function cloneWithOutputCap(body: unknown, cap: number): unknown {
@@ -293,7 +252,7 @@ export class Admission {
   }
   private readonly rejected = new Map<string, AbortSignal>();
   constructor(private readonly pi: ExtensionAPI, private readonly config: (ctx: ExtensionContext, model: Model<Api>) => EngineConfig, private readonly onLayout?: (event: AdmissionLayoutEvent) => void) {
-    // Pi retains its pre-interposer Context, not our resolved/authorized request.
+    // Pi retains its pre-interposer Context, not the final authorized payload.
     // The decision event offers no means to substitute the authorized Context.
     pi.on?.("cache_warming_decision", () => ({ action: "stop" }));
   }
@@ -352,9 +311,19 @@ export class Admission {
       if (owners.size === 1) owners.keys().next().value?.observe({ kind: "unknown", outcome: "delegate" });
       return simple ? delegate.streamSimple(model, normalized, options as SimpleStreamOptions) : delegate.stream(model, normalized, options);
     };
-    const headers = declarativeHeaders(legacy);
-    const dispatchWithHeaders = (model: Model<Api>, context: Context | TranscriptContext, options: Parameters<Provider["stream"]>[2], simple: boolean) =>
-      headers ? headers(model, context, options, (m, c, o) => dispatch(m, c, o, simple)) : dispatch(model, context, options, simple);
+    // Native registration removes Pi's declarative per-model header layer.
+    const declared = new Map(legacy?.models?.flatMap(model =>
+      (model.type ?? "chat") === "chat" && model.headers && Object.keys(model.headers).length ? [[model.id, model.headers] as const] : []));
+    const dispatchWithHeaders = (model: Model<Api>, context: Context | TranscriptContext, options: ProviderOptions, simple: boolean) => {
+      const headers = declared.get(model.id);
+      if (!headers) return dispatch(model, context, options, simple);
+      try {
+        options?.signal?.throwIfAborted();
+        return dispatch(model, context, { ...options, headers: declarativeHeaders(headers, options) }, simple);
+      } catch (error) {
+        return lazyStream(model, async () => { throw error; }, undefined, options?.signal);
+      }
+    };
     const wrapper: Provider = {
       ...delegate,
       stream: (model, context, options) => dispatchWithHeaders(model, context, options, false),
@@ -397,14 +366,6 @@ export class Admission {
   recoveryCancelled(): boolean { return [...this.rejected.values()].some(signal => signal.aborted); }
   cancelRun(): void { this.cancelledRun = true; }
   settled(): void { this.rejected.clear(); this.cancelledRun = false; }
-  private hostPromptMatches(ctx: ExtensionContext, context: Context | TranscriptContext): boolean | undefined {
-    try {
-      const prompt = getCurrentSystemPrompt(normalizeContext(context).messages);
-      return ctx.getSystemPrompt() === prompt;
-    } catch {
-      return undefined;
-    }
-  }
   private assistantUsageUsable(message: unknown, model: Model<Api>): boolean {
     if (!record(message)) return false;
     if (message.model !== model.id || message.provider !== model.provider || message.api !== model.api) return false;
@@ -593,87 +554,6 @@ export class Admission {
     next.seen.add(wrapper);
     return this.call.run(next, () => this.enter(ctx, wrapper, delegate, model, context, options, simple, legacyStream, binding));
   }
-  private resolveSystemPrompt(rawPrompt: string): { status: "resolved"; systemPrompt: string } | { status: "legacy-no-reply" } | { status: "unavailable"; detail: SystemPromptResolutionDetail; error: EngineError } | { status: "protocol-error"; detail: SystemPromptResolutionDetail; error: EngineError } {
-    let windowClosed = false;
-    type CapturedReply =
-      | { kind: "ok"; systemPrompt: string }
-      | { kind: "unavailable"; reason: string }
-      | { kind: "invalid" };
-    const replies: CapturedReply[] = [];
-    const reply = (result: unknown) => {
-      if (windowClosed) return;
-      try {
-        if (!record(result)) {
-          replies.push({ kind: "invalid" });
-          return;
-        }
-        const status = result.status;
-        if (status === "ok") {
-          const prompt = result.systemPrompt;
-          if (typeof prompt === "string") {
-            replies.push({ kind: "ok", systemPrompt: prompt });
-          } else {
-            replies.push({ kind: "invalid" });
-          }
-        } else if (status === "unavailable") {
-          const reason = result.reason;
-          if (typeof reason === "string" && reason.length > 0) {
-            replies.push({ kind: "unavailable", reason });
-          } else {
-            replies.push({ kind: "invalid" });
-          }
-        } else {
-          replies.push({ kind: "invalid" });
-        }
-      } catch {
-        replies.push({ kind: "invalid" });
-      }
-    };
-    try {
-      this.pi.events.emit(LARVA_RESOLVE_SYSTEM_PROMPT_EVENT, {
-        scope: "main",
-        systemPrompt: rawPrompt,
-        reply,
-      } satisfies ResolveSystemPromptRequest);
-    } catch {
-      windowClosed = true;
-      return {
-        status: "protocol-error",
-        detail: "dispatch-error",
-        error: new EngineError("CONFIG", "Larva system prompt resolution event dispatch threw an exception"),
-      };
-    }
-    windowClosed = true;
-
-    if (replies.length === 0) {
-      return { status: "legacy-no-reply" };
-    }
-    if (replies.length > 1) {
-      return {
-        status: "protocol-error",
-        detail: "duplicate-reply",
-        error: new EngineError("CONFIG", "Larva system prompt resolution received duplicate replies"),
-      };
-    }
-    const candidate = replies[0]!;
-    if (candidate.kind === "ok") {
-      return { status: "resolved", systemPrompt: candidate.systemPrompt };
-    }
-    if (candidate.kind === "unavailable") {
-      const safeReasons = ["not ready", "damaged managed boundaries", "ambiguous managed boundaries", "damaged legacy boundaries", "invalid request"] as const;
-      const detail = safeReasons.find(reason => reason === candidate.reason) ?? "unavailable";
-      return {
-        status: "unavailable", detail,
-        error: new EngineError("CONFIG", `Larva system prompt is currently unavailable (${detail})`),
-      };
-    }
-    return {
-      status: "protocol-error",
-      detail: "invalid-payload",
-      error: new EngineError("CONFIG", "Larva system prompt resolution returned invalid payload"),
-    };
-  }
-
   private enter(ctx: ExtensionContext, wrapper: Provider, delegate: Provider, model: Model<Api>, context: Context | TranscriptContext, options: SimpleStreamOptions | Parameters<Provider["stream"]>[2], simple: boolean, legacyStream: boolean, binding?: BoundProjection) {
     const scope = this.maintenance.getStore();
     const matchesMaintenanceContext = this.matchesMaintenance(context);
@@ -691,13 +571,13 @@ export class Admission {
     let inputTokens: number | undefined, limit: number | undefined, outputTokens: number | undefined;
     let initialMetadataTokens = 0;
     let enforceInputLimit = true;
-    let budgetObservation: Pick<AdmissionObservation, "resolution" | "resolutionDetail" | "inputLimitEnforced" | "estimator" | "outputReserveTokens" | "outputCapTokens" | "plannedInputLimit" | "inputExceededPlan" | "estimateReason" | "hostPromptMatchesRequest" | "anchorTrailingMessages" | "receiptBreakdown" | "memoryIndex" | "memoryContent"> = {};
+    let budgetObservation: Pick<AdmissionObservation, "inputLimitEnforced" | "estimator" | "outputReserveTokens" | "outputCapTokens" | "plannedInputLimit" | "inputExceededPlan" | "estimateReason" | "anchorTrailingMessages" | "receiptBreakdown" | "memoryIndex" | "memoryContent"> = {};
     let snapshot: MainSnapshot | undefined;
-    let clampInput: ((payload: unknown, growth: number) => number) | undefined;
+    let clampInput: ((payload: unknown) => number) | undefined;
     let clampConfig: EngineConfig | undefined;
     let projection: AdmissionLayoutEvent["projection"];
     let delegated = false;
-    let effectiveContext = normalizeContext(context);
+    const effectiveContext = normalizeContext(context);
     try {
       if (kind === "unknown") {
         this.observe({ kind, outcome: "delegate" });
@@ -725,7 +605,6 @@ export class Admission {
         if (model.api === "pi-virtual" || ctx.model?.api !== "pi-virtual" &&
             (ctx.model?.id !== model.id || ctx.model.provider !== model.provider)) throw new EngineError("CONFIG", "Selected model does not match the current session model");
         const config = this.config(ctx, model);
-        const currentTools = getCurrentTools(effectiveContext.messages);
         // Keep stock Pi output sizing. outputTokens reports an upper bound;
         // nativeOutputReserve is admission headroom, not a simultaneous output cap.
         if (options?.maxTokens !== undefined) throw new EngineError("CONFIG", "Main maxTokens overrides are unsupported; use stock model defaults");
@@ -733,38 +612,16 @@ export class Admission {
         if (!model.input.includes("image") && context.messages.some(m => Array.isArray(m.content) && m.content.some(b => b.type === "image"))) throw new EngineError("UNSUPPORTED_INPUT", "Current model does not support images");
         if ("systemPrompt" in context && context.systemPrompt !== undefined && typeof context.systemPrompt !== "string") throw new EngineError("INPUT", "System prompt must be a string or undefined");
 
-        const rawPrompt = getCurrentSystemPrompt(effectiveContext.messages);
-        const resolved = this.resolveSystemPrompt(rawPrompt);
-        if (resolved.status === "resolved") {
-          // v1 resolves the complete current prompt. Like Pi's forced-prompt
-          // projection, replace its replayed state once; replaying old deltas
-          // afterwards would duplicate content and undo explicit deletions.
-          // An unchanged result preserves native history and cache placement.
-          if (resolved.systemPrompt !== rawPrompt) {
-            const head: SystemMessage = {
-              role: "system", content: resolved.systemPrompt,
-              toolsAdded: currentTools,
-              timestamp: getInitialSystemMessage(effectiveContext.messages)?.timestamp ?? 0,
-            };
-            effectiveContext = normalizeContext({ messages: [head, ...effectiveContext.messages.filter(message => !isSystemMessage(message))] });
-          }
-          const currentRecord = this.call.getStore();
-          if (currentRecord) currentRecord.effectiveContext = effectiveContext;
-        } else if (resolved.status === "unavailable" || resolved.status === "protocol-error") {
-          budgetObservation = { resolution: resolved.status, resolutionDetail: resolved.detail };
-          throw resolved.error;
-        }
-
         const selected = this.selectReceipt(effectiveContext, model, config.imageTokens, binding, ctx);
         clampConfig = config;
         const worstMessage = (message: Context["messages"][number]) => Math.max(messageTokens(message, config.imageTokens), JSON.stringify(message).length);
-        clampInput = (payload, growth) => {
+        clampInput = payload => {
           if (selected.receipt && selected.receiptBreakdown) {
             const trailing = selected.rMessages.slice(selected.receipt.rCount + 1);
             const additionalM = selected.receiptBreakdown.additionalMTokens > 0
               ? Math.max(selected.receiptBreakdown.additionalMTokens, Math.max(0, (selected.hasM ? renderMemoryWithFallback(binding!.memory.slots, binding!.mechanicalFallback).length : 0) - selected.receipt.mContent.length)) : 0;
             return selected.receiptBreakdown.observedU + trailing.reduce((n, m) => n + worstMessage(m), 0)
-              + additionalM + config.main.extraInputTokens + Math.max(initialMetadataTokens, JSON.stringify(options?.metadata ?? {}).length) + growth;
+              + additionalM + config.main.extraInputTokens + Math.max(initialMetadataTokens, JSON.stringify(options?.metadata ?? {}).length);
           }
           const body = record(payload) ? payload : {};
           const size = (value: unknown) => value === undefined ? 0 : JSON.stringify(value).length;
@@ -773,7 +630,7 @@ export class Admission {
             .reduce((n, key) => n + size(body[key]), 0)
             + ["systemInstruction", "tools", "functions"].reduce((n, key) => n + size(googleConfig[key]), 0);
           return Math.max(estimateTokens, chars) + config.main.extraInputTokens
-            + Math.max(initialMetadataTokens, JSON.stringify(options?.metadata ?? {}).length) + growth;
+            + Math.max(initialMetadataTokens, JSON.stringify(options?.metadata ?? {}).length);
         };
         const deliveredMemoryIndex = selected.validAssociation && selected.hasM
           ? carrierIndexIn(effectiveContext.messages) : undefined;
@@ -788,16 +645,13 @@ export class Admission {
         }
         inputTokens = estimateTokens + config.main.extraInputTokens + initialMetadataTokens;
         const plannedInputLimit = inputLimit(model, config.main);
-        const hostPromptMatchesRequest = this.hostPromptMatches(ctx, effectiveContext);
         budgetObservation = {
-          resolution: resolved.status,
           estimator,
           plannedInputLimit,
           inputExceededPlan: inputTokens > plannedInputLimit,
           outputReserveTokens: config.main.nativeOutputReserve ?? config.main.outputTokens,
           estimateReason: selected.reason,
           ...(selected.receipt ? { anchorTrailingMessages: selected.anchorTrailingMessages } : {}),
-          ...(hostPromptMatchesRequest === undefined ? {} : { hostPromptMatchesRequest }),
           ...(omitsRouteOutputCap(model, ctx.modelRegistry) ? { outputCapTokens: null } : {}),
           ...(selected.receiptBreakdown ? { receiptBreakdown: selected.receiptBreakdown } : {}),
           ...(deliveredMemoryIndex !== undefined ? { memoryIndex: deliveredMemoryIndex } : {}),
@@ -853,8 +707,8 @@ export class Admission {
       const generation = this.generation;
       const installation = this.installed.get(model.provider);
       // Pi composes before_provider_request in load order and returns the current
-      // payload object when handlers return undefined. Compare JSON bytes, not
-      // prototypes; re-check only capacity-relevant growth/output/illegal fields.
+      // payload object when handlers return undefined. Snapshot the JSON view before
+      // hooks can mutate it; main admission does not validate their wire AST.
       const stillOwned = () => this.generation === generation && this.installed.get(model.provider) === installation &&
         ctx.modelRegistry.getRegisteredNativeProvider(model.provider) === wrapper;
       let payloadObserved = false;
@@ -873,28 +727,38 @@ export class Admission {
           const final = replacement === undefined ? payload : replacement;
           const uncapped = omitsRouteOutputCap(selected, ctx.modelRegistry);
           let clampTo: number | undefined;
-          authorizePayload({ model: selected, uncapped, before, after: final, replacement: { value: replacement, original: payload },
-            inputTokens: inputTokens!, inputLimit: limit!, enforceInputLimit, authorizedOutput: outputTokens!, context: effectiveContext,
-            allowSystemInstructionRewrite: kind === "main", allowGoogleMaintenanceJsonSchema: kind === "maintenance",
-            inspect: ({ delta, observation: payloadObservation, append, chargedTokens, body }) => {
-              const cap = delta.outputAfter;
-              budgetObservation.outputCapTokens = cap ?? null;
-              if (snapshot && delta.categories.some(c => c !== "output")) snapshot.payloadBound = false;
+          const wire = authorizePayload({ kind, model: selected, uncapped, before, after: final, replacement: { value: replacement, original: payload },
+            inputTokens: inputTokens!, inputLimit: limit!, enforceInputLimit, authorizedOutput: outputTokens!,
+            inspect: inspection => {
+              const { observation: payloadObservation, chargedTokens, outputCap, payloadBound } = inspection;
+              budgetObservation.outputCapTokens = outputCap ?? null;
+              if (snapshot && !payloadBound) snapshot.payloadBound = false;
               observation = payloadObservation;
-              layout = { ...layout, payloadGrowth: {
-                grewTokens: delta.grewTokens, inputGrewTokens: delta.inputGrewTokens, chargedTokens, append: append.ok,
-                ...(append.ok ? { addedTokens: append.addedTokens, addedText: append.addedText } : {}),
-              } };
+              layout = { ...layout, payloadGrowth: { chargedTokens } };
               finalInputTokens = inputTokens! + chargedTokens;
               if (budgetObservation.plannedInputLimit !== undefined) budgetObservation.inputExceededPlan = finalInputTokens > budgetObservation.plannedInputLimit;
-              if (kind !== "main" || !clampConfig || !clampInput || uncapped || cap === undefined || hasCoupledThinkingBudget(body)) return;
-              const conservativeInput = clampInput(before, Math.max(chargedTokens, delta.grewChars));
-              const reserve = model.contextWindow - clampConfig.triggerTokens;
-              const safeFloor = Math.min(cap, Math.max(outputFloor(model), reserve, Math.min(32768, Math.floor(model.contextWindow * 0.25))));
-              const remaining = Math.floor(model.contextWindow - conservativeInput - clampConfig.main.safetyTokens);
-              if (conservativeInput + cap > model.contextWindow && remaining >= safeFloor) clampTo = remaining;
             },
           });
+          if (clampConfig && clampInput) {
+            const { outputCap: cap, chargedTokens, body } = wire;
+            // The hook runs after Pi has sized its native output. Growth must fit
+            // that input runway before Nunc's optional conservative mitigation.
+            if (chargedTokens > 0 && cap !== undefined &&
+                estimateContextTokens(effectiveContext.messages).tokens + chargedTokens + cap > model.contextWindow) {
+              throw new EngineError("CAPACITY", `Payload input growth ${chargedTokens} exceeds remaining context after native output clamp; request was not sent`);
+            }
+            const conservativeInput = clampInput(before) + chargedTokens;
+            const remaining = Math.floor(model.contextWindow - conservativeInput - clampConfig.main.safetyTokens);
+            if (!uncapped && cap !== undefined && !hasCoupledThinkingBudget(body)) {
+              const reserve = model.contextWindow - clampConfig.triggerTokens;
+              const safeFloor = Math.min(cap, Math.max(outputFloor(model), reserve, Math.min(32768, Math.floor(model.contextWindow * 0.25))));
+              if ((chargedTokens > 0 ? remaining < cap : conservativeInput + cap > model.contextWindow) && remaining >= safeFloor) clampTo = remaining;
+            }
+            const reservedOutput = clampTo ?? cap ?? clampConfig.main.nativeOutputReserve ?? clampConfig.main.outputTokens;
+            if (chargedTokens > 0 && reservedOutput > remaining) {
+              throw new EngineError("CAPACITY", `Payload input growth ${chargedTokens} exceeds remaining context after native output clamp; request was not sent`);
+            }
+          }
           // Record only the authorized wire cap, not the initial planning estimate.
           if (ownedMaintenance) scope.wireOutputCap = budgetObservation.outputCapTokens ?? null;
           // Apply output-only mitigation only to a hook result that passed authorization.

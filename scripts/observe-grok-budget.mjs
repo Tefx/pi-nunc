@@ -31,7 +31,7 @@ try {
   const beforeOverflow = f.requests.length;
   await p.prompt('Overlarge last-user append');
   assert.equal(f.requests.length, beforeOverflow, 'append that consumes native clamp remaining must not send');
-  assert(f.log.some(e => e.type === 'admission' && e.data.outcome === 'reject' && e.data.code === 'CAPACITY' && e.data.payload?.transform === 'last-user-text-append'));
+  assert(f.log.some(e => e.type === 'admission' && e.data.outcome === 'reject' && e.data.code === 'CAPACITY' && e.data.payload?.mode === 'replacement' && e.data.payload?.categories?.includes('input')));
   await p.send('/fixture-payload-mode identity');
   await p.prompt('Second task ' + 'b'.repeat(30000));
   assert.equal(f.requests.length, 2);

@@ -2,67 +2,6 @@ import type { SettingsManager, EventBus, ExtensionContext, SessionBeforeCompactE
 import type { MaintenanceResult } from "../engine/index.js";
 import { EngineError } from "../engine/validation.js";
 
-type SettingsScope = ReturnType<SettingsManager["drainErrors"]>[number]["scope"];
-const failedSettings = new WeakMap<SettingsManager, Map<SettingsScope, EngineError>>();
-const activeReload = new WeakMap<SettingsManager, Map<SettingsScope, EngineError>>();
-const reloading = new WeakMap<SettingsManager, Promise<void>>();
-
-function replaceFailures(manager: SettingsManager, failures: Map<SettingsScope, EngineError>): void {
-  if (failures.size) failedSettings.set(manager, failures);
-  else failedSettings.delete(manager);
-}
-
-function drainHostSettingsErrors(manager: SettingsManager): EngineError | undefined {
-  const issues = manager.drainErrors();
-  const previous = failedSettings.get(manager);
-  const reload = activeReload.get(manager);
-  if (!issues.length && !previous && !reload) return;
-  const failures = previous ?? new Map<SettingsScope, EngineError>();
-  const projectTrusted = manager.isProjectTrusted();
-  if (!projectTrusted) {
-    failures.delete("project");
-    reload?.delete("project");
-  }
-  for (const { scope, path, error } of issues) {
-    if (scope === "project" && !projectTrusted) continue;
-    const failure = new EngineError("CONFIG", `Cannot load ${scope} settings${path ? `: ${path}` : ""}: ${error.message}`, { cause: error });
-    failures.set(scope, failure);
-    reload?.set(scope, failure);
-  }
-  replaceFailures(manager, failures);
-  return failures.get("global") ?? failures.get("project");
-}
-
-export function checkHostSettingsErrors(manager: SettingsManager): void {
-  const failure = drainHostSettingsErrors(manager);
-  if (failure) throw failure;
-}
-
-/** Recover a bound manager without guessing from disk or losing errors to readers. */
-export function reloadHostSettings(manager: SettingsManager): Promise<void> {
-  const previous = reloading.get(manager) ?? Promise.resolve();
-  const pending = previous.catch(() => {}).then(async () => {
-    await manager.flush();
-    drainHostSettingsErrors(manager);
-    const failures = new Map<SettingsScope, EngineError>();
-    activeReload.set(manager, failures);
-    try {
-      await manager.reload();
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
-      failures.set("global", new EngineError("CONFIG", `Cannot load global settings: ${detail}`, { cause: error }));
-      throw error;
-    } finally {
-      drainHostSettingsErrors(manager);
-      activeReload.delete(manager);
-      replaceFailures(manager, failures);
-    }
-  }).finally(() => {
-    if (reloading.get(manager) === pending) reloading.delete(manager);
-  });
-  reloading.set(manager, pending);
-  return pending;
-}
 export { SUPPORTED_PI_RANGE, isSupportedPiVersion, assertSupportedPiVersion } from "./compat.js";
 export { parseConfig, readConfig, engineConfig, type NuncConfig, parseNuncSettings, validateNuncSettings, resolveMemoryTools, resolveToolResultCleanup, type NuncSettings } from "./config.js";
 export { deriveSlotProvenance, project, eligibleStarts, withEffectiveMemory, carrierIndexIn, isNuncCarrier, peekMemoryAnchor, currentMemoryIndex, clearMemoryAnchors, MANUAL_MEMORY_TYPE, memoryRevision, revisionApplies } from "./projection.js";
@@ -97,21 +36,17 @@ export function bindHostSettings(bus: EventBus, manager: SettingsManager, option
   };
   bus.emit("nunc:host-settings", reply);
   if (matches.length !== 1) throw new EngineError("CONFIG", "Host settings require exactly one Nunc owner on this bus; select the live session manager on a shared bus");
-  // Install even when settings are invalid; reads report CONFIG without aborting startup.
+  const getGlobalSettings = () => manager.getGlobalSettings() as Record<string, unknown>;
+  const getProjectSettings = () => manager.getProjectSettings() as Record<string, unknown>;
   matches[0]!({
     ...(options.uiCleanupTimeoutMs !== undefined ? { uiCleanupTimeoutMs: options.uiCleanupTimeoutMs } : {}),
-    readSettings: model => {
-      checkHostSettingsErrors(manager);
-      const g = manager.getGlobalSettings() as Record<string, unknown>;
-      const p = manager.getProjectSettings() as Record<string, unknown>;
-      return {
-        compaction: manager.getCompactionSettings(model),
-        blockImages: manager.getBlockImages(),
-        nunc: (manager.isProjectTrusted() ? p.nunc : undefined) ?? g.nunc,
-      };
-    },
-    getGlobalSettings: () => manager.getGlobalSettings() as Record<string, unknown>,
-    getProjectSettings: () => manager.getProjectSettings() as Record<string, unknown>,
+    readSettings: model => ({
+      compaction: manager.getCompactionSettings(model),
+      blockImages: manager.getBlockImages(),
+      nunc: (manager.isProjectTrusted() ? getProjectSettings().nunc : undefined) ?? getGlobalSettings().nunc,
+    }),
+    getGlobalSettings,
+    getProjectSettings,
     isProjectTrusted: () => manager.isProjectTrusted(),
-  } satisfies HostSettingsSource);
+  });
 }

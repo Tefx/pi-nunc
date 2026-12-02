@@ -4,17 +4,12 @@ import {
   applyPatch,
   applyToolResultCleanup,
   cleanTerminalText,
-  compactInvarDocToc,
-  decodeInvarDocToc,
   decideToolResultCleanup,
   emptyMemory,
-  formatBoilerplateMarker,
   formatDeduplicateMarker,
   formatOmitMarker,
   formatReplaceMarker,
-  formatTocMarker,
   isMemoryUnchanged,
-  KNOWN_LAUNCH_BOILERPLATES,
   losslessCompactJson,
   maintain,
   parsePatch,
@@ -27,7 +22,9 @@ import {
 import { extractionContext, readSourceRecords, reduceToolBodies } from "../../src/engine/request.js";
 import { memoryPlan, requestTokens, mainPlanningEstimate } from "../../src/engine/accounting.js";
 import { activeUsageObservation } from "../../src/engine/calibration.js";
-import { messageTextContent } from "../../src/engine/cleanup.js";
+import { disabledToolResultCleanup, messageTextContent } from "../../src/engine/cleanup.js";
+import { effectiveActive, project, sealDecisions } from "../../src/pi/projection.js";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { answer, input, responder, tool, user, assistant, sourceRecords } from "./fixtures.js";
 
 for (const reduced of [false, true]) test(`capacity suppresses cleanup candidates on ${reduced ? "reduced" : "full"} source and rejects unsolicited edits`, async () => {
@@ -940,152 +937,34 @@ test("request.ts extractionContext preserves prefix stability, puts candidates a
   assert(!JSON.stringify(ctxDisabled.messages[0]!.content).includes("cleanupCandidates"));
 });
 
-test("compactInvarDocToc and decodeInvarDocToc provide guaranteed roundtrip invertibility", () => {
-  const originalPayload = {
-    frontmatter: null,
-    sections: [
-      {
-        level: 1,
-        title: "Root Title",
-        slug: "root-title",
-        line_start: 1,
-        line_end: 10,
-        char_count: 500,
-        path: "root-title",
-        children: [
-          {
-            level: 2,
-            title: "Child Section",
-            slug: "child-section",
-            line_start: 11,
-            line_end: 25,
-            char_count: 1200,
-            path: "root-title/child-section",
-            children: [],
-          },
-        ],
-      },
-    ],
+test("retired mechanical actions still load, project and park from a native checkpoint", () => {
+  const manager = SessionManager.inMemory(process.cwd());
+  const kept = manager.appendMessage({ role: "user", content: "Continue", timestamp: 0 });
+  const original = "Original evidence. ".repeat(40);
+  const appendResult = (id: string) => {
+    manager.appendMessage(assistant("call", [{ type: "toolCall", id, name: "read", arguments: {} }]).messages[0]!);
+    return manager.appendMessage(tool("result", id, original).messages[0]!);
   };
-
-  const jsonText = JSON.stringify(originalPayload, null, 2);
-  const compact = compactInvarDocToc(jsonText);
-  assert(compact);
-  assert(compact.includes(formatTocMarker()));
-  assert(compact.length < jsonText.length);
-
-  // Decode and assert exact roundtrip equality
-  const decoded = decodeInvarDocToc(compact);
-  assert.deepEqual(decoded, originalPayload);
-
-  // Negative cases: arbitrary text with slashes or invalid JSON return null
-  assert.equal(compactInvarDocToc("/a/long/path/repeated/".repeat(30)), null);
-  assert.equal(compactInvarDocToc(JSON.stringify({ notSections: true })), null);
-});
-
-test("TOC representation preserves unusual titles, explicit paths, optional fields and metadata or declines unsupported input", () => {
-  const canonical = {
-    frontmatter: { description: "quoted | \n metadata", version: 3 },
-    sections: [{ level: 1, title: "A | B\nheading", slug: "x", line_start: 1, line_end: 30, char_count: 900,
-      path: "different/location", children: [
-        { level: 2, title: "Child", slug: "other", line_start: 2, line_end: 4, char_count: 9 },
-      ] },
-      { level: 1, title: "No path", slug: "y", line_start: 31, line_end: 32, char_count: 2, children: [] }],
-  };
-  const encoded = compactInvarDocToc(JSON.stringify(canonical, null, 4));
-  assert(encoded);
-  assert.deepEqual(decodeInvarDocToc(encoded), canonical);
-  assert.equal(decodeInvarDocToc(`${formatTocMarker()}\n[1,null,[[0,1,2]]]`), null);
-  assert.equal(compactInvarDocToc(JSON.stringify({ sections: [{ ...canonical.sections[0], unknown: "must survive" }] }, null, 4)), null);
-  assert.equal(compactInvarDocToc(JSON.stringify({ sections: canonical.sections, unknown: "must survive" }, null, 4)), null);
-  assert.equal(compactInvarDocToc('{"sections":[{"level":1,"level":2,"title":"x","slug":"x","line_start":1,"line_end":2,"char_count":3}]}'), null);
-  assert.equal(compactInvarDocToc('{"sections":[{"level":1,"title":"x","slug":"x","line_start":1,"line_end":2,"char_count":3}],"frontmatter":{"precision":1.0000000000000000001}}'), null);
-  assert.equal(compactInvarDocToc(JSON.stringify({ frontmatter: { counter: 9007199254740993 }, sections: canonical.sections }, null, 4)), null);
-  const reverseRoot = { sections: canonical.sections, frontmatter: null };
-  const reverseEncoded = compactInvarDocToc(JSON.stringify(reverseRoot, null, 4));
-  assert(reverseEncoded);
-  assert.deepEqual(decodeInvarDocToc(reverseEncoded), reverseRoot);
-});
-
-test("observed Invar TOC field order compacts without changing JSON values", () => {
-  const observed = { sections: [{ title: "完整来源与正常路径", slug: "5-1", level: 3,
-    line_start: 179, line_end: 196, char_count: 935, path: "nunc/5/5-1", children: [] }], frontmatter: null };
-  const encoded = compactInvarDocToc(JSON.stringify(observed, null, 2));
-  assert(encoded, "actual sections-first/title-first Invar output must be recognized");
-  assert(encoded.length < JSON.stringify(observed, null, 2).length);
-  assert.deepEqual(decodeInvarDocToc(encoded), observed);
-});
-
-test("stripToolBoilerplate requires keeper in retainedEntries and protects keeper across families", () => {
-  const launchBp = KNOWN_LAUNCH_BOILERPLATES[0]!;
-  const out1 = launchBp + "Larva subagent session:\npersona_id: engineer\ntask_id: /tmp/first.jsonl\nreuse: pass this exact task_id to larva_subagent";
-  const dynamicSuffix = "\nLarva subagent session:\npersona_id: senior-engineer\ntask_id: /tmp/second.jsonl\nreuse: pass this exact task_id to larva_subagent";
-  const out2 = launchBp + dynamicSuffix;
-
-  const call1 = assistant("a1", [{ type: "toolCall", id: "c1", name: "larva_subagent", arguments: { task: "first" } }]);
-  const t1 = tool("t1", "c1", out1, "larva_subagent");
-  const call2 = assistant("a2", [{ type: "toolCall", id: "c2", name: "larva_subagent", arguments: { task: "second" } }]);
-  const t2 = tool("t2", "c2", out2, "larva_subagent");
-  const active = [call1, t1, call2, t2];
-
-  const memBefore: Memory = { version: 1, slots: [], nextId: 1 };
-  const memAfter: Memory = { version: 1, slots: [{ id: "s1", text: "Goal" }], nextId: 2 };
-
-  // Case A: Keeper t1 survives in retainedEntries
-  const resSurvives = decideToolResultCleanup({
-    active,
-    candidateScope: [{ entryId: "t2", messageIndex: 0 }],
-    retainedEntries: active,
-    initialMemory: memBefore,
-    finalMemory: memAfter,
+  const keeper = appendResult("keeper");
+  const decisions = (["compact_toc", "strip_boilerplate"] as const).map(action => {
+    const entryId = appendResult(action);
+    const text = `Saved body for ${action}`;
+    return { entryId, messageIndex: 0, toolCallId: action, toolName: "read", kind: "mechanical" as const,
+      action, text, originalLength: original.length, cleanedLength: text.length, netSavings: original.length - text.length,
+      ...(action === "strip_boilerplate" ? { sourceRefs: [{ entryId: keeper, messageIndex: 0 }] } : {}) };
   });
-  const stripped = resSurvives.applied.find(d => d.entryId === "t2" && d.action === "strip_boilerplate");
-  assert(stripped);
-  assert(stripped.text.includes(formatBoilerplateMarker({ entryId: "t1", messageIndex: 0 })));
-  assert(stripped.text.endsWith(dynamicSuffix));
-
-  // Case B: Same-batch semantic edit attempting to omit keeper t1 is rejected (keeper protected)
-  const resOmitKeeper = decideToolResultCleanup({
-    active,
-    candidateScope: [{ entryId: "t1", messageIndex: 0 }, { entryId: "t2", messageIndex: 0 }],
-    retainedEntries: active,
-    initialMemory: memBefore,
-    finalMemory: memAfter,
-    semanticEdits: [{ entryId: "t1", messageIndex: 0, action: "omit" }],
-  });
-  const t1Omit = resOmitKeeper.skipped.find(s => s.entryId === "t1");
-  assert(t1Omit);
-  assert.equal(t1Omit.reason, "keeper_protected");
-
-  // Case C: Keeper t1 is retired (not in retainedEntries) -> t2 must NOT strip boilerplate referencing retired t1!
-  const resRetiredKeeper = decideToolResultCleanup({
-    active,
-    candidateScope: [{ entryId: "t2", messageIndex: 0 }],
-    retainedEntries: [call2, t2], // t1 is retired
-    initialMemory: memBefore,
-    finalMemory: memAfter,
-  });
-  assert.equal(resRetiredKeeper.applied.length, 0);
-
-  // Case D: a different tool cannot borrow this keeper
-  const other = tool("other", "different", out2, "other_tool");
-  const crossTool = decideToolResultCleanup({ active: [call1, t1, other], retainedEntries: [call1, t1, other],
-    candidateScope: [{ entryId: "other", messageIndex: 0 }], initialMemory: memBefore, finalMemory: memAfter });
-  assert.equal(crossTool.applied.length, 0);
-
-  // Case E: Arbitrary shared header lines (not known launch boilerplate) must NOT strip
-  const arbOut1 = "Unique diagnostic line A\nUnique diagnostic line B\nTail 1\n".repeat(10);
-  const arbOut2 = "Unique diagnostic line A\nUnique diagnostic line B\nTail 2\n".repeat(10);
-  const tArb1 = tool("ta1", "ca1", arbOut1, "bash");
-  const tArb2 = tool("ta2", "ca2", arbOut2, "bash");
-  const resArb = decideToolResultCleanup({
-    active: [tArb1, tArb2],
-    candidateScope: [{ entryId: "ta2", messageIndex: 0 }],
-    retainedEntries: [tArb1, tArb2],
-    initialMemory: memBefore,
-    finalMemory: memAfter,
-  });
-  assert.equal(resArb.applied.length, 0);
+  const saved = sealDecisions(project(manager.buildContextEntries()).active, decisions);
+  manager.appendCompaction("", kept, 1000, { nunc: emptyMemory(), toolResultCleanup: saved });
+  const restored = project(manager.buildContextEntries());
+  assert.deepEqual(restored.cleanup, saved);
+  assert.deepEqual(restored.unavailable, []);
+  const enabled = effectiveActive(restored, true), disabled = effectiveActive(restored, false);
+  for (const decision of decisions) {
+    const textAt = (entries: ActiveEntry[]) => messageTextContent(entries.find(e => e.entryId === decision.entryId)!.messages[0]!);
+    assert.equal(textAt(enabled), decision.text);
+    assert.equal(textAt(disabled), original);
+  }
+  assert.deepEqual(disabledToolResultCleanup(restored.active, restored.cleanup).persisted, saved);
 });
 
 test("sourceRefs enforces final full-source condition and rejects mechanically reduced targets", () => {
@@ -1141,23 +1020,6 @@ test("locally invalid edits do not conflict with a valid edit for the same targe
 
   assert.deepEqual(result.applied.map(d => d.text), [formatReplaceMarker(edits[0]!, "Valid replacement")]);
   assert.deepEqual(result.skipped.map(s => s.reason), ["invalid_shape", "missing_memory_dependency", "no_net_savings"]);
-});
-
-test("deep TOC proposals fall back to lossless JSON without throwing", () => {
-  const depth = 10000;
-  const keys = '"level":1,"title":"x","slug":"x","line_start":1,"line_end":2,"char_count":3';
-  const section = `{${keys}}`;
-  const deepSections = `{ "sections": [${(`{${keys},"children":[`).repeat(depth)}${section}${']}'.repeat(depth)}]}`;
-  const deepFrontmatter = `{ "sections": [${section}], "frontmatter": {"value":${'['.repeat(depth)}0${']'.repeat(depth)}}}`;
-  for (const raw of [deepSections, deepFrontmatter]) {
-    assert.equal(compactInvarDocToc(raw), null);
-    const body = tool("deep", "c", raw);
-    const result = decideToolResultCleanup({ active: [body], retainedEntries: [body], candidateScope: [{ entryId: "deep", messageIndex: 0 }],
-      initialMemory: emptyMemory(), finalMemory: emptyMemory(), mechanicalWhenMemoryUnchanged: true });
-    assert.equal(result.applied[0]?.action, "compact_json");
-  }
-  const deepEncoded = `${formatTocMarker()}\n[0,[${'[2,1,"x","x",1,2,3,['.repeat(depth)}[0,1,"x","x",1,2,3]${']]'.repeat(depth)}]]`;
-  assert.equal(decodeInvarDocToc(deepEncoded), null);
 });
 
 test("legacy callers without cleanupCandidateScope preserve 100% consistent raw history", async () => {
@@ -1337,17 +1199,14 @@ test("prior cleanup protects targets and keepers, and edited bodies cannot becom
     assert.equal(result.skipped.find(item => item.entryId === "target")?.reason, "missing_source_dependency");
     assert(result.skipped.filter(item => item.entryId !== "target").every(item => item.reason === "not_in_candidate_scope"));
   }
-  for (const body of [compactable, KNOWN_LAUNCH_BOILERPLATES[0]! + "Dynamic suffix"]) {
-    const entries = [assistant("first-call", [{ type: "toolCall", id: "first", name: "read", arguments: {} }]), tool("first", "first", body),
-      assistant("next-call", [{ type: "toolCall", id: "next", name: "read", arguments: {} }]), tool("next", "next", body)];
-    for (const unavailable of ["prior-cleaned", "context-edit"]) {
-      entries[1]!.outputUsageUnavailable = unavailable === "context-edit";
-      const result = decideToolResultCleanup({ ...options, active: entries, retainedEntries: entries,
-        candidateScope: [{ entryId: "next", messageIndex: 0 }],
-        priorCleanup: unavailable === "prior-cleaned" ? [{ ...priorCleanup[0]!, entryId: "first", sourceRefs: [] }] : [] });
-      assert(!result.applied.some(decision => decision.action === "deduplicate" || decision.action === "strip_boilerplate"), unavailable);
-      assert(result.applied.every(decision => !decision.sourceRefs?.length));
-    }
+  const entries = [assistant("first-call", [{ type: "toolCall", id: "first", name: "read", arguments: {} }]), tool("first", "first", compactable),
+    assistant("next-call", [{ type: "toolCall", id: "next", name: "read", arguments: {} }]), tool("next", "next", compactable)];
+  for (const unavailable of ["prior-cleaned", "context-edit"]) {
+    entries[1]!.outputUsageUnavailable = unavailable === "context-edit";
+    const result = decideToolResultCleanup({ ...options, active: entries, retainedEntries: entries,
+      candidateScope: [{ entryId: "next", messageIndex: 0 }],
+      priorCleanup: unavailable === "prior-cleaned" ? [{ ...priorCleanup[0]!, entryId: "first", sourceRefs: [] }] : [] });
+    assert.deepEqual(result.applied.map(decision => [decision.action, decision.sourceRefs]), [["compact_json", undefined]], unavailable);
   }
 });
 

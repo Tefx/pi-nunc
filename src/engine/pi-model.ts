@@ -58,8 +58,20 @@ export function piComplete(registry: Pick<ModelRegistry, "complete">, thinking?:
 export function hasRawSamplingParams(value: unknown): boolean {
   return value !== undefined && value !== null && (!record(value) || Object.keys(value).length > 0);
 }
-export function rateLimited(message: string): boolean {
-  return /(?:^|\(|\b(?:http(?:\/[\d.]+)?|status(?:[ _]code)?|error(?: code)?)[\s:=]+|"code"\s*:\s*)429\b|\bRESOURCE_EXHAUSTED\b/i.test(message);
+function httpStatus(failure: unknown, message: string): number | undefined {
+  if (record(failure)) {
+    for (const status of [failure.status, failure.statusCode]) {
+      if (integer(status, 100) && status <= 599) return status;
+    }
+  }
+  // Pi may flatten SDK errors into an assistant message (including Google JSON errors).
+  const match = /(?:^|\(|\b(?:HTTP(?:\/[\d.]+)?|status(?:[ _]?code)?|error code)[\s:=]+|"code"\s*:\s*)([45]\d{2})(?=$|[\s:,})])/i.exec(message);
+  return match ? Number(match[1]) : undefined;
+}
+
+export function rateLimited(message: string, failure?: unknown): boolean {
+  const status = httpStatus(failure, message);
+  return status === 429 || (status === undefined && /\bRESOURCE_EXHAUSTED\b/i.test(message));
 }
 /** Retrying must wrap Admission.complete, never run inside its single-use ALS ticket.
  * Only transport interruptions/throttling/server failures qualify; parsing and length
@@ -72,7 +84,7 @@ export function retryMaintenanceComplete(complete: Complete, baseDelayMs = 1000)
       try { response = await complete(request); }
       catch (error) {
         if (request.signal.aborted || attempt >= 2 || !(error instanceof Error) ||
-            error.name === "AbortError" || !transientTransportError(error.message)) throw error;
+            error.name === "AbortError" || !transientTransportError(error, error.message)) throw error;
         await delay(baseDelayMs * 2 ** attempt, undefined, { signal: request.signal });
         continue;
       }
@@ -80,25 +92,21 @@ export function retryMaintenanceComplete(complete: Complete, baseDelayMs = 1000)
           response.model !== request.model.id || response.provider !== request.model.provider || response.api !== request.model.api ||
           (response.responseModel !== undefined && response.responseModel !== request.model.id) ||
           response.stopReason !== "error" ||
-          typeof response.errorMessage !== "string" || !transientTransportError(response.errorMessage)) return response;
+          !transientTransportError(response, typeof response.errorMessage === "string" ? response.errorMessage : "")) return response;
       await delay(baseDelayMs * 2 ** attempt, undefined, { signal: request.signal });
     }
   };
 }
-function transientTransportError(message: string): boolean {
-  // A status-bearing deterministic failure wins over incidental retry-like wording.
-  const terminalStatus = [...message.matchAll(/\b4(?!29\b)\d{2}\b/g)].some(match => {
-    const prefix = message.slice(0, match.index);
-    const suffix = message.slice(match.index + match[0].length);
-    if (/\b(?:http(?:\/[\d.]+)?|status(?:[ _]?code)?|error[ _]?code|error(?=[:="'])|code)[\s:="']+$/i.test(prefix) && !/^\.\d/.test(suffix)) return true;
-    // A three-digit prefix of a decimal quantity is never a status code.
-    if (/^\.\d/.test(suffix) || /^\s*(?:ms|s|sec|seconds|tokens|requests|chars|bytes|min|minute)\b/i.test(suffix)) return false;
-    const address = /(?<!["'])([\w.[\]:-]*):$/.exec(prefix);
-    if (address && !/^(?:http|status|code|status_?code|error_?code)$/i.test(address[1]!)) return false;
-    return !prefix || /\($|\b(?:http(?:\/[\d.]+)?|status(?:[ _]?code)?|error(?:[ _]?code)?|code)[\s:="']+$/i.test(prefix);
-  });
-  if (terminalStatus || /Nunc local|context[_ ]length|context window|overflow|malformed|invalid json|quota|billing|usage.limit|out of budget|available balance|cancel|abort/i.test(message)) return false;
-  return /\b(?:429|5\d{2})\b|rate.?limit|too many requests|stream ended before (?:a terminal response event|message_stop)|stream (?:was interrupted|disconnected before completion)|terminated|\bECONN(?:REFUSED|RESET)\b|connection.?(?:error|lost|refused|reset|closed)|network.?error|fetch failed|socket hang up|other side closed|upstream_stream_read_error/i.test(message);
+const transientSocketCode = /^(?:ECONNREFUSED|ECONNRESET|ETIMEDOUT|EPIPE|UND_ERR_SOCKET)$/;
+function transientTransportError(failure: Record<string, unknown> | Error, message: string): boolean {
+  if (/Nunc local|context[_ ]length|context window|overflow|malformed|invalid json|quota|billing|usage.limit|out of budget|available balance|cancel|abort/i.test(message)) return false;
+  const status = httpStatus(failure, message);
+  if (status !== undefined) return status === 429 || status >= 500;
+  if (record(failure)) {
+    const code = failure.code ?? (record(failure.cause) ? failure.cause.code : undefined);
+    if (typeof code === "string" && transientSocketCode.test(code)) return true;
+  }
+  return /\b(?:ECONNREFUSED|ECONNRESET|ETIMEDOUT|EPIPE|UND_ERR_SOCKET|RESOURCE_EXHAUSTED)\b|rate limit|too many requests|stream ended before (?:a terminal response event|message_stop)|stream (?:was interrupted|disconnected before completion)|^terminated$|connection (?:error|lost|refused|reset|closed)|network error|fetch failed|socket hang up|other side closed|upstream_stream_read_error/i.test(message);
 }
 /** Validate numeric controls against a frozen output cap, without resizing it. */
 export function validateThinkingBudget(kind: "anthropic" | "google", budget: unknown, outputTokens: number): void {

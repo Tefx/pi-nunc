@@ -16,10 +16,11 @@ import { getGoogleBudget, resolveGoogleThinkingLevel, toGoogleThinkingLevel, use
 
 test("native throttling cannot become persistent maintenance provider overflow", async () => {
   const source = await input();
-  for (const errorMessage of ['{"code":429}', "status_code=429", "status:429", "RESOURCE_EXHAUSTED"]) {
-    const result = await maintain(source, async () => ({ ...answer(), stopReason: "error", errorMessage: `${errorMessage}: context window exceeded` }));
+  for (const failure of [{ statusCode: 429, errorMessage: "context window exceeded" },
+    { errorMessage: '{"code":429}: context window exceeded' }, { errorMessage: "RESOURCE_EXHAUSTED: context window exceeded" }]) {
+    const result = await maintain(source, async () => ({ ...answer(), stopReason: "error", ...failure }));
     assert.equal(result.ok, false);
-    assert.equal(result.observations.providerOverflow, undefined, errorMessage);
+    assert.equal(result.observations.providerOverflow, undefined, failure.errorMessage);
   }
 });
 
@@ -33,65 +34,47 @@ for (const field of ["samplingParams", "samplingParamsByThinkingLevel"] as const
   }), /sampling overrides/);
 });
 
-for (const message of ["Connection error after 400 ms", "Connection error after 401 tokens", "Connection error (429)"]) test(`retry recognizes status context without treating units as HTTP: ${message}`, async () => {
-  const value = await input(); let attempts = 0;
-  await retryMaintenanceComplete(async () => ++attempts === 1 ? { ...answer(), stopReason: "error", errorMessage: message } : answer(), 0)({
-    model: value.model, context: { messages: [] }, outputTokens: 100, signal: value.signal,
-  });
-  assert.equal(attempts, 2);
-});
-
 const retryInput = input();
 test("rate limits include native Google errors and exclude unrelated 429 quantities", () => {
   for (const message of ['{"error":{"code":429,"status":"RESOURCE_EXHAUSTED"}}', '{"code" : 429}', "status_code=429", "status:429", "status 429", "RESOURCE_EXHAUSTED", "HTTP/2 429", "(429)"]) assert.equal(rateLimited(message), true, message);
   for (const message of ["4290", "processed 429 tokens", '{"code":400}', "status=4290"]) assert.equal(rateLimited(message), false, message);
 });
 
-for (const failure of ["stream ended before a terminal response event", "terminated", "Connection error", "ECONNREFUSED example.com:443", "ECONNREFUSED 127.0.0.1:443", "ECONNREFUSED [::1]:443", "Connection error :443", "Connection error (400 ms)", "Connection error (400.5 ms)", "Connection error (400.0 seconds)", "Connection error (403 requests)", "ECONNRESET: connection closed", "HTTP 429", "HTTP 503"]) {
-  test(`bounded extraction retry recovers ${failure} with unchanged request`, async () => {
-    const s = await retryInput;
-    const request = { model: s.model, context: { messages: [] }, outputTokens: 4096, signal: s.signal };
-    let attempts = 0;
-    const response = await retryMaintenanceComplete(async actual => {
-      assert.equal(actual, request);
-      return ++attempts < 3 ? { ...answer(), stopReason: "error", errorMessage: failure } : answer();
-    }, 0)(request);
-    assert.deepEqual(response, answer());
-    assert.equal(attempts, 3);
-    attempts = 0;
-    await retryMaintenanceComplete(async () => { attempts++; throw new Error(failure); }, 0)(request).then(
-      () => assert.fail("exhausted throw must remain an error"), error => assert.equal(error.message, failure));
-    assert.equal(attempts, 3);
-  });
-}
-for (const failure of [
-  { stopReason: "length", errorMessage: "terminated" },
-  { stopReason: "stop", content: [{ type: "text", text: "invalid JSON" }] },
-  { stopReason: "error", errorMessage: "400 context_length_exceeded: Connection error" },
-  { stopReason: "error", errorMessage: "400 server error: input overflow" },
-  ...['{"error":{"code":400,"message":"Connection error","status":"INVALID_ARGUMENT"}}',
-    "HTTP:400 Connection error", "status:403 Connection error", "code:401 Connection error",
-    "HTTP 403 requests forbidden; Connection error", "HTTP 401 bytes rejected; Connection error",
-    "HTTP/1.1:401 Connection error", "HTTP/2 403 Connection error", "status: 401 bytes rejected; Connection error",
-    "error code 403 requests forbidden; Connection error",
-    ...["statusCode", "status_code", "errorCode", "error_code"].map(label => `${label}:400 Connection error`),
-    "Nunc local Connection error", "billing Connection error"].map(errorMessage => ({ stopReason: "error", errorMessage })),
-  { stopReason: "error", errorMessage: "429 insufficient_quota" },
-  { stopReason: "aborted", errorMessage: "Connection error" },
-]) test(`deterministic or cancelled extraction never retries: ${JSON.stringify(failure)}`, async () => {
+for (const { fields, message, attempts } of [
+  { fields: { status: 429 }, message: "", attempts: 3 },
+  { fields: { statusCode: 503 }, message: "Service unavailable", attempts: 3 },
+  { fields: { code: "ECONNRESET" }, message: "", attempts: 3 },
+  { fields: {}, message: "HTTP 503 Service Unavailable", attempts: 3 },
+  { fields: {}, message: "stream ended before a terminal response event", attempts: 3 },
+  { fields: { status: 401 }, message: "HTTP 503 Connection error", attempts: 1 },
+  { fields: { statusCode: 403 }, message: "Connection error", attempts: 1 },
+  { fields: { status: 429 }, message: "insufficient_quota", attempts: 1 },
+  { fields: {}, message: "HTTP 400 Connection error", attempts: 1 },
+  { fields: {}, message: "500-token output is invalid", attempts: 1 },
+]) test(`transport retry classification: ${JSON.stringify(fields)} ${message}`, async () => {
+  const s = await retryInput;
+  const request = { model: s.model, context: { messages: [] }, outputTokens: 4096, signal: s.signal };
+  const failure = { ...answer(), ...fields, stopReason: "error", ...(message ? { errorMessage: message } : {}) };
+  const error = Object.assign(new Error(message), fields);
+  let calls = 0;
+  const result = await retryMaintenanceComplete(async actual => {
+    assert.equal(actual, request);
+    return ++calls < 3 ? failure : answer();
+  }, 0)(request);
+  assert.deepEqual(result, attempts === 3 ? answer() : failure);
+  assert.equal(calls, attempts);
+  calls = 0;
+  await assert.rejects(retryMaintenanceComplete(async () => { calls++; throw error; }, 0)(request), actual => actual === error);
+  assert.equal(calls, attempts);
+});
+
+for (const stopReason of ["length", "stop", "aborted"] as const) test(`HTTP failure metadata cannot retry a ${stopReason} response`, async () => {
   const s = await retryInput; let calls = 0;
-  const response = { ...answer(), ...failure };
+  const response = { ...answer(), stopReason, status: 503 };
   assert.equal(await retryMaintenanceComplete(async () => { calls++; return response; }, 0)({
     model: s.model, context: { messages: [] }, outputTokens: 4096, signal: s.signal,
   }), response);
   assert.equal(calls, 1);
-  if (failure.stopReason === "error") {
-    calls = 0;
-    await assert.rejects(retryMaintenanceComplete(async () => { calls++; throw new Error(failure.errorMessage); }, 0)({
-      model: s.model, context: { messages: [] }, outputTokens: 4096, signal: s.signal,
-    }));
-    assert.equal(calls, 1, "thrown deterministic errors also remain terminal");
-  }
 });
 
 test("native Google HTTP errors preserve physical-request retry boundaries", async () => {
