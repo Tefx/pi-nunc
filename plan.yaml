@@ -20248,7 +20248,7 @@ phases:
       spy regressions.'
   - id: nunc-readiness-and-capacity-warnings.gate-reverification
     name: Post-remediation CI, hot-paint structuredClone, and phase diff hygiene verification
-    status: claimed
+    status: done
     description: 'step_type: verification
 
       repo_change_policy: no_repo_change
@@ -20318,3 +20318,24 @@ phases:
     agent: integration-verifier
     claimed_by: integration-verifier
     claimed_at: '2026-12-03T20:57:01.220617Z'
+    done_at: '2026-12-03T21:07:38.598369+00:00'
+    evidence: 'Verifier: integration-verifier (verifier.report.v2, POSITIVE_EVIDENCE,
+      validator_exit_status: 0, target_ref: git:de3573700e3dda6118e431140ba892624c7cbd7c,
+      report: integration-report-delta4.json)
+
+
+      Verification:
+
+      - env -u NODE_OPTIONS npm run check:ci: exit 0 in detached checkout of de357370
+      (Node 26.13.1, npm 11.20.0): TypeScript build, bundle, unpacked tarball smoke
+      + missing policies/default.md negative control, 64 test files (18 engine, 46
+      pi), 945 passed, 0 failed, 2 expected external Dasein skips, 0 unexpected skips.
+
+      - HOT-PAINT-NO-NUNC-STRUCTURED-CLONE: PROVEN (0 structuredClone calls in parseConfig,
+      readHealth, and bound message_end/admission paintFooter paths; frozen maintenance
+      selection remains isolated; stock Pi 1.7.0 SettingsManager getter copies noted
+      as informational upstream host behavior).
+
+      - PUBLIC-DOC-HYGIENE: git diff 181c781c..de357370 passed with 0 CJK/machine-local
+      markers across 2,754 added lines (23 files including plan.yaml additions), 130/130
+      relative links/anchors resolved, and git diff --check exited 0.'
