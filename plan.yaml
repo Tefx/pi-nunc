@@ -19457,7 +19457,7 @@ phases:
   - id: nunc-readiness-and-capacity-warnings.tui-footer-overlay-and-completions
     name: Compact footer disambiguation, overlay header priority, static budget lines,
       and completion prefixes
-    status: claimed
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -19579,6 +19579,33 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-03T19:14:14.328928Z'
+    done_at: '2026-12-03T19:21:41.918168+00:00'
+    evidence: 'Artifact:
+
+      - Commit: 5de0919986af9df4556980a64be383e739bd3471 (fast-forwarded to main;
+      worktree removed)
+
+      - Modified files: src/ui/status.ts, src/ui/overlay.ts, docs/UI.md, tests/pi/footer.test.ts,
+      tests/pi/overlay-contract.test.ts, tests/pi/ui-panel.test.ts, tests/pi/overlay.test.ts
+
+
+      Verification:
+
+      - Command: env -u NODE_OPTIONS npm run build && env -u NODE_OPTIONS node --test
+      dist/tests/pi/footer.test.js dist/tests/pi/overlay-contract.test.js dist/tests/pi/ui-panel.test.js
+      dist/tests/pi/overlay.test.js
+
+      - Result: 73/73 passed (0 failed), plus 65/65 passed on context/reporting/targeted-compaction/elastic-memory
+      suites, git diff --check clean, and docs/UI.md relative links verified.
+
+
+      Spec link:
+
+      - [F3] 6-tier compact footer precedence (including zero-slot "🧠 !0·cap"), static
+      trigger-budget deficit line in budgetLines, unified Current warning priority
+      & narrow-width header state-cue precedence in NuncOverlay, /nunc model "below
+      trigger · " completion prefix via shared evaluateTriggerHeadroom, and clean
+      English docs/UI.md.'
   - id: nunc-readiness-and-capacity-warnings.lifecycle-health-and-wiring
     name: Three-way health channel wiring, latch elimination, lifecycle hooks, completions
       hoisting, and docs
