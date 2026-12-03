@@ -17287,3 +17287,868 @@ phases:
 
       - Translation & `v0.4.0` doc-accuracy spot-check summary: NONE (all 10 requirements
       PROVEN; findings=[]).'
+- id: nunc-configurable-extraction-and-payload-diet
+  name: Configurable Maintenance Model/Thinking & Compaction Payload/Candidate Optimization
+  status: pending
+  gate: npm run build and npm run check:ci (including tsc, bundle, unpacked tarball
+    import & missing-policy negative-control smoke, and full engine + pi suites) pass
+    with zero errors; public repo hygiene scan confirms zero CJK characters and zero
+    private local paths, usernames, or hostnames across README.md, docs/**, policies/**,
+    src/**, tests/**, and the new phase in plan.yaml; git status --porcelain is clean;
+    all 43+ historical done phases remain untouched; and gate-reviewer certifies complete
+    contract compliance across constitutional §5-§6 rules & config disclosures, three-role
+    A/B/C model/thinking routing & degraded isolation, historical thinking exclusion,
+    two-stage auto payload diet with zero new public config fields, stage-aware cross-model
+    calibration, semantic top-24 / >256 shortlist vs mechanical K cleanup scope, zero-alloc
+    UTF-16 slicing & measured Context reuse, and /nunc details + F7 Context tab attribution.
+  context: 'Finalized converged specification (upstream Stage 1 audit and 3-way pre-review
+    complete; no discovery audit steps).
+
+
+    1. Constitutional & Configuration Contract:
+
+    - docs/CONSTITUTION.md §5-§6: Normal maintenance runs one existing opportunity
+    on the session''s current model (ctx.model) and thinking level (ctx.thinkingLevel)
+    by default, or on an explicitly user-configured extraction.model and/or extraction.thinking
+    when set. No default maintenance model override is introduced. Never silently
+    fall back to ctx.model or another model/credential when an explicit extraction.model
+    or extraction.thinking fails validation, auth, or runtime execution (preserving
+    only existing eligible model-free mechanical window roll on ordinary non-targeted
+    RESPONSE failures). Disclose compatibility, billing/cache/latency resource ownership,
+    and cross-provider data-handling boundaries (frozen F/M and selected B/K transcript
+    including instructions, tool data, and native images are sent to the configured
+    extraction provider) adjacent to both config entrypoints (settings.json and --nunc-config).
+
+    - src/pi/config.ts: Optional extraction.model ("<provider>/<model-id>", split
+    on first "/" into trimmed non-empty provider and modelId so multi-slash IDs like
+    "openrouter/openai/gpt-6.2-sol" parse cleanly; bare IDs or empty segments fail
+    with EngineError("CONFIG", ...)) and optional extraction.thinking ("off"|"minimal"|"low"|"medium"|"high"|"xhigh"|"max")
+    in both settings.json: nunc.extraction and --nunc-config: extraction. Field-level
+    merge in mergeSettingsConfig for nested plain-object config sections (memory,
+    rolling, extraction, budget; undefined skipped; trusted project overrides global
+    per leaf field) while preserving --nunc-config CLI shadowing. Factor extractionBudget(config,
+    executionModel, uncapped) out of engineConfig() with zero dependency on reserveTokens/keepRecentTokens;
+    engineConfig() must not reject session model A when explicit extraction.outputTokens
+    targets a separate extraction.model B.
+
+
+    2. Three-Role Model & Thinking Resolution + Execution Routing:
+
+    - Role A (input.model + input.config = main session ctx.model): owns event.preparation.settings
+    check, tokensBefore (mainBeforeTokens), keptTokens, afterPlan (mainAfterTokens,
+    growthTokens), ordinary retentionPlan + chooseCut when !target, and fallbackCandidate
+    eligibility (!target).
+
+    - Role B (execution = input.extraction ?? { model: input.model, budget: input.config.extraction
+    }): owns media capability checks, !hasRawSamplingParams, extractionInputLimit,
+    extractionOutputPlan (floor = min(8192, C), desired = min(32768, C)), Admission
+    provider wrapping & wire-cap check, piComplete dispatch, response model/provider/api
+    identity check, isContextOverflow, subscriptionBilling, and MaintenanceCalibrationRecord.
+
+    - Role C (input.target = /nunc compact-for <target>): overrides retentionPlan
+    + chooseCut, requires toolResults === "full", disables fallbackCandidate, and
+    enforces target.fits without sending requests to C (executes on Role B).
+
+    - resolveExtractionSelection: omitted extraction.model -> structuredClone(ctx.model);
+    matching ${ctx.model.provider}/${ctx.model.id} -> preserve structuredClone(ctx.model);
+    otherwise exact (provider, modelId) lookup in ctx.modelRegistry.getAll(), rejecting
+    unknown models or api === "pi-virtual" with CONFIG. Explicit extraction.thinking:
+    "off" valid unless model mandates positive thinking budget (e.g. Gemini 2.5 Pro
+    -> CONFIG); non-"off" must pass clampThinkingLevel(executionModel, level) ===
+    level AND raw-transport wire support in maintenanceThinkingOptions (reject unsupported
+    levels or raw APIs like mistral/bedrock with CONFIG). Omitted extraction.thinking
+    (inherited from ctx.thinkingLevel): when executionModel differs from ctx.model,
+    normalize via executionModel.reasoning ? clampThinkingLevel(executionModel, ctx.thinkingLevel)
+    : undefined and degrade unsupported raw APIs cleanly to undefined; on Google Gemini
+    2.5 Pro/Flash when inherited budgetTokens >= outputTokens, clamp thinkingBudget
+    to Math.min(budgetTokens, outputTokens - 1024) while validating outputTokens >=
+    2048.
+
+    - Degraded isolation: invalid/unresolved extraction.model or extraction.thinking
+    must never fail or degrade main-turn context projection (M injection), nunc_memory_read,
+    or nunc_memory_patch; surfaces only in session_before_compact, prepareUiCleanup
+    (still saving M with warning), and extraction diagnostics.
+
+    - Admission.ensure wraps both ctx.model and any resolvable extraction.model provider
+    (swallowing unresolvable extraction config on main-turn ensure); session_before_compact
+    and prepareUiCleanup ensure executionModel.provider is wrapped before admission.complete(...)
+    and re-verify frozen selection/settings staleness before commit. CurrentContext,
+    LastMaintenanceContext, /nunc details, and F7 Context tab clearly separate Role
+    A main metrics from Role B configured/effective extraction model & thinking (and
+    Role C target), isolating extraction resolution errors to extraction budget fields.
+
+
+    3. Payload Diet, Stage-Aware Calibration, Cleanup Scope Split & Zero-Alloc Reuse:
+
+    - Historical thinking exclusion: transcript() omits all block.type === "thinking"
+    blocks across all modes ("auto", "full", compact-for), leaving frozen.active and
+    candidate.kept untouched and keeping readSourceRecords backward-compatible; drop
+    stale /thinking wording in extractionContext.
+
+    - Two-stage "auto" tool-body diet with zero new public config fields: internal
+    retiringChars = Math.max(1000, executionBudget.headTailChars). Stage 1 projects
+    pure-text toolResult blocks in retiring B (0..cut-1) strictly exceeding 4 * retiringChars
+    code points (>4000 default) to retiringChars head + retiringChars tail code points
+    with Omission items, keeping <=4000 B results and 100% of retained K untouched.
+    If Stage 1 exceeds extractionInputLimit, first drop optional cleanupCandidates
+    tail metadata if that alone fits; if still over extractionInputLimit OR a prior
+    refusal matches Stage 1 effective request shape, escalate to Stage 2 (reduceToolBodies
+    across B+K), dispatching Stage 2 only if it strictly reduces serialized source
+    relative to Stage 1 (otherwise fail closed with CAPACITY). "full" and compact-for
+    bypass both stages.
+
+    - Cross-model calibration & suggestedReserveTokens: activeUsageObservation matches
+    execution.model (Role A receipt calibrates B only when provider/id/api/baseUrl
+    match; otherwise B uses only its own MaintenanceCalibrationRecords). Refusal matching
+    distinguishes Stage 1 vs Stage 2 effective request shape, cut, candidate metadata
+    presence, and effective limits while keeping v1 measurement records valid. suggestedReserveTokens
+    uses Role A contextWindow on the left and Role B minimum-reserve input limit on
+    the right (undefined when adjusting session reserveTokens alone cannot bound A
+    into B).
+
+    - Semantic candidate shortlist vs mechanical K cleanup scope: shared helper eligibleSemanticCandidates
+    requires pure-text, zero Omission, and text.length > Math.max(formatOmitMarker(ref).length,
+    256) UTF-16 code units; compaction caps advertised list to top 24 by descending
+    text.length (earlier branch tie-break, chronological emission), while F7 prepareUiCleanup
+    and nunc_memory_read stay uncapped above the >256 floor. Optional semanticCandidateScope
+    in decideToolResultCleanup authorizes semantic omit/replace strictly against advertised
+    scope ([] when candidates dropped) while keeping lossless mechanical cleanup (deduplicate,
+    compact_json, clean_terminal) over full eligible retained K candidateScope (even
+    when includeCleanupCandidates === false) and preserving full K scope for direct
+    nunc_memory_patch calls.
+
+    - Zero-allocation UTF-16 code-point slicing in unified reduceToolBodies (no [...block.text]
+    array allocation; clone only modified entries; exact omittedCodePoints on astral
+    chars) and measured Context reuse in resolveExtractionRequest (reusing context.messages,
+    refreshing systemPrompt on resolved outputTokens change, recounting requestTokens
+    only on digit-width change >= 100,000 or caller-appended blocks).
+
+
+    Public repository hygiene: English-only text and repository-relative paths only
+    across all code, tests, docs, policies, and plan entries.'
+  depends_on:
+  - nunc-v0-4-0-public-release-readiness
+  steps:
+  - id: nunc-configurable-extraction-and-payload-diet.engine-substrate
+    name: Engine types, thinking validation/clamping, Role B accounting & semantic/mechanical
+      cleanup split
+    status: pending
+    description: '```yaml
+
+      step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      ```
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      ## Deliver
+
+      - `[T1] src/engine/types.ts`: Add optional `extraction?: { model: Model<Api>;
+      budget: EngineConfig["extraction"] }` on `MaintenanceInput`, optional `extraction?:
+      { provider: string; api: string; modelId: string; thinking?: ModelThinkingLevel
+      }` / stage-and-candidate refusal identity fields on `MaintenanceCalibrationRecord`
+      (preserving v1 measurement compatibility), optional `suggestedReserveTokens?:
+      number` on `Accounting`, and optional `semanticCandidateScope?: ToolResultRef[]
+      | Set<string> | undefined` on `CleanupDecisionOptions` (exported via `src/engine/cleanup.ts`).
+
+      - `[V1] src/engine/validation.ts`: Extract `validateExtractionBudget(extraction:
+      EngineConfig["extraction"]): void` from `validateConfig` and keep `validateConfig`
+      calling it so Role B standalone extraction budgets share one single validator.
+
+      - `[A1] src/engine/accounting.ts`: Extend `memoryPlan(...)` with optional `extraction?:
+      { model: Model<Api>; budget: EngineConfig["extraction"] }` so `extractionInputLimit`
+      computes against Role B when provided while preserving all existing callers
+      unchanged.
+
+      - `[M1] src/engine/pi-model.ts`: Support explicit vs inherited thinking resolution
+      in `maintenanceThinkingOptions` (plus helper/mode flag for explicit validation):
+      explicit `"off"` fails `CONFIG` on models requiring mandatory positive thinking
+      budget (e.g. Gemini 2.5 Pro); explicit non-`"off"` must pass both `clampThinkingLevel(model,
+      level) === level` and supported raw-transport APIs (`openai-responses`, `openai-codex-responses`,
+      `azure-openai-responses`, `openai-completions`, `anthropic-messages`, `google-generative-ai`,
+      `google-vertex`), throwing `CONFIG` on unsupported levels or raw APIs (`mistral`/`bedrock`);
+      on Google Gemini 2.5 Pro/Flash when inherited thinking resolves `budgetTokens
+      >= outputTokens`, clamp `thinkingBudget` to `Math.min(budgetTokens, outputTokens
+      - 1024)` while still validating `outputTokens >= 2048`.
+
+      - `[C1] src/engine/cleanup.ts`: Add shared `eligibleSemanticCandidates(entries,
+      scope, omissions?, options?: { maxCount?: number })` requiring pure-text `toolResult`,
+      zero `Omission`s, and `text.length > Math.max(formatOmitMarker(ref).length,
+      256)` UTF-16 code units; when `maxCount` is set (24 for compaction), select
+      top `maxCount` by descending `text.length` (ties broken by earlier branch order)
+      and emit in chronological branch order. Extend `decideToolResultCleanup` with
+      optional `semanticCandidateScope`: when provided, authorize semantic `omit`/`replace`
+      edits strictly against `semanticCandidateScope` (`not_in_candidate_scope` otherwise)
+      while keeping lossless mechanical cleanup (`deduplicate`, `compact_json`, `clean_terminal`)
+      over full `candidateScope`; when omitted, preserve existing full `candidateScope`
+      behavior for direct `nunc_memory_patch` callers.
+
+      - `[U0] src/ui/status.ts`: Add minimal nullish guard at the `suggestedReserveTokens`
+      render line so `tsc` remains green immediately when `Accounting.suggestedReserveTokens`
+      becomes optional.
+
+
+      ## Implementation Notes (Non-Binding)
+
+      - Keep all existing exported signatures in `src/engine/{types,validation,accounting,pi-model,cleanup}.ts`
+      backward-compatible for downstream steps and `bench/live/*`.
+
+      - Update `tests/engine/pi-model.test.ts` (including Gemini 2.5 budget clamping
+      vs `< 2048` rejection, explicit `"off"` on mandatory-thinking models, explicit
+      unsupported API rejection), `tests/engine/cleanup.test.ts` (`eligibleSemanticCandidates`
+      floor/top-24 tie-break/chronological order and `semanticCandidateScope` vs full-`K`
+      mechanical cleanup split), and `tests/engine/budget.test.ts` (`memoryPlan` Role
+      B override).
+
+
+      ## Boundary
+
+      - Owner: `software-engineer`
+
+      - `scope.allowed_paths`: `src/engine/types.ts`, `src/engine/validation.ts`,
+      `src/engine/accounting.ts`, `src/engine/pi-model.ts`, `src/engine/cleanup.ts`,
+      `src/ui/status.ts`, `tests/engine/pi-model.test.ts`, `tests/engine/cleanup.test.ts`,
+      `tests/engine/budget.test.ts`, `tests/engine/consolidation-context.test.ts`
+
+      - `scope.blocked_paths`: `plan.yaml`, `package.json`, `package-lock.json`, `tsconfig.json`
+
+      - Rollback class: clean single-branch revert.
+
+
+      ## Admit
+
+      - `tsc --project tsconfig.json` succeeds with zero errors under `strict` + `exactOptionalPropertyTypes`.
+
+      - Targeted tests in `pi-model`, `cleanup`, `budget`, and `consolidation-context`
+      prove all delivered invariants.
+
+
+      ## Recovery
+
+      - Fix any compile or test regression in-place within the step worktree before
+      completing; escalate only on external contract contradiction.'
+    verification: node node_modules/typescript/bin/tsc --project tsconfig.json &&
+      node --test dist/tests/engine/pi-model.test.js dist/tests/engine/cleanup.test.js
+      dist/tests/engine/budget.test.js dist/tests/engine/consolidation-context.test.js
+    refs:
+    - src/engine/types.ts
+    - src/engine/validation.ts
+    - src/engine/accounting.ts
+    - src/engine/pi-model.ts
+    - src/engine/cleanup.ts
+    - src/ui/status.ts
+    agent: software-engineer
+  - id: nunc-configurable-extraction-and-payload-diet.engine-diet-and-routing
+    name: Two-stage payload diet, thinking exclusion, stage-aware cross-model calibration
+      & three-role maintain()
+    status: pending
+    description: '```yaml
+
+      step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      ```
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      ## Deliver
+
+      - `[R1] src/engine/request.ts`: Omit all `block.type === "thinking"` blocks
+      from serialized `nunc-transcript-v2` records in `transcript()` across all modes
+      (`"auto"`, `"full"`, `compact-for`), leaving `frozen.active` and `candidate.kept`
+      untouched and keeping `readSourceRecords` backward-compatible with older records;
+      drop stale `/thinking` reference wording in `extractionContext`.
+
+      - `[R2] src/engine/request.ts`: Unify Stage 1 and Stage 2 in `reduceToolBodies`
+      using zero-allocation UTF-16 surrogate-safe code-point boundary indexing (no
+      `[...block.text]` array allocation; clone only modified entries; exact `omittedCodePoints`
+      on astral characters; keep 2-arg `(active, chars)` call backward-compatible
+      for `bench/live/calibration.ts`). In `planExtractionRequest`: when `toolResults
+      === "auto"`, run Stage 1 over retiring `B` (`0..cut-1`) projecting pure-text
+      `toolResult` blocks strictly exceeding `4 * retiringChars` code points (`retiringChars
+      = Math.max(1000, executionBudget.headTailChars)`) to `retiringChars` head +
+      `retiringChars` tail with `Omission` items while keeping `<= 4 * retiringChars`
+      `B` results and 100% of `K` untouched; if Stage 1 exceeds `extractionInputLimit`,
+      first drop optional `cleanupCandidates` tail metadata if that alone fits; if
+      still over `extractionInputLimit` OR a prior refusal matches the Stage 1 effective
+      request shape, escalate to Stage 2 (`B + K` at `headTailChars`), dispatching
+      Stage 2 only if it strictly reduces serialized source relative to Stage 1 (otherwise
+      fail closed with `CAPACITY`). Bypass both stages for `"full"` and `compact-for`.
+      Use `eligibleSemanticCandidates(..., { maxCount: 24 })` in `extractionContext`
+      and return the advertised `semanticCandidateScope` alongside constructed `context`.
+
+      - `[R3] src/engine/request.ts`: Reuse constructed `context.messages` from `planExtractionRequest`
+      in `resolveExtractionRequest`, always refreshing `context.systemPrompt` when
+      resolved `outputTokens` differs from initial build, and recounting `requestTokens`
+      only when digit width changes (`>= 100,000`) or when a caller (`prepareUiCleanup`)
+      appends extra blocks. Route `extractionContext`, `planExtractionRequest`, `resolveExtractionRequest`,
+      and `validateExtractionResponseCapacity` through Role B execution (`input.extraction
+      ?? { model: input.model, budget: input.config.extraction }`).
+
+      - `[K1] src/engine/calibration.ts`: Route `limitsDigest`, `contextDigest`, `selectMaintenanceCalibration`,
+      `maintenanceCalibrationRecord`, and `activeUsageObservation` through Role B
+      execution identity; allow Role A''s main-turn receipt in `activeUsageObservation`
+      to calibrate Role B only when A and B share identical `provider/id/api/baseUrl`
+      (otherwise B consumes only its own persisted `MaintenanceCalibrationRecord`s).
+      Make refusal matching distinguish Stage 1 vs Stage 2 effective request shape,
+      cut, candidate metadata presence, and effective limits while keeping `v1` measurement
+      records valid.
+
+      - `[E1] src/engine/engine.ts` & `src/engine/index.ts`: Enforce Three-Role separation
+      in `maintain()` (Role A `input.model`/`input.config` owns retention/cut when
+      `!target`, `mainBeforeTokens`, `keptTokens`, `afterPlan`, `fallbackCandidate`;
+      Role B `execution` owns media capability checks, `!hasRawSamplingParams`, `extractionInputLimit`,
+      `extractionOutputPlan`, `piComplete` dispatch, response identity, `isContextOverflow`,
+      calibration; Role C `input.target` overrides retention/cut, requires `toolResults
+      === "full"`, disables `fallbackCandidate`, checks `target.fits` without sending
+      requests to C). Compute `suggestedReserveTokens` using Role A `contextWindow`
+      vs Role B minimum-reserve `extractionInputLimit` (`undefined` when session `reserveTokens`
+      alone cannot bound A into B). Pass exact advertised `semanticCandidateScope`
+      (`[]` when candidates dropped) into `decideToolResultCleanup` while keeping
+      full eligible retained `K` `candidateScope` for lossless mechanical cleanup
+      even when `includeCleanupCandidates === false`. Export `eligibleSemanticCandidates`
+      and `validateExtractionBudget` in `src/engine/index.ts`.
+
+      - `[P1] policies/default.md` & `bench/live/scenarios.ts`: Update `policies/default.md`
+      so maintenance records visible facts directly and treats marked `Omission` middle
+      regions honestly (noting relevant unseen gaps/confirmed recovery routes without
+      fabricating unseen middle content); update `bench/live/scenarios.ts` `semanticEvidence`
+      to match `thinking`-excluded `nunc-transcript-v2`.
+
+
+      ## Implementation Notes (Non-Binding)
+
+      - Preserve `planExtractionRequest`''s injectable `builders` and `countTokens`
+      seam used by `bench/live/calibration.ts` and `tests/live/calibration.test.ts`.
+
+      - Add discriminating regressions in `tests/engine/{source,calibration,capacity-redesign,compact-for,lifecycle,defaults,defaults-source,consolidation-context,policy}.test.ts`
+      covering astral code-point slicing, Stage 1 -> candidate drop -> Stage 2 strict-reduction
+      refusal cascade, thinking omission, cross-model Role A/B/C accounting + `suggestedReserveTokens
+      === undefined`, cross-model `activeUsageObservation` isolation, stage/cut/candidate
+      refusal discrimination, semantic-vs-mechanical cleanup when `includeCleanupCandidates
+      === false`, and `Context` message reuse.
+
+
+      ## Boundary
+
+      - Owner: `software-engineer`
+
+      - `scope.allowed_paths`: `src/engine/request.ts`, `src/engine/calibration.ts`,
+      `src/engine/engine.ts`, `src/engine/index.ts`, `policies/default.md`, `bench/live/scenarios.ts`,
+      `tests/engine/*.test.ts`, `tests/live/scenarios.test.ts`, `tests/live/calibration.test.ts`
+
+      - `scope.blocked_paths`: `plan.yaml`, `package.json`, `package-lock.json`, `tsconfig.json`
+
+      - Rollback class: clean single-branch revert.
+
+
+      ## Admit
+
+      - `npm run check:engine` and `dist/tests/live/scenarios.test.js` pass completely
+      with zero failures.
+
+
+      ## Recovery
+
+      - Fix regressions in-place; do not weaken any existing engine or scenario assertions.'
+    verification: npm run check:engine && node --test dist/tests/live/scenarios.test.js
+      dist/tests/live/calibration.test.js
+    refs:
+    - src/engine/request.ts
+    - src/engine/calibration.ts
+    - src/engine/engine.ts
+    - src/engine/index.ts
+    - policies/default.md
+    - bench/live/scenarios.ts
+    depends_on:
+    - nunc-configurable-extraction-and-payload-diet.engine-substrate
+    agent: software-engineer
+  - id: nunc-configurable-extraction-and-payload-diet.pi-config-and-admission
+    name: Pi config parsing/merging, decoupled extractionBudget, resolveExtractionSelection
+      & dual-provider Admission
+    status: pending
+    description: '```yaml
+
+      step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      ```
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      ## Deliver
+
+      - `[CFG1] src/pi/config.ts`: Add optional `extraction.model?: string` (`"<provider>/<model-id>"`,
+      split on the first `"/"` into non-empty trimmed `provider` and `modelId` segments
+      so multi-slash IDs like `"openrouter/openai/gpt-6.2-sol"` parse cleanly; reject
+      bare IDs without `"/"` or empty segments with `EngineError("CONFIG", ...)`)
+      and optional `extraction.thinking?: "off" | "minimal" | "low" | "medium" | "high"
+      | "xhigh" | "max"` in both `settings.json: nunc.extraction` and `--nunc-config:
+      extraction`.
+
+      - `[CFG2] src/pi/config.ts`: Implement `mergeSettingsConfig` to merge nested
+      plain-object config sections (`memory`, `rolling`, `extraction`, `budget`) field-by-field
+      (`undefined` skipped; trusted project overrides global per leaf field) so project
+      `{ extraction: { thinking: "medium" } }` does not erase global `extraction.model`,
+      while preserving `--nunc-config` CLI shadowing over `settings.json` engine fields.
+
+      - `[CFG3] src/pi/config.ts`: Factor `extractionBudget(config, executionModel,
+      uncapped): EngineConfig["extraction"]` out of `engineConfig()` with zero dependency
+      on main-session `reserveTokens` or `keepRecentTokens` (validating via `validateExtractionBudget`
+      + `inputLimit` capacity checks on `executionModel`). Ensure `engineConfig(config,
+      sessionModel, settings)` does NOT reject session model `A` when an explicit
+      `extraction.outputTokens` is configured for a separate `extraction.model` `B`
+      (validate explicit `extraction.outputTokens` against `sessionModel` only when
+      `extraction.model` is unconfigured or resolves to `sessionModel`).
+
+      - `[RES1] src/pi/config.ts` & `src/pi/index.ts`: Implement and export `resolveExtractionSelection(config,
+      ctx)` returning resolved `{ model, thinking, budget, configuredModel, configuredThinking,
+      inherited }` (or throwing `EngineError("CONFIG", ...)`): omitted `extraction.model`
+      -> `structuredClone(ctx.model)`; matching `${ctx.model.provider}/${ctx.model.id}`
+      -> preserve `structuredClone(ctx.model)`; otherwise exact `(provider, modelId)`
+      lookup in `ctx.modelRegistry.getAll()`, rejecting unknown models or `api ===
+      "pi-virtual"` with `CONFIG`. Explicit `extraction.thinking`: validate `"off"`
+      against mandatory-thinking models and validate non-`"off"` against both `clampThinkingLevel`
+      and raw-transport support in `maintenanceThinkingOptions` (`CONFIG` on failure).
+      Omitted `extraction.thinking`: when `executionModel` differs from `ctx.model`,
+      normalize via `executionModel.reasoning ? clampThinkingLevel(executionModel,
+      ctx.thinkingLevel) : undefined` and degrade unsupported raw APIs cleanly to
+      `undefined` without throwing. Export `extractionBudget`, `mergeSettingsConfig`,
+      `resolveExtractionSelection`, and updated config types from `src/pi/index.ts`.
+
+      - `[ADM1] src/pi/admission.ts`: Extend `Admission.ensure` (and add an explicit
+      model/provider wrap method if cleaner) so main-turn `ensure(ctx)` wraps both
+      `ctx.model` and any resolvable configured `extraction.model` provider while
+      swallowing unresolvable extraction config (never failing main turns), and so
+      `session_before_compact` and `prepareUiCleanup` can explicitly ensure `executionModel.provider`
+      is wrapped before `admission.complete(...)`.
+
+      - `[MAN1] src/pi/manual.ts`: Add optional `semanticCandidateScope?: ToolResultRef[]`
+      to `MemoryPatchParams` and forward it to `decideToolResultCleanup` while leaving
+      direct `nunc_memory_patch` callers passing `undefined` so they preserve full
+      `K` scope.
+
+
+      ## Implementation Notes (Non-Binding)
+
+      - Keep existing `engineConfig`, `readConfig`, `parseConfig`, `Admission.ensure`,
+      and `memory.patch` signatures backward-compatible so `src/index.ts` and `src/pi/context.ts`
+      continue to compile cleanly before their downstream steps run.
+
+      - Add discriminating unit tests in `tests/pi/{config,admission,admission-ownership,manual-memory}.test.ts`
+      covering multi-slash `extraction.model`, bare/empty rejection, field-level global+project
+      merge, `--nunc-config` shadowing, decoupled `extractionBudget` when `A.maxTokens
+      < extraction.outputTokens <= B.maxTokens`, `resolveExtractionSelection` explicit
+      vs inherited normalization and `pi-virtual` rejection, `Admission.ensure` dual-provider
+      wrapping & degraded-config swallowing, and `MemoryPatchParams.semanticCandidateScope`.
+
+
+      ## Boundary
+
+      - Owner: `software-engineer`
+
+      - `scope.allowed_paths`: `src/pi/config.ts`, `src/pi/admission.ts`, `src/pi/manual.ts`,
+      `src/pi/index.ts`, `tests/pi/config.test.ts`, `tests/pi/admission.test.ts`,
+      `tests/pi/admission-ownership.test.ts`, `tests/pi/manual-memory.test.ts`
+
+      - `scope.blocked_paths`: `plan.yaml`, `package.json`, `package-lock.json`, `tsconfig.json`
+
+      - Rollback class: clean single-branch revert.
+
+
+      ## Admit
+
+      - `tsc --project tsconfig.json` passes with zero errors; targeted Pi config,
+      admission, and manual-memory tests pass.
+
+
+      ## Recovery
+
+      - Fix compile or test issues in-place; never silently fall back to `ctx.model`
+      on explicit extraction config errors.'
+    verification: node node_modules/typescript/bin/tsc --project tsconfig.json &&
+      node --test dist/tests/pi/config.test.js dist/tests/pi/admission.test.js dist/tests/pi/admission-ownership.test.js
+      dist/tests/pi/manual-memory.test.js
+    refs:
+    - src/pi/config.ts
+    - src/pi/admission.ts
+    - src/pi/manual.ts
+    - src/pi/index.ts
+    depends_on:
+    - nunc-configurable-extraction-and-payload-diet.engine-diet-and-routing
+    agent: software-engineer
+  - id: nunc-configurable-extraction-and-payload-diet.context-and-ui-diagnostics
+    name: Context attribution, degraded extraction diagnostics & /nunc details + F7
+      Context tab UI
+    status: pending
+    description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
+      ```\n[REQUIRES_SKILL: contract-and-simplicity]\n\n## Deliver\n- `[CTX1] src/pi/context.ts`\
+      \ & `src/pi/index.ts`: Extend `CurrentContext`, `ContextBudget`, `LastMaintenanceContext`,\
+      \ `MaintenanceStart`, and `createContextSurface` options (keeping new options/fields\
+      \ backward-compatible for `src/index.ts` until the next step wires them) to\
+      \ clearly distinguish:\n  1. Role A main session model, window, trigger, and\
+      \ runway;\n  2. Role B configured & effective maintenance execution model (`extractionModel`\
+      \ / `configuredExtractionModel`), effective maintenance thinking level (`extractionThinking`\
+      \ / `configuredExtractionThinking`), and Role B extraction input/output budget\
+      \ fields;\n  3. Isolated extraction resolution errors (`extractionError?: string`)\
+      \ scoped strictly to extraction budget/status fields so valid Role A main context\
+      \ measurements remain completely visible even when `extraction.model` or `extraction.thinking`\
+      \ is invalid or unresolved;\n  4. Role C target model in `LastMaintenanceContext`\
+      \ alongside main session model and actual Role B execution model + thinking.\n\
+      - `[UI1] src/ui/status.ts`: Update `budgetLines`, `maintenanceLines`, and `detailsLines`\
+      \ (`/nunc details`) to render main session model/window/trigger/runway distinctly\
+      \ from configured/effective maintenance execution model & effective thinking\
+      \ level, display isolated extraction resolution errors without hiding valid\
+      \ main metrics, display Role C target when present, and render the unavailable\
+      \ `suggestedReserveTokens` guidance clearly when `suggestedReserveTokens ===\
+      \ undefined`.\n- `[UI2] src/ui/context-tree.ts`: Update F7 `Context` tab (`scopeCurrent`,\
+      \ `scopeLastMaintenance`, `budgetPreview`, `maintenanceSummary`) so main session\
+      \ vs maintenance execution model & thinking attribution, extraction resolution\
+      \ diagnostics, and Role C target (when present) are clearly legible in both\
+      \ tree summaries and detail previews.\n- `[UI3] src/ui/index.ts` & `src/ui/overlay.ts`:\
+      \ Widen `prepareSave` return type to accept optional `semanticCandidateScope?:\
+      \ ToolResultRef[]` and forward it to `this.host.memory.patch(...)` in `NuncOverlay`\
+      \ so F7 semantic edits are enforced against the exact advertised `semanticCandidateScope`\
+      \ while mechanical cleanup retains full `K` scope.\n\n## Implementation Notes\
+      \ (Non-Binding)\n- Keep all UI text concise, clear English matching existing\
+      \ `src/ui/` styling.\n- Add discriminating regressions in `tests/pi/{context-view,reporting,overlay,overlay-contract,ui-panel}.test.ts`\
+      \ verifying Role A vs Role B vs Role C display in `CurrentContext`, `LastMaintenanceContext`,\
+      \ `/nunc details`, F7 `Context` tab, degraded isolation when extraction config\
+      \ fails while main budget stays visible, and F7 `prepareSave` forwarding `semanticCandidateScope`\
+      \ into `memory.patch`.\n\n## Boundary\n- Owner: `frontend-engineer`\n- `scope.allowed_paths`:\
+      \ `src/pi/context.ts`, `src/pi/index.ts`, `src/ui/status.ts`, `src/ui/context-tree.ts`,\
+      \ `src/ui/overlay.ts`, `src/ui/index.ts`, `tests/pi/context-view.test.ts`, `tests/pi/reporting.test.ts`,\
+      \ `tests/pi/overlay.test.ts`, `tests/pi/overlay-contract.test.ts`, `tests/pi/ui-panel.test.ts`\n\
+      - `scope.blocked_paths`: `plan.yaml`, `package.json`, `package-lock.json`, `tsconfig.json`\n\
+      - Rollback class: clean single-branch revert.\n\n## Admit\n- `tsc --project\
+      \ tsconfig.json` succeeds with zero errors; all targeted context-view, reporting,\
+      \ overlay, and panel tests pass.\n\n## Recovery\n- Fix any layout, type, or\
+      \ test failure in-place; do not relax existing overlay or reporting assertions."
+    verification: node node_modules/typescript/bin/tsc --project tsconfig.json &&
+      node --test dist/tests/pi/context-view.test.js dist/tests/pi/reporting.test.js
+      dist/tests/pi/overlay.test.js dist/tests/pi/overlay-contract.test.js dist/tests/pi/ui-panel.test.js
+    refs:
+    - src/pi/context.ts
+    - src/pi/index.ts
+    - src/ui/status.ts
+    - src/ui/context-tree.ts
+    - src/ui/overlay.ts
+    - src/ui/index.ts
+    depends_on:
+    - nunc-configurable-extraction-and-payload-diet.pi-config-and-admission
+    agent: frontend-engineer
+  - id: nunc-configurable-extraction-and-payload-diet.extension-entrypoint-wiring
+    name: Extension entrypoint wiring, degraded isolation & closed-loop Pi integration
+      tests
+    status: pending
+    description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
+      ```\n[REQUIRES_SKILL: contract-and-simplicity]\n\n## Deliver\n- `[W1] src/index.ts`:\
+      \ Wire `resolveExtractionSelection` and `extractionBudget` across `session_before_compact`,\
+      \ `prepareUiCleanup`, `Admission.ensure`, and `createContextSurface`:\n  - Main-turn\
+      \ degraded isolation: invalid/unresolved `extraction.model` or `extraction.thinking`\
+      \ must NEVER fail or degrade main-turn `context` projection (`M` injection),\
+      \ `nunc_memory_read`, `nunc_memory_patch`, or `Admission.ensure` on main turns;\
+      \ surface only in `session_before_compact`, `prepareUiCleanup` (still saving\
+      \ `M` with warning), and extraction diagnostics in `contextView`.\n  - `session_before_compact`:\
+      \ resolve Role B `{ model: executionModel, budget, thinking: effectiveThinking\
+      \ }`; ensure `executionModel.provider` is wrapped via `admission` before `admission.complete(...)`;\
+      \ pass `extraction: { model: executionModel, budget }` to `maintain(...)` when\
+      \ `executionModel` differs from `ctx.model` and pass `effectiveThinking` to\
+      \ `piComplete(ctx.modelRegistry, effectiveThinking)`; evaluate `subscriptionBilling(executionModel,\
+      \ ctx.modelRegistry)` on Role B; record Role B execution model/thinking and\
+      \ budget in `contextView.beginMaintenance(...)`; re-verify frozen extraction\
+      \ model/thinking/selection/settings staleness before commit; never silently\
+      \ fall back to `ctx.model` or another model/credential on explicit extraction\
+      \ failures; handle `suggestedReserveTokens === undefined` cleanly in headroom\
+      \ notifications.\n  - `prepareUiCleanup`: route cleanup extraction through Role\
+      \ B `executionModel` + `extractionBudget` + `effectiveThinking`, ensuring `executionModel.provider`\
+      \ is wrapped before `admission.complete(...)` and re-verifying frozen extraction\
+      \ selection/model/thinking staleness before returning `{ edits, semanticCandidateScope\
+      \ }`; on any extraction resolution/execution failure, still allow saving `M`\
+      \ with a clear warning.\n  - `/nunc compact-for`: preserve Role C target planning\
+      \ while executing on Role B with `toolResults === \"full\"` and re-verifying\
+      \ target & Role B staleness before commit.\n- `[W2] src/index.ts` (Law II Pi_down\
+      \ deduplication): Delete local `textCleanupCandidates` and route both `nunc_memory_read`\
+      \ and `prepareUiCleanup` through shared `eligibleSemanticCandidates` (uncapped\
+      \ above the `> Math.max(formatOmitMarker(ref).length, 256)` UTF-16 floor), while\
+      \ preserving full `K` scope for direct `nunc_memory_patch` calls.\n- `[W3] tests/pi/*`\
+      \ (Closed-loop `Consumer(Producer(x))` seam tests): Add end-to-end extension\
+      \ tests proving separate Role A/B/C execution, explicit vs inherited thinking\
+      \ routing, no silent fallback to `ctx.model` on invalid/failing explicit `extraction.model`\
+      \ or `extraction.thinking`, main-turn degraded isolation (`context` projection\
+      \ + `nunc_memory_read` + `nunc_memory_patch` + `/nunc details` all working when\
+      \ extraction config is broken), F7 cleanup via Role B with `semanticCandidateScope`\
+      \ enforcement and save-with-warning on failure, cross-model calibration isolation,\
+      \ and `/nunc details` + F7 `Context` tab closed-loop rendering from live extension\
+      \ state.\n\n## Implementation Notes (Non-Binding)\n- Also update the legacy\
+      \ `explicit extraction.outputTokens === model.maxTokens` warning in `src/index.ts`\
+      \ so it inspects the resolved execution model when applicable rather than misattributing\
+      \ Role B's cap to Role A.\n- Verify real `nunc:ui-cleanup-usage` and `nunc:maintenance`\
+      \ events report the actual Role B execution model.\n\n## Boundary\n- Owner:\
+      \ `software-engineer`\n- `scope.allowed_paths`: `src/index.ts`, `tests/pi/lifecycle.test.ts`,\
+      \ `tests/pi/cleanup-integration.test.ts`, `tests/pi/ui-cleanup-update.test.ts`,\
+      \ `tests/pi/compact-for.test.ts`, `tests/pi/compact-for-lifecycle.test.ts`,\
+      \ `tests/pi/maintenance-calibration.test.ts`, `tests/pi/active-memory.test.ts`,\
+      \ `tests/pi/context-view.test.ts`, `tests/pi/reporting.test.ts`\n- `scope.blocked_paths`:\
+      \ `plan.yaml`, `package.json`, `package-lock.json`, `tsconfig.json`\n- Rollback\
+      \ class: clean single-branch revert.\n\n## Admit\n- `npm run build` succeeds\
+      \ and all targeted Pi lifecycle, cleanup, compact-for, calibration, active-memory,\
+      \ context-view, and reporting tests pass.\n\n## Recovery\n- Fix integration\
+      \ or test regressions in-place before completion."
+    verification: npm run build && node --test dist/tests/pi/lifecycle.test.js dist/tests/pi/cleanup-integration.test.js
+      dist/tests/pi/ui-cleanup-update.test.js dist/tests/pi/compact-for.test.js dist/tests/pi/compact-for-lifecycle.test.js
+      dist/tests/pi/maintenance-calibration.test.js dist/tests/pi/active-memory.test.js
+      dist/tests/pi/context-view.test.js dist/tests/pi/reporting.test.js
+    refs:
+    - src/index.ts
+    depends_on:
+    - nunc-configurable-extraction-and-payload-diet.context-and-ui-diagnostics
+    agent: software-engineer
+  - id: nunc-configurable-extraction-and-payload-diet.docs-constitution-and-surface
+    name: Constitutional §5-§6, README, Pi adapter, UI, Design & Development documentation
+      parity
+    status: pending
+    description: '```yaml
+
+      step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      ```
+
+
+      ## Deliver
+
+      - `[D1] docs/CONSTITUTION.md` (§5-§6): Update constitutional maintenance rules
+      to specify default current-model (`ctx.model`) and current-thinking (`ctx.thinkingLevel`)
+      execution, optional user-configured `extraction.model` and `extraction.thinking`
+      with zero default override, strict prohibition on silent fallback to `ctx.model`
+      or another model/credential when explicit extraction configuration fails (preserving
+      only eligible model-free mechanical window roll on ordinary non-targeted `RESPONSE`
+      failures), and mandatory compatibility, billing/cache/latency resource ownership,
+      and cross-provider data-handling disclosure boundaries.
+
+      - `[D2] README.md` & `docs/PI.md`: Document `extraction.model` (`"<provider>/<model-id>"`,
+      first-`"/"` split supporting multi-slash IDs), `extraction.thinking` (`"off"|"minimal"|"low"|"medium"|"high"|"xhigh"|"max"`),
+      field-level `settings.json` global+project merge (`mergeSettingsConfig`), `--nunc-config`
+      CLI shadowing, decoupled `extractionBudget`, `resolveExtractionSelection` explicit
+      vs inherited normalization, degraded isolation (main-turn projection & memory
+      tools unaffected by broken extraction config), and place explicit compatibility,
+      billing/cache/latency resource ownership, and cross-provider data-handling disclosures
+      (frozen `F`/`M` and selected `B`/`K` transcript including instructions, tool
+      data, and native images sent to the configured extraction provider) directly
+      adjacent to BOTH `settings.json` and `--nunc-config` configuration entrypoints.
+
+      - `[D3] docs/UI.md`, `docs/DESIGN.md`, `docs/DEVELOPMENT.md`: Document the three-role
+      A/B/C context attribution in `CurrentContext`, `LastMaintenanceContext`, `/nunc
+      details`, and F7 `Context` tab (including isolated extraction resolution diagnostics
+      and F7 save-with-warning behavior), updated architectural design invariants,
+      and developer build/verification notes.
+
+
+      ## Implementation Notes (Non-Binding)
+
+      - Keep all prose in clear, natural English using repository-relative paths and
+      generic model/provider examples (`openai/gpt-6.2-sol`, `openrouter/openai/gpt-6.2-sol`,
+      `google-vertex/gemini-2.5-pro`); zero CJK characters and zero private local
+      paths, usernames, or hostnames.
+
+      - Cross-check exact config keys, option values, error codes, and exported helper
+      names against `src/engine/` and `src/pi/`.
+
+
+      ## Boundary
+
+      - Owner: `software-engineer`
+
+      - `scope.allowed_paths`: `docs/CONSTITUTION.md`, `README.md`, `docs/PI.md`,
+      `docs/UI.md`, `docs/DESIGN.md`, `docs/DEVELOPMENT.md`
+
+      - `scope.blocked_paths`: `plan.yaml`, `package.json`, `package-lock.json`, `tsconfig.json`
+
+      - Rollback class: clean single-branch revert.
+
+
+      ## Admit
+
+      - All 6 Markdown docs are updated accurately with disclosures adjacent to both
+      config entrypoints, zero CJK characters, and zero private paths/usernames/hostnames.
+
+
+      ## Recovery
+
+      - Revise inaccurate wording or broken cross-references in-place.'
+    verification: node --input-type=module -e 'import { readFileSync } from "node:fs";
+      import { homedir, hostname, userInfo } from "node:os"; const files = ["docs/CONSTITUTION.md","README.md","docs/PI.md","docs/UI.md","docs/DESIGN.md","docs/DEVELOPMENT.md"];
+      const forbidden = [homedir(), hostname(), userInfo().username].filter(Boolean);
+      for (const f of files) { const t = readFileSync(f, "utf8"); if (/[\u4e00-\u9fff]/.test(t))
+      throw new Error(`CJK found in ${f}`); if (forbidden.some(s => t.includes(s)))
+      throw new Error(`Private host/path string found in ${f}`); } console.log("docs-constitution-and-surface
+      hygiene ok");'
+    refs:
+    - docs/CONSTITUTION.md
+    - README.md
+    - docs/PI.md
+    - docs/UI.md
+    - docs/DESIGN.md
+    - docs/DEVELOPMENT.md
+    depends_on:
+    - nunc-configurable-extraction-and-payload-diet.engine-diet-and-routing
+    agent: software-engineer
+  - id: nunc-configurable-extraction-and-payload-diet.docs-engine-and-diet
+    name: Engine, extraction diet, capacity/calibration, cleanup, policy, fallback
+      & live docs parity
+    status: pending
+    description: '```yaml
+
+      step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      ```
+
+
+      ## Deliver
+
+      - `[D4] docs/ENGINE.md`, `docs/EXTRACTION.md`, `docs/CAPACITY.md`: Document
+      Three-Role A/B/C engine separation (`MaintenanceInput.extraction`), historical
+      `thinking` block exclusion from `nunc-transcript-v2` (leaving `frozen.active`/`candidate.kept`
+      untouched and `readSourceRecords` backward-compatible), two-stage `"auto"` tool-body
+      diet with zero new public config fields (`retiringChars = Math.max(1000, headTailChars)`,
+      Stage 1 retiring `B` `> 4 * retiringChars` -> head/tail, candidate drop before
+      Stage 2, Stage 2 `B + K` strict-reduction guard, `"full"`/`compact-for` bypass),
+      cross-model `activeUsageObservation` matching (`provider/id/api/baseUrl`), stage/cut/candidate-aware
+      refusal matching preserving `v1` measurement records, Role A vs Role B `suggestedReserveTokens`
+      (`undefined` when unachievable), and zero-allocation UTF-16 code-point slicing
+      + measured `Context` reuse.
+
+      - `[D5] docs/TOOL-RESULT-CLEANUP.md`, `docs/POLICY.md`: Document shared `eligibleSemanticCandidates`
+      (`> Math.max(formatOmitMarker(ref).length, 256)` UTF-16 floor, compaction top-24
+      descending-length shortlist emitted chronologically vs uncapped F7/`nunc_memory_read`),
+      `semanticCandidateScope` vs full-`K` lossless mechanical cleanup (even when
+      `includeCleanupCandidates === false` and preserving full `K` for direct `nunc_memory_patch`),
+      and `policies/default.md` guidance on honest treatment of marked `Omission`
+      middle regions.
+
+      - `[D6] docs/MAINTENANCE-SCHEMA-AND-FALLBACK.md`, `docs/NATIVE-OPENAI.md`, `docs/LIVE.md`:
+      Document Google Gemini 2.5 Pro/Flash inherited `thinkingBudget` clamping (`Math.min(budgetTokens,
+      outputTokens - 1024)` with `outputTokens >= 2048`) and mandatory-thinking `"off"`
+      rejection, no silent model fallback on explicit extraction failure alongside
+      eligible mechanical window roll on non-targeted `RESPONSE` failures, native
+      OpenAI/raw-transport thinking validation rules, and live benchmark/scenario
+      `thinking`-excluded transcript evidence rules.
+
+
+      ## Implementation Notes (Non-Binding)
+
+      - Keep all prose in clear, natural English using repository-relative paths and
+      generic examples; zero CJK characters and zero private local paths, usernames,
+      or hostnames.
+
+      - Cross-check exact formulas, thresholds (`4 * retiringChars`, `1000`, `256`,
+      `24`, `1024`, `2048`, `100,000`), and symbol names against `src/engine/` and
+      `policies/default.md`.
+
+
+      ## Boundary
+
+      - Owner: `software-engineer`
+
+      - `scope.allowed_paths`: `docs/ENGINE.md`, `docs/EXTRACTION.md`, `docs/CAPACITY.md`,
+      `docs/TOOL-RESULT-CLEANUP.md`, `docs/POLICY.md`, `docs/MAINTENANCE-SCHEMA-AND-FALLBACK.md`,
+      `docs/NATIVE-OPENAI.md`, `docs/LIVE.md`
+
+      - `scope.blocked_paths`: `plan.yaml`, `package.json`, `package-lock.json`, `tsconfig.json`
+
+      - Rollback class: clean single-branch revert.
+
+
+      ## Admit
+
+      - All 8 Markdown docs accurately reflect the finalized engine, diet, calibration,
+      cleanup, fallback, and live scenario behavior with zero CJK characters and zero
+      private paths/usernames/hostnames.
+
+
+      ## Recovery
+
+      - Revise inaccurate wording or mismatched thresholds/symbols in-place.'
+    verification: node --input-type=module -e 'import { readFileSync } from "node:fs";
+      import { homedir, hostname, userInfo } from "node:os"; const files = ["docs/ENGINE.md","docs/EXTRACTION.md","docs/CAPACITY.md","docs/TOOL-RESULT-CLEANUP.md","docs/POLICY.md","docs/MAINTENANCE-SCHEMA-AND-FALLBACK.md","docs/NATIVE-OPENAI.md","docs/LIVE.md"];
+      const forbidden = [homedir(), hostname(), userInfo().username].filter(Boolean);
+      for (const f of files) { const t = readFileSync(f, "utf8"); if (/[\u4e00-\u9fff]/.test(t))
+      throw new Error(`CJK found in ${f}`); if (forbidden.some(s => t.includes(s)))
+      throw new Error(`Private host/path string found in ${f}`); } console.log("docs-engine-and-diet
+      hygiene ok");'
+    refs:
+    - docs/ENGINE.md
+    - docs/EXTRACTION.md
+    - docs/CAPACITY.md
+    - docs/TOOL-RESULT-CLEANUP.md
+    - docs/POLICY.md
+    - docs/MAINTENANCE-SCHEMA-AND-FALLBACK.md
+    - docs/NATIVE-OPENAI.md
+    - docs/LIVE.md
+    depends_on:
+    - nunc-configurable-extraction-and-payload-diet.engine-diet-and-routing
+    agent: software-engineer
+  - id: nunc-configurable-extraction-and-payload-diet.gate
+    name: 'Phase acceptance gate: full CI, tarball smoke, public hygiene & contract
+      closure'
+    status: pending
+    description: "```yaml\nstep_type: gate\nrepo_change_policy: no_repo_change\n```\n\
+      \n## Deliver\n- Terminal FULL phase acceptance gate emitting `gate.report.v2`\
+      \ for `nunc-configurable-extraction-and-payload-diet`.\n- Verify all contract\
+      \ requirements against live source, tests, docs, and runtime outputs:\n  1.\
+      \ Build & full CI verification: `npm run build` and `npm run check:ci` (covering\
+      \ `tsc`, `scripts/bundle.mjs`, unpacked `npm pack` tarball import + missing\
+      \ `policies/default.md` negative-control smoke, and complete `engine` + `pi`\
+      \ test suites).\n  2. Public repository hygiene: zero CJK characters and zero\
+      \ private local paths, usernames, or hostnames across `README.md`, `docs/**`,\
+      \ `policies/**`, `src/**`, `tests/**`, and the `nunc-configurable-extraction-and-payload-diet`\
+      \ phase in `plan.yaml`; `git status --porcelain` is clean; zero one-off ledger/spec\
+      \ files added under `docs/` or `.scratch/`; all historical `done` phases remain\
+      \ untouched.\n  3. Constitutional & config compliance: §5-§6 rules, disclosures\
+      \ adjacent to both `settings.json` and `--nunc-config`, zero new public diet\
+      \ config fields (`retiringHeadTailChars` absent), field-level `mergeSettingsConfig`,\
+      \ CLI shadowing, decoupled `extractionBudget`, no silent model fallback on explicit\
+      \ extraction failure.\n  4. Three-Role A/B/C routing & degraded isolation: `resolveExtractionSelection`,\
+      \ explicit vs inherited thinking rules + Gemini 2.5 budget clamp, `Admission.ensure`\
+      \ dual-provider wrapping & main-turn error isolation, frozen staleness re-checks,\
+      \ `/nunc details` & F7 `Context` tab attribution.\n  5. Payload diet, calibration,\
+      \ cleanup & zero-alloc reuse: `thinking` exclusion in `transcript()`, Stage\
+      \ 1 (`B`-only `> 4 * retiringChars`) -> candidate drop -> Stage 2 (`B + K` strict-reduction\
+      \ guard), cross-model `activeUsageObservation` & stage-aware refusal matching,\
+      \ `suggestedReserveTokens` (`undefined` when unachievable), `eligibleSemanticCandidates`\
+      \ (`> 256` floor, compaction top-24 vs uncapped F7/`nunc_memory_read`), `semanticCandidateScope`\
+      \ vs full-`K` lossless mechanical cleanup, zero-alloc UTF-16 code-point slicing,\
+      \ and measured `Context` reuse.\n\n## Implementation Notes (Non-Binding)\n-\
+      \ Read-only inspection and verification only; never edit repository files or\
+      \ `plan.yaml`.\n\n## Boundary\n- Owner: `gate-reviewer`\n- `scope.allowed_paths`:\
+      \ read-only across repository\n- `scope.blocked_paths`: all writes forbidden\
+      \ (`no_repo_change`)\n- Rollback class: none (read-only).\n\n## Admit\n- All\
+      \ upstream implementation and documentation steps are `done`, `npm run build`\
+      \ and `npm run check:ci` pass with observed zero exit status, hygiene checks\
+      \ pass with zero violations, and `gate.report.v2` certifies `PASS`.\n\n## Recovery\n\
+      - On any blocking finding, emit `FAIL` with exact `path:line` evidence and minimal\
+      \ remediation scope for the orchestrator."
+    verification: npm run build && npm run check:ci && git status --porcelain
+    refs:
+    - docs/CONSTITUTION.md
+    - README.md
+    - src/index.ts
+    - src/engine/engine.ts
+    - src/pi/config.ts
+    - scripts/check.mjs
+    depends_on:
+    - nunc-configurable-extraction-and-payload-diet.extension-entrypoint-wiring
+    - nunc-configurable-extraction-and-payload-diet.docs-constitution-and-surface
+    - nunc-configurable-extraction-and-payload-diet.docs-engine-and-diet
+    agent: gate-reviewer
