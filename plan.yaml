@@ -19815,7 +19815,7 @@ phases:
     - src/ui/status.ts
     - src/ui/overlay.ts
     depends_on:
-    - nunc-readiness-and-capacity-warnings.lifecycle-health-and-wiring
+    - nunc-readiness-and-capacity-warnings.tui-and-overlay-remediation
     agent: integration-verifier
   - id: nunc-readiness-and-capacity-warnings.tui-surface-audit
     name: TUI footer, overlay narrow-width layout, and completion surface audit
@@ -19860,7 +19860,7 @@ phases:
     - src/ui/index.ts
     - docs/UI.md
     depends_on:
-    - nunc-readiness-and-capacity-warnings.lifecycle-health-and-wiring
+    - nunc-readiness-and-capacity-warnings.tui-and-overlay-remediation
     agent: uiux-auditor
   - id: nunc-readiness-and-capacity-warnings.gate
     name: Phase FULL acceptance gate
@@ -19920,3 +19920,96 @@ phases:
     - nunc-readiness-and-capacity-warnings.runtime-and-ci-verification
     - nunc-readiness-and-capacity-warnings.tui-surface-audit
     agent: gate-reviewer
+  - id: nunc-readiness-and-capacity-warnings.tui-and-overlay-remediation
+    name: Short-height overlay layout, projection advisory parity, sync failure state,
+      and warning deduplication
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ contract-and-simplicity]\n\nDeliver:\n- [TUI-01] Short-height overlay layout\
+      \ (src/ui/overlay.ts, src/ui/index.ts): Close layout and row-budget regressions\
+      \ at short terminal dimensions (90x5, 90x7, 90x8, 90x9):\n  (1) Keep rendered\
+      \ height strictly within the available viewport budget (maxAllowed) across browse,\
+      \ edit, confirm, and saving layers so outer borders, Saving… state, and cancel\
+      \ hints never overflow or get clipped at 90x5.\n  (2) Keep the active status/state\
+      \ cue and exit/cancel hint visible in browse mode at 90x7 instead of dropping\
+      \ state.\n  (3) Allocate >= 1 preview row in browse mode at 90x8 and 90x9 so\
+      \ PageDown/PageUp can reveal slot and context preview tails.\n- [TUI-02] Projection-only\
+      \ capacity advisory parity (src/ui/index.ts, src/ui/overlay.ts, src/index.ts):\
+      \ Propagate the active projection-only main capacity advisory summary consistently\
+      \ to NuncOverlay (state cue and Current warning:) and /nunc details (Current\
+      \ warning:) whenever the footer shows \"\U0001F9E0 !N·cap\" via projectionAdvisory,\
+      \ so neither surface reports \"Ready · Current warning: none\". Keep projection\
+      \ advisory orthogonal to operationalWarning (do not set transientWarning, do\
+      \ not latch \"\U0001F9E0 !N\", and do not promote historical diagnostic notes\
+      \ into active warnings).\n- [TUI-03] Refresh/sync failure state accuracy (src/ui/overlay.ts,\
+      \ src/ui/index.ts): When ui.refresh(ctx) fails and calls NuncOverlay.sync({\
+      \ error }) (for example on a mismatched native checkpoint), mark the retained\
+      \ overlay status as \"Unavailable\" (agreeing with footer \"\U0001F9E0 ×\")\
+      \ rather than rendering \"Ready\" above the error banner; restore normal state\
+      \ once a subsequent refresh/sync succeeds with a valid view.\n- [TUI-04] Single-copy\
+      \ post-commit warning rendering (src/ui/overlay.ts, tests/pi/overlay.test.ts):\
+      \ Display post-commit and cleanup warnings once per NuncOverlay frame instead\
+      \ of duplicating the identical warning text in both statusLine (\"Current warning:\"\
+      ) and errorLines, while preserving the footer cue (\"\U0001F9E0 !N\"), Diagnostics\
+      \ history, and committed-vs-draft distinction. Update tests/pi/overlay.test.ts:445-448\
+      \ to assert single-copy frame rendering alongside retained warning and diagnostic-history\
+      \ invariants.\n- [Docs] docs/UI.md: Update in clean English (zero Chinese characters,\
+      \ zero machine-local paths) to match short-height overlay behavior, projection-only\
+      \ capacity advisory parity across footer/overlay/details, Unavailable state\
+      \ on inspector refresh failure, and single-copy warning display.\n- [Tests]\
+      \ tests/pi/overlay-contract.test.ts, tests/pi/overlay.test.ts, tests/pi/ui-panel.test.ts,\
+      \ tests/pi/lifecycle.test.ts: Add proportional regressions covering 90x5/90x7/90x8/90x9\
+      \ layout & PageDown tail access, projection-only capacity advisory parity across\
+      \ footer/overlay/details without setting transientWarning, sync-error Unavailable\
+      \ state + recovery, and single-copy post-commit/cleanup warning frames.\n\n\
+      Implementation Notes (Non-Binding):\n- Preserve existing 6-tier footer precedence,\
+      \ pure read-only isolation on /nunc details and bare /nunc model, and O(1) lightweight\
+      \ footer health reads without ContextLayout rebuilds.\n- Prefer tightening shared\
+      \ warning/state resolution over stacking ad-hoc special-case flags.\n\nBoundary:\n\
+      - Owner: frontend-engineer; repository changes scoped to overlay/UI wiring,\
+      \ docs/UI.md, and affected UI/lifecycle test suites.\n- scope.allowed_paths:\
+      \ [\"src/ui/overlay.ts\", \"src/ui/index.ts\", \"src/index.ts\", \"docs/UI.md\"\
+      , \"tests/pi/overlay-contract.test.ts\", \"tests/pi/overlay.test.ts\", \"tests/pi/ui-panel.test.ts\"\
+      , \"tests/pi/lifecycle.test.ts\"]\n- scope.blocked_paths: [\"plan.yaml\", \"\
+      package.json\", \"tsconfig.json\"]\n\nAdmit:\n- Clean TypeScript build + bundle\
+      \ and all 5 compiled test suites pass via the verification command with zero\
+      \ failures or skips.\n- All four uiux-auditor findings (TUI-01..TUI-04) are\
+      \ closed with discriminating tests and clean English docs/UI.md parity.\n\n\
+      Recovery:\n- Fix regressions within allowed_paths in the step worktree; stop\
+      \ and report if an upstream contract contradiction blocks closure."
+    verification: env -u NODE_OPTIONS npm run build && env -u NODE_OPTIONS node --test
+      dist/tests/pi/footer.test.js dist/tests/pi/overlay-contract.test.js dist/tests/pi/overlay.test.js
+      dist/tests/pi/ui-panel.test.js dist/tests/pi/lifecycle.test.js
+    evidence_template: 'Artifact:
+
+      - Commit: <sha>
+
+      - Modified files: <list>
+
+
+      Verification:
+
+      - Command: env -u NODE_OPTIONS npm run build && env -u NODE_OPTIONS node --test
+      dist/tests/pi/footer.test.js dist/tests/pi/overlay-contract.test.js dist/tests/pi/overlay.test.js
+      dist/tests/pi/ui-panel.test.js dist/tests/pi/lifecycle.test.js
+
+      - Result: <pass/fail counts>
+
+
+      Spec link:
+
+      - TUI-01..TUI-04 remediation (short-height overlay layout 90x5/90x7/90x8/90x9,
+      projection-only capacity advisory parity, Unavailable sync failure state, single-copy
+      post-commit warning per frame, docs/UI.md parity)'
+    refs:
+    - src/ui/overlay.ts
+    - src/ui/index.ts
+    - src/index.ts
+    - docs/UI.md
+    - tests/pi/overlay-contract.test.ts
+    - tests/pi/overlay.test.ts
+    - tests/pi/ui-panel.test.ts
+    - tests/pi/lifecycle.test.ts
+    depends_on:
+    - nunc-readiness-and-capacity-warnings.lifecycle-health-and-wiring
+    agent: frontend-engineer
