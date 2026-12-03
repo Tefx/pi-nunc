@@ -19320,7 +19320,7 @@ phases:
   - id: nunc-readiness-and-capacity-warnings.readiness-engine-and-context
     name: Canonical trigger-headroom accounting helpers and lightweight ContextSurface
       health seam
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ contract-and-simplicity]\n\nDeliver:\n- [Hold] src/engine/engine.ts: Keep\
       \ normalExtractionAtTrigger unchanged (fullExtractionTokens + triggerExtraUndercount\
@@ -19421,6 +19421,39 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-03T19:02:15.675162Z'
+    done_at: '2026-12-03T19:14:10.079926+00:00'
+    evidence: 'Artifact:
+
+      - Commit: cd18c1e42985b9c0b6071ecc32e2e72dcfce8d8b (fast-forwarded to main;
+      worktree removed)
+
+      - Modified files: src/engine/accounting.ts, src/engine/index.ts, src/engine/engine.ts,
+      src/pi/context.ts, tests/engine/consolidation-context.test.ts, tests/pi/context-view.test.ts
+
+
+      Verification:
+
+      - Command: env -u NODE_OPTIONS npm run build && env -u NODE_OPTIONS node --test
+      dist/tests/engine/consolidation-context.test.js dist/tests/pi/context-view.test.js
+
+      - Result: 38/38 passed (0 failed), plus 388/388 passed across broader engine,
+      lifecycle, reporting, and targeted-compaction test run in worktree.
+
+
+      Spec link:
+
+      - [Hold] normalExtractionAtTrigger preserved in src/engine/engine.ts
+
+      - [F4] Canonical evaluateTriggerHeadroom (with certified viable suggestedReserveTokens)
+      and isNarrowRunway (< 0.35 * effectiveTrigger) lifted to src/engine/accounting.ts
+      and re-exported via src/engine/index.ts
+
+      - [F1]/[F2] lastCommittedMaintenance separated from lastMaintenance in src/pi/context.ts
+      with headroom/runway applicability bindings and staticTriggerBudgetDeficit omission
+      when non-inverted/unavailable
+
+      - [S2] O(1) readHealth(ctx, memory?) seam on ContextSurface/ContextObserver
+      with lazy native-image scan only for resolved text-only routes'
   - id: nunc-readiness-and-capacity-warnings.tui-footer-overlay-and-completions
     name: Compact footer disambiguation, overlay header priority, static budget lines,
       and completion prefixes
