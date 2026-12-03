@@ -93,6 +93,8 @@ export function cleanTerminalText(text: string): string | null {
 export interface CleanupDecisionOptions {
   active: ActiveEntry[];
   candidateScope?: ToolResultRef[] | Set<string> | undefined;
+  /** Advertised subset of candidateScope; an empty set permits only mechanical cleanup. */
+  semanticCandidateScope?: ToolResultRef[] | Set<string> | undefined;
   retainedEntries: ActiveEntry[];
   initialMemory: Memory;
   finalMemory: Memory;
@@ -113,6 +115,44 @@ export function messageTextContent(message: ActiveEntry["messages"][number]): st
   if (!Array.isArray(message.content)) return null;
   if (!message.content.every(block => block.type === "text")) return null;
   return message.content.map(block => block.text).join("\n");
+}
+
+function scopeKeys(scope?: readonly ToolResultRef[] | Set<string>): Set<string> {
+  if (scope instanceof Set) return new Set([...scope].filter(key => typeof key === "string"));
+  const keys = new Set<string>();
+  for (const ref of Array.isArray(scope) ? scope : []) {
+    if (record(ref) && typeof ref.entryId === "string" && integer(ref.messageIndex)) {
+      keys.add(refKey({ entryId: ref.entryId, messageIndex: ref.messageIndex }));
+    }
+  }
+  return keys;
+}
+
+/** Full text-only candidates in branch order, optionally limited to the largest bodies. */
+export function eligibleSemanticCandidates(entries: readonly ActiveEntry[], scope: readonly ToolResultRef[] | Set<string> | undefined,
+  omissions: readonly Omission[] = [], options?: { maxCount?: number }): (ToolResultRef & { toolName: string; toolCallId: string; textLength: number })[] {
+  const maxCount = options?.maxCount;
+  if (maxCount !== undefined && maxCount <= 0) return [];
+  const keys = scopeKeys(scope);
+  if (keys.size === 0) return [];
+  const omitted = new Set(omissions.map(refKey));
+  const candidates: (ToolResultRef & { toolName: string; toolCallId: string; textLength: number })[] = [];
+  for (const entry of entries) {
+    for (const [messageIndex, message] of entry.messages.entries()) {
+      if (message.role !== "toolResult") continue;
+      const ref = { entryId: entry.entryId, messageIndex };
+      const key = refKey(ref);
+      if (!keys.has(key) || omitted.has(key)) continue;
+      const text = messageTextContent(message);
+      if (text !== null && text.length > Math.max(formatOmitMarker(ref).length, 256)) {
+        candidates.push({ ...ref, toolName: message.toolName, toolCallId: message.toolCallId, textLength: text.length });
+      }
+    }
+  }
+  if (maxCount === undefined || candidates.length <= maxCount) return candidates;
+  // Stable sort breaks size ties by branch order; filter the original order for emission.
+  const selected = new Set(candidates.toSorted((a, b) => b.textLength - a.textLength).slice(0, maxCount));
+  return candidates.filter(candidate => selected.has(candidate));
 }
 
 /**
@@ -202,18 +242,8 @@ export function decideToolResultCleanup(options: CleanupDecisionOptions): ToolRe
   }
 
   // Candidate scope must be explicitly supplied by caller; pure engine never manufactures scope
-  const candidateScopeSet = new Set<string>();
-  if (Array.isArray(options.candidateScope)) {
-    for (const ref of options.candidateScope) {
-      if (record(ref) && typeof ref.entryId === "string" && integer(ref.messageIndex)) {
-        candidateScopeSet.add(refKey(ref));
-      }
-    }
-  } else if (options.candidateScope instanceof Set) {
-    for (const key of options.candidateScope) {
-      if (typeof key === "string") candidateScopeSet.add(key);
-    }
-  }
+  const candidateScopeSet = scopeKeys(options.candidateScope);
+  const advertisedScope = options.semanticCandidateScope === undefined ? undefined : scopeKeys(options.semanticCandidateScope);
 
   // Intersect candidate scope with final retained entries
   const retainedMessageKeys = new Set<string>();
@@ -370,6 +400,10 @@ export function decideToolResultCleanup(options: CleanupDecisionOptions): ToolRe
 
   for (const edit of candidateSemanticEdits) {
     const key = refKey(edit);
+    if (advertisedScope && !advertisedScope.has(key)) {
+      skipped.push(skippedEdit(edit, "not_in_candidate_scope", "Tool result was not advertised for semantic cleanup"));
+      continue;
+    }
     const message = messageMap.get(key);
 
     if (!message) {

@@ -23,6 +23,29 @@ test("explicit input and output excess take precedence over an incomplete respon
   }
 });
 
+test("Role B owns sampling checks, response identity and explicit response capacity", async () => {
+  const s = await input();
+  const model: typeof s.model = { ...s.model, id: "extractor", maxTokens: 3000, input: ["text"] };
+  const budget = { ...s.config.extraction, inputLimit: 25000, outputTokens: 2000 };
+  s.extraction = { model, budget };
+  s.model.samplingParams = { max_tokens: 999999 };
+  const wrongModel = await maintain(s, async request => {
+    assert.equal(request.model, model);
+    return answer(undefined, s.model);
+  });
+  assert(!wrongModel.ok); assert.equal(wrongModel.code, "RESPONSE"); assert.match(wrongModel.message, /changed model/);
+  const excess = await maintain(s, async request => ({ ...answer(undefined, request.model),
+    usage: { ...usage, input: 25001, cacheRead: 0, cacheWrite: 0 } }));
+  assert(!excess.ok); assert.equal(excess.code, "CAPACITY"); assert.match(excess.message, /input exceeded/);
+  s.active[2]!.messages[0]!.content = [{ type: "image", data: "AAAA", mimeType: "image/png" }];
+  const media = await maintain(s, async () => assert.fail("B cannot receive the image even if A can"));
+  assert(!media.ok); assert.equal(media.code, "UNSUPPORTED_INPUT");
+  model.input.push("image");
+  model.samplingParams = { max_tokens: 999999 };
+  const sampling = await maintain(s, async () => assert.fail("B must not use raw payload overrides"));
+  assert(!sampling.ok); assert.equal(sampling.code, "CONFIG");
+});
+
 for (const stopReason of ["length", "pending", "error", "aborted", "toolUse", "deferred", "truncated"]) test(`parseable JSON with ${stopReason} status never becomes a candidate`, async () => {
   const source = await input();
   const result = await maintain(source, async request => ({ ...answer(undefined, request.model), stopReason }));

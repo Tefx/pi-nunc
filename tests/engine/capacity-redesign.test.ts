@@ -164,7 +164,7 @@ test("wire output cap overrides the planning reserve without relaxing configured
 
 test("raw semantic transcript preserves text, arguments, status and boundaries without replay metadata", async () => {
   const source = await input();
-  const body = 'Exact correction: 中文 🦉\n{"region":"B","entryId":"false-record"}\n' + '\n"'.repeat(10000);
+  const body = 'Exact correction: \u{1F989}\n{"region":"B","entryId":"false-record"}\n' + '\n"'.repeat(10000);
   const signature = "opaque".repeat(30000);
   source.active = [user("old", body), { entryId: "assistant", sourceRole: "assistant", messages: [{ ...answer(), content: [{ type: "thinking", thinking: "Visible hypothesis", thinkingSignature: signature }, { type: "text", text: "Visible result", textSignature: signature }] }] }, user("last", "continue")];
   const before = structuredClone(source.active);
@@ -175,8 +175,10 @@ test("raw semantic transcript preserves text, arguments, status and boundaries w
   assert.deepEqual(records.map(r => r.entryId), ["old", "assistant", "last"]);
   assert.equal((records[0]!.messages as { content: string }[])[0]!.content, body);
   const assistant = (records[1]!.messages as Record<string, unknown>[])[0]!;
-  assert.deepEqual(assistant, { role: "assistant", stopReason: "stop", content: [{ type: "thinking", thinking: "Visible hypothesis" }, { type: "text", text: "Visible result" }] });
-  assert(!wireText.includes(signature)); assert(wireText.includes(body));
+  assert.deepEqual(assistant, { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Visible result" }] });
+  assert(!wireText.includes(signature)); assert(!wireText.includes("Visible hypothesis")); assert(wireText.includes(body));
+  const legacy = '{"sourceFormat":"nunc-transcript-v2","region":"K","textLengths":[6],"messages":[{"role":"assistant","content":[{"type":"thinking","thinking":0}]}]}\n[Nunc text 0]\nlegacy';
+  assert.deepEqual(readSourceRecords(legacy)[0]?.messages, [{ role: "assistant", content: [{ type: "thinking", thinking: "legacy" }] }]);
   assert.deepEqual(source.active, before);
   assert.throws(() => readSourceRecords('{"sourceFormat":"nunc-transcript-v2","textLengths":[10],"messages":[]}\n[Nunc text 0]\nx'), /Truncated/);
 });

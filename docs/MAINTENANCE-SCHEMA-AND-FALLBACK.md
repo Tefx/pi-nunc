@@ -26,7 +26,7 @@ Pi core and `@earendil-works/pi-ai` remain untouched.
   - Omit the duplicate `${MEMORY_WRITING_GUIDANCE}` interpolation inside `RESPONSE_CONTRACT` (since `extractionContext()` in `src/engine/request.ts` already embeds `input.policy.builtin`, which contains the full `## Shared writing and applicability policy` section, and `nunc_memory_patch` in `src/index.ts` embeds `MEMORY_WRITING_GUIDANCE` in the tool description).
 - **Google maintenance `onPayload` injection (`src/engine/pi-model.ts`)**:
   - In `piComplete()`, when `model.api === "google-vertex" || model.api === "google-generative-ai"`, attach an `onPayload` callback that returns a cloned payload with `config: { ...(record(payload.config) ? payload.config : {}), responseMimeType: "application/json", responseJsonSchema: PATCH_RESPONSE_JSON_SCHEMA }`.
-  - Preserve existing `rawThinking()` behavior unchanged (do **not** lower or override `thinking` on Google or other APIs).
+  - Schema injection does not alter thinking options. Before serialization, `maintenanceThinkingOptions` maps the resolved maintenance level separately. For inherited Gemini 2.5 Pro/Flash numeric settings that would meet or exceed the frozen cap, require `outputTokens >= 2048` and apply `Math.min(budgetTokens, outputTokens - 1024)`. Explicit levels are not clamped: a nonautomatic budget must be nonnegative and strictly below the output cap (`-1` means automatic on Google). Explicit `"off"` is rejected for mandatory-thinking Gemini 2.5 Pro. These checks never resize the output cap.
 - **Maintenance-scoped payload authorization (`src/pi/payload.ts`, `src/pi/admission.ts`)**:
   - Extend `authorizePayload()` / payload classification with an explicit maintenance-only authorization (`allowGoogleMaintenanceJsonSchema?: boolean`, `true` iff `kind === "maintenance"`).
   - When `allowGoogleMaintenanceJsonSchema` is `true` and `model.api === "google-vertex" || model.api === "google-generative-ai"`, permit `config.responseMimeType === "application/json"` and `config.responseJsonSchema` matching `PATCH_RESPONSE_JSON_SCHEMA` without classifying them as `"unsupported"` or charging the static schema declaration as external hook `grewTokens` against window-clamped maintenance input limits.
@@ -34,7 +34,7 @@ Pi core and `@earendil-works/pi-ai` remain untouched.
 
 ### 2. Automatic Escape Hatch: Deterministic `Mechanical Window Roll` on LLM Response Failure (`MUST`)
 
-- **No extra slash commands or cross-model switching**: Do not add `/nunc roll` or `/nunc compact-with`, and do not switch models on failure.
+- **No extra slash commands or failure-time routing**: Do not add `/nunc roll` or `/nunc compact-with`. If the explicitly selected extraction route fails resolution, authentication, admission or execution, do not silently try `ctx.model` or another credential. Pi still owns native auth for the selected route. A qualifying ordinary non-targeted `RESPONSE` failure may save the mechanical roll below without another model call; this is not successful extraction. Configuration, model/provider errors, capacity failure, cancellation and targeted compaction never qualify.
 - **Pre-computed deterministic fallback candidate (`src/engine/types.ts`, `src/engine/engine.ts`)**:
   - In `maintain()`, once input validation and `chooseCut()` succeed and `!target` (ordinary maintenance, not `/nunc compact-for`), deterministically construct the `M`-preserving fallback candidate before extraction capacity/model execution:
     - `memory: structuredClone(frozen.memory)` (preserving all existing slots, IDs, and `nextId` verbatim),
@@ -69,7 +69,7 @@ Pi core and `@earendil-works/pi-ai` remain untouched.
 
 - **No duplicate `nunc.maintenance-calibration` appends (`src/engine/calibration.ts`, `src/index.ts`)**:
   - Define a helper `hasEquivalentCalibrationRecord(existing: readonly unknown[], candidate: MaintenanceCalibrationRecord): boolean` (or equivalent in `src/engine/calibration.ts`).
-  - Before calling `pi.appendEntry(MAINTENANCE_CALIBRATION_TYPE, savedCalibration)` on a cancelled compaction in `src/index.ts`, check whether `maintenanceInput.calibration` (or the selected branch's existing `nunc.maintenance-calibration` / checkpoint calibration records) already contains an equivalent record for the same `provider`, `api`, `modelId`, `sourceDigest`, `limitsDigest`, `contextDigest`, `headTailChars`, `providerOverflow`, and `measurement`.
+  - Before calling `pi.appendEntry(MAINTENANCE_CALIBRATION_TYPE, savedCalibration)` on a cancelled compaction in `src/index.ts`, check whether `maintenanceInput.calibration` (or the selected branch's existing `nunc.maintenance-calibration` / checkpoint calibration records) already contains an equivalent record for the same `provider`, `api`, `modelId`, extraction identity, `sourceDigest`, `limitsDigest`, `contextDigest`, `headTailChars`, `providerOverflow`, `measurement`, and `refusal: { stage, cut, candidateDigest }`. The additional refusal binding does not invalidate compatible `v1` measurements.
   - When an equivalent record already exists on the branch, skip `pi.appendEntry()`, preventing failed compactions from advancing `SessionManager.getLeafId()` and re-triggering `provider-resilience`'s `agent_settled` auto-compaction loop.
 
 ### 5. Synchronized Documentation and Regression Tests (`MUST`)

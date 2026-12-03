@@ -692,6 +692,22 @@ async function harness(t: { after(fn: () => void): void }, api: Api = "openai-co
   };
 }
 
+for (const target of ["secondary/large", "missing/large"]) test(`main turns tolerate extraction routing to ${target}`, async t => {
+  const f = await fixture({ config: { extraction: { model: target, outputTokens: 10000 } } });
+  t.after(() => f.close());
+  const registry = new ModelRegistry(f.modelRuntime);
+  const secondary = fauxProvider({ api: "openai-completions", provider: "secondary", models: [{ id: "large", contextWindow: 22000, maxTokens: 12000 }] });
+  registry.registerProvider(secondary.provider);
+  f.respond(() => fauxAssistantMessage("Main response"));
+  await f.runtime.session.prompt("Use the main provider.");
+  const last = f.runtime.session.messages.at(-1);
+  assert(last?.role === "assistant");
+  assert.equal(last.stopReason, "stop", last.errorMessage ?? "");
+  assert.equal(f.faux.state.callCount, 1);
+  assert.equal(secondary.state.callCount, 0);
+  assert.equal(registry.getRegisteredNativeProvider("secondary") !== secondary.provider, target === "secondary/large");
+});
+
 test("actual native Responses serialization sends the post-authorization clamp and final observation", async t => {
   const native = openaiProvider();
   const catalog = native.getModels().find(m => m.id === "gpt-4.1");

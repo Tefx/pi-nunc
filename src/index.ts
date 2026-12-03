@@ -1,19 +1,21 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { getCurrentSystemPrompt, getCurrentTools, type Api, type Model, type Tool } from "@earendil-works/pi-ai";
 import { convertToLlm, getAgentDir, sessionEntryToContextMessages, VERSION, type ExtensionAPI, type ExtensionContext, type SessionBeforeCompactEvent } from "@earendil-works/pi-coding-agent";
-import type { FixedContext, MaintenanceInput, MaintenanceResult, MechanicalFallbackInfo, Memory } from "./engine/index.js";
+import type { FixedContext, MaintenanceInput, MaintenanceResult, MechanicalFallbackInfo, Memory, ToolResultRef } from "./engine/index.js";
 import { emptyMemory, maintain, piComplete, loadPolicy, memoryPlan, parsePatch, renderMemoryWithFallback, validateExtractionResponseCapacity } from "./engine/index.js";
-import { maintenanceWireOutputCap, subscriptionBilling, omitsRouteOutputCap } from "./engine/pi-model.js";
-import { messageTextContent } from "./engine/cleanup.js";
+import { maintenanceThinkingOptions, maintenanceWireOutputCap, subscriptionBilling, omitsRouteOutputCap } from "./engine/pi-model.js";
+import { eligibleSemanticCandidates } from "./engine/cleanup.js";
 import { withCancellation } from "./engine/engine.js";
 import { extractionContext, resolveExtractionRequest } from "./engine/request.js";
 import { maintenanceCalibrationRecord, hasEquivalentCalibrationRecord } from "./engine/calibration.js";
 import { MEMORY_WRITING_GUIDANCE } from "./engine/policy.js";
 import { EngineError, engineErrorCode, record } from "./engine/validation.js";
-import { mainAdmissionLimit, mainContext, observeUsage, requestTokens } from "./engine/accounting.js";
-import { engineConfig, loadSettingsManager, readConfig, resolveMemoryTools, resolveToolResultCleanup, validateNuncSettings } from "./pi/config.js";
+import { inputLimit, mainAdmissionLimit, mainContext, observeUsage, outputFloor, requestTokens } from "./engine/accounting.js";
+import { engineConfig, loadSettingsManager, parseConfig, readConfig, resolveExtractionSelection, resolveMemoryTools, resolveToolResultCleanup, validateNuncSettings, type NuncConfig } from "./pi/config.js";
 import { MAINTENANCE_CALIBRATION_TYPE, projectMaintenanceCalibration, branchCalibrationRecords, deriveSlotProvenance, carrierIndexIn, clearMemoryAnchors, effectiveActive, eligibleCleanupScope, compactionCleanupScope, eligibleStarts, eligibleUsageEntryIds, originalResults, searchBranchHistory, project, sealDecisions, withEffectiveMemory, memoryRevision, revisionApplies } from "./pi/projection.js";
 import { assertPiContextCompatibility, assertSupportedPiVersion } from "./pi/compat.js";
 import { createMemorySurface, markUnconfirmed, sessionUnconfirmed } from "./pi/manual.js";
@@ -25,13 +27,27 @@ import type { HostSettingsBinding, HostSettingsSource, MaintenanceEvent } from "
 
 export type { HostSettingsSource, MaintenanceEvent } from "./pi/index.js";
 
-function textCleanupCandidates(active: ReturnType<typeof project>["active"], scope: ReturnType<typeof eligibleCleanupScope>) {
-  return scope.flatMap(ref => {
-    const message = active.find(entry => entry.entryId === ref.entryId)?.messages[ref.messageIndex];
-    if (message?.role !== "toolResult") return [];
-    const text = messageTextContent(message);
-    return text === null ? [] : [{ ...ref, toolName: message.toolName, toolCallId: message.toolCallId, textLength: text.length }];
-  });
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+// Keep unrelated config validation intact while separating extraction routing errors.
+function projectExtractionRouting(value: unknown, projectFields: (fields: Record<string, unknown>) => Record<string, unknown>): unknown {
+  return record(value) && record(value.extraction)
+    ? { ...value, extraction: projectFields(value.extraction) }
+    : value;
+}
+
+function mainSettings<T extends { globalNunc: unknown; projectNunc: unknown }>(host: T) {
+  const strip = ({ model: _model, thinking: _thinking, ...rest }: Record<string, unknown>) => rest;
+  return { ...host, globalNunc: projectExtractionRouting(host.globalNunc, strip), projectNunc: projectExtractionRouting(host.projectNunc, strip) };
+}
+
+function mainEngineConfig(config: NuncConfig, model: Model<Api>, compaction: Parameters<typeof engineConfig>[2]) {
+  // Legacy EngineConfig requires an extraction budget, even for main-only
+  // planning. Its reserve must not veto a viable main plan.
+  const { model: _model, thinking: _thinking, ...extraction } = config.extraction ?? {};
+  return engineConfig({ ...config, extraction: { ...extraction, outputTokens: outputFloor(model) } }, model, compaction);
 }
 
 export default function nunc(pi: ExtensionAPI): void {
@@ -93,9 +109,53 @@ export default function nunc(pi: ExtensionAPI): void {
       configShadowed,
     };
   };
-  const selectedConfig = (ctx: ExtensionContext) => readConfig(pi.getFlag("nunc-config"), ctx.cwd, getHostSettings(ctx));
+  const selectedConfig = (ctx: ExtensionContext, host = getHostSettings(ctx)): ReturnType<typeof readConfig> & {
+    routingError?: { extractionError: string; configuredModel?: string; configuredThinking?: string };
+  } => {
+    const flag = pi.getFlag("nunc-config");
+    try { return readConfig(flag, ctx.cwd, host); }
+    catch (error) {
+      // Recover only invalid routing fields; the rest must still pass the
+      // canonical parser. Preserve valid siblings for best-effort admission.
+      let routingError: ReturnType<typeof selectedConfig>["routingError"];
+      const validateFields = ({ model, thinking, ...rest }: Record<string, unknown>) => {
+        for (const [key, value] of [["model", model], ["thinking", thinking]] as const) {
+          try { if (value !== undefined) Object.assign(rest, parseConfig({ extraction: { [key]: value } }).extraction); }
+          catch (cause) {
+            routingError ??= { extractionError: errorMessage(cause),
+              ...(typeof model === "string" ? { configuredModel: model } : {}),
+              ...(typeof thinking === "string" ? { configuredThinking: thinking } : {}) };
+          }
+        }
+        return rest;
+      };
+      let selected: ReturnType<typeof readConfig>;
+      try {
+        if (typeof flag === "string" && flag.trim()) {
+          const configFile = resolve(ctx.cwd, flag);
+          const text = new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(configFile));
+          selected = { configFile, config: parseConfig(projectExtractionRouting(JSON.parse(text), validateFields)) };
+        } else {
+          selected = readConfig(flag, ctx.cwd, {
+            ...host, globalNunc: projectExtractionRouting(host.globalNunc, validateFields),
+            projectNunc: host.projectTrusted ? projectExtractionRouting(host.projectNunc, validateFields) : undefined,
+          });
+        }
+      } catch { throw error; }
+      return { ...selected, ...(routingError ? { routingError } : {}) };
+    }
+  };
+  const describeExtraction = (ctx: ExtensionContext, selected = selectedConfig(ctx)) => {
+    if (selected.routingError) return selected.routingError;
+    try { return resolveExtractionSelection(selected.config, ctx); }
+    catch (error) {
+      const { model, thinking } = selected.config.extraction ?? {};
+      return { extractionError: errorMessage(error), ...(model === undefined ? {} : { configuredModel: model }),
+        ...(thinking === undefined ? {} : { configuredThinking: thinking }) };
+    }
+  };
   let lastCleanupSetting: boolean | undefined;
-  const cleanupEnabled = (ctx: ExtensionContext) => resolveToolResultCleanup(getHostSettings(ctx));
+  const cleanupEnabled = (ctx: ExtensionContext) => resolveToolResultCleanup(mainSettings(getHostSettings(ctx)));
   const syncCleanupSetting = (ctx: ExtensionContext) => {
     const enabled = cleanupEnabled(ctx);
     if (lastCleanupSetting !== undefined && lastCleanupSetting !== enabled) {
@@ -115,20 +175,24 @@ export default function nunc(pi: ExtensionAPI): void {
     return { compaction: s.compaction, blockImages: s.blockImages };
   };
   const configFor = (ctx: ExtensionContext, model: Model<Api>) =>
-    engineConfig(selectedConfig(ctx).config, model, settings(ctx, model).compaction, omitsRouteOutputCap(model, ctx.modelRegistry));
+    mainEngineConfig(selectedConfig(ctx).config, model, settings(ctx, model).compaction);
   const supported = (ctx: ExtensionContext) => {
     assertPiContextCompatibility(ctx);
     if (!ctx.sessionManager.getSessionFile()) throw new EngineError("CONFIG", "Persistent sessions only; start Pi without --no-session");
     const s = getHostSettings(ctx);
     if (s.blockImages) throw new EngineError("CONFIG", "Image-blocking conversion is unsupported; preserve native media");
-    validateNuncSettings(s);
+    validateNuncSettings(mainSettings(s));
   };
   let observeLayout = (_event: AdmissionLayoutEvent) => {};
   const admission = new Admission(pi, (ctx, model) => {
     supported(ctx);
     project(ctx.sessionManager.buildContextEntries());
-    return configFor(ctx, model);
-  }, event => observeLayout(event));
+    // A physical main turn must match the session model. A distinct Role B
+    // uses the same input settings but does not have a native rolling trigger.
+    const main = ctx.model;
+    const separateExecution = main && main.api !== "pi-virtual" && (main.provider !== model.provider || main.id !== model.id);
+    return configFor(ctx, separateExecution ? main : model);
+  }, event => observeLayout(event), ctx => selectedConfig(ctx).config);
   const fixed = (ctx: ExtensionContext): FixedContext => {
     const branch = ctx.sessionManager.buildContextEntries();
     const messages = convertToLlm(branch.flatMap((entry, index) => entry.type === "compaction" && index > 0 ? [] : sessionEntryToContextMessages(entry)));
@@ -174,7 +238,7 @@ export default function nunc(pi: ExtensionAPI): void {
           const view = memory.read(ctx);
           const projected = project(ctx.sessionManager.buildContextEntries());
           const opportunity = cleanupOpportunity(ctx, projected.memory, projected.active, projected.cleanup);
-          const cleanupCandidates = textCleanupCandidates(projected.active, opportunity.scope);
+          const cleanupCandidates = eligibleSemanticCandidates(projected.active, opportunity.scope);
           const requested = params?.originals;
           const wantsHistory = params.query !== undefined || params.entryIds !== undefined;
           const branch = requested !== undefined || wantsHistory ? ctx.sessionManager.getBranch() : [];
@@ -247,8 +311,12 @@ export default function nunc(pi: ExtensionAPI): void {
           required: ["expectedRevision"],
         } as const,
         execute: async (_toolCallId, params, signal, _onUpdate, ctx) => {
-          const patchParams = (params ?? {}) as Parameters<typeof memory.patch>[1];
-          const res = memory.patch(ctx, patchParams, signal);
+          const { expectedRevision, add, update, remove, toolResultEdits, ...unadvertised } = params ?? {};
+          // UI-only controls never cross the model-tool boundary.
+          const res = Object.keys(unadvertised).some(key => key !== "semanticCandidateScope" && key !== "suppressCleanup")
+            ? { ok: false as const, code: "invalid", message: "Invalid patch parameters: unexpected field", view: memory.read(ctx) }
+            : memory.patch(ctx, { expectedRevision, ...(add === undefined ? {} : { add }),
+              ...(update === undefined ? {} : { update }), ...(remove === undefined ? {} : { remove }), toolResultEdits }, signal);
           if (res.ok) {
             const payload = {
               ok: true,
@@ -293,8 +361,9 @@ export default function nunc(pi: ExtensionAPI): void {
   const contextView = createContextSurface({
     pi, memory, fixed,
     config: configFor,
+    extraction: describeExtraction,
   });
-  const prepareUiCleanup = async (ctx: ExtensionContext, proposal: Memory, signal: AbortSignal): Promise<{ edits?: unknown; warning?: string; stale?: boolean }> => {
+  const prepareUiCleanup = async (ctx: ExtensionContext, proposal: Memory, signal: AbortSignal): Promise<{ edits?: unknown; semanticCandidateScope?: ToolResultRef[]; warning?: string; stale?: boolean }> => {
     if (signal.aborted) return { stale: true };
     uiRunning?.abort();
     syncCleanupSetting(ctx);
@@ -303,18 +372,26 @@ export default function nunc(pi: ExtensionAPI): void {
     const entries = manager.buildContextEntries();
     const projected = project(entries);
     const opportunity = cleanupOpportunity(ctx, projected.memory, projected.active, projected.cleanup);
-    const semanticScope = textCleanupCandidates(projected.active, opportunity.scope).map(({ entryId, messageIndex }) => ({ entryId, messageIndex }));
-    if (!opportunity.enabled || !semanticScope.length) return {};
+    if (!opportunity.enabled) return {};
+    const active = effectiveActive(projected, true);
+    const semanticScope = eligibleSemanticCandidates(active, opportunity.scope).map(({ entryId, messageIndex }) => ({ entryId, messageIndex }));
+    if (!semanticScope.length) return {};
     if (!ctx.model) return { warning: "Cleanup skipped: current model unavailable; memory can still be saved" };
-    if (!ctx.model.input.includes("text") || !ctx.model.input.includes("image") && projected.active.some(entry =>
-      entry.messages.some(message => Array.isArray(message.content) && message.content.some(block => block.type === "image")))) {
-      return { warning: "Cleanup skipped: current model cannot accept the source media; memory can still be saved" };
-    }
     const sessionId = manager.getSessionId(), leafId = manager.getLeafId();
     const sourceEntryIds = new Set(entries.map(entry => entry.id));
+    const host = structuredClone(getHostSettings(ctx));
+    const selected = selectedConfig(ctx, host);
+    const selection = describeExtraction(ctx, selected);
+    if ("extractionError" in selection) {
+      return { warning: `Cleanup skipped (${selection.extractionError}); memory can still be saved with original results` };
+    }
+    if (!selection.model.input.includes("text") || !selection.model.input.includes("image") && active.some(entry =>
+      entry.messages.some(message => Array.isArray(message.content) && message.content.some(block => block.type === "image")))) {
+      return { warning: "Cleanup skipped: extraction model cannot accept the source media; memory can still be saved" };
+    }
     const frozen = { generation, sessionId, leafId,
-      revision: memoryRevision(sessionId, leafId, entries), model: structuredClone(ctx.model), thinking: ctx.thinkingLevel, host: structuredClone(getHostSettings(ctx)),
-      selected: selectedConfig(ctx), fixed: structuredClone(fixed(ctx)) };
+      revision: memoryRevision(sessionId, leafId, entries), model: structuredClone(ctx.model), thinking: ctx.thinkingLevel, host,
+      selected, fixed: structuredClone(fixed(ctx)) };
     const stale = () => {
       try {
         const branch = manager.getBranch();
@@ -323,7 +400,8 @@ export default function nunc(pi: ExtensionAPI): void {
         return signal.aborted || controller.signal.aborted || edited || frozen.generation !== generation || sessionUnconfirmed(manager) ||
           !revisionApplies(frozen.revision, manager.getSessionId(), manager.getLeafId(), manager.buildContextEntries(), branch) ||
           !isDeepStrictEqual(ctx.model, frozen.model) || ctx.thinkingLevel !== frozen.thinking || !isDeepStrictEqual(getHostSettings(ctx), frozen.host) ||
-          !isDeepStrictEqual(selectedConfig(ctx), frozen.selected) || !isDeepStrictEqual(fixed(ctx), frozen.fixed);
+          !isDeepStrictEqual(selectedConfig(ctx), frozen.selected) || !isDeepStrictEqual(describeExtraction(ctx, frozen.selected), selection) ||
+          !isDeepStrictEqual(fixed(ctx), frozen.fixed);
       } catch { return true; }
     };
     const controller = new AbortController();
@@ -333,17 +411,17 @@ export default function nunc(pi: ExtensionAPI): void {
     let callStartedAt: number | undefined;
     let observedResponse = false;
     try {
-      const config = engineConfig(frozen.selected.config, frozen.model, frozen.host.compaction, omitsRouteOutputCap(frozen.model, ctx.modelRegistry));
+      const config = mainEngineConfig(frozen.selected.config, frozen.model, frozen.host.compaction);
       config.toolResultCleanup = true;
       const policy = await withCancellation(() => loadPolicy({ ...frozen.selected.config, ...(frozen.selected.configFile ? { configFile: frozen.selected.configFile } : {}) }), combined);
       if (controller.signal.aborted || stale()) return { stale: true };
-      const active = effectiveActive(projected, true);
+      const extraction = { model: selection.model, ...(selection.thinking === undefined ? {} : { thinking: selection.thinking }), budget: selection.budget };
       const slotProvenance = deriveSlotProvenance(ctx.sessionManager.getBranch(), projected.active, proposal);
       const input = { slotProvenance, binding: { sessionId: frozen.sessionId, leafId: frozen.leafId ?? "", generation: String(generation) },
-        model: frozen.model, ...(frozen.thinking !== undefined ? { thinking: frozen.thinking } : {}), fixed: frozen.fixed, memory: proposal, active: projected.active, priorCleanup: projected.cleanup,
+        model: frozen.model, ...(selection.thinking !== undefined ? { thinking: selection.thinking } : {}), fixed: frozen.fixed, memory: proposal, active: projected.active, priorCleanup: projected.cleanup,
         eligibleUsageEntryIds: eligibleUsageEntryIds(entries, projected.active), cleanupCandidateScope: semanticScope,
-        policy, config };
-      const plan = memoryPlan(frozen.fixed, frozen.model, config, input.memory.slots);
+        policy, config, extraction };
+      const plan = memoryPlan(frozen.fixed, frozen.model, config, input.memory.slots, undefined, extraction);
       const calibratedInput = { ...input, calibration: projectMaintenanceCalibration(ctx.sessionManager.getBranch(), input) };
       const resolved = resolveExtractionRequest(calibratedInput, cap => {
         const context = extractionContext(calibratedInput, 0, plan.organizingTarget, active, [], cap);
@@ -352,13 +430,16 @@ export default function nunc(pi: ExtensionAPI): void {
           `The user has already selected the exact proposed M above. Decide only eligible tool-result cleanup; do not revise M. Return add: [], update: [], remove: [], priority: every current slot ID once, required: [], and optional toolResultEdits. Current slot IDs: ${JSON.stringify(proposal.slots.map(s => s.id))}.` });
         return context;
       }, active);
+      const thinkingMode = selection.inherited ? "inherited" : "explicit";
+      maintenanceThinkingOptions(selection.model, selection.thinking, resolved.outputTokens, thinkingMode);
+      admission.ensure(ctx, selection.model);
       callStartedAt = Date.now();
       const response = await withCancellation(() =>
-        admission.complete(piComplete(ctx.modelRegistry, frozen.thinking))({ model: frozen.model, context: resolved.context, outputTokens: resolved.outputTokens,
+        admission.complete(piComplete(ctx.modelRegistry, selection.thinking, thinkingMode))({ model: selection.model, context: resolved.context, outputTokens: resolved.outputTokens,
           ...(resolved.calibratedUndercountTokens > 0 ? { calibratedUndercountTokens: resolved.calibratedUndercountTokens } : {}), signal: combined }), combined);
       observedResponse = true;
       const wireCap = record(response) ? maintenanceWireOutputCap(response) : undefined;
-      try { pi.events.emit("nunc:ui-cleanup-usage", { status: "response", model: { provider: frozen.model.provider, id: frozen.model.id },
+      try { pi.events.emit("nunc:ui-cleanup-usage", { status: "response", model: { provider: selection.model.provider, id: selection.model.id },
         elapsedMs: Date.now() - callStartedAt, outputReserveTokens: resolved.outputTokens, outputCapTokens: wireCap === undefined ? resolved.outputCapTokens : wireCap, outputDesiredTokens: resolved.outputDesiredTokens, outputLimitedBy: resolved.outputLimitedBy, stopReason: record(response) ? response.stopReason : null,
         usage: record(response) ? response.usage : null }); } catch { /* Observation only. */ }
       if (stale()) return { stale: true };
@@ -366,8 +447,8 @@ export default function nunc(pi: ExtensionAPI): void {
       validateExtractionResponseCapacity(calibratedInput, wireCap === undefined ? resolved : { ...resolved, outputCapTokens: wireCap }, usage);
       if (combined.aborted || !record(response) || response.role !== "assistant" || response.stopReason !== "stop" ||
           response.endTurn === false || response.deferred || response.errorMessage ||
-          response.model !== frozen.model.id || response.provider !== frozen.model.provider || response.api !== frozen.model.api ||
-          (response.responseModel && response.responseModel !== frozen.model.id) ||
+          response.model !== selection.model.id || response.provider !== selection.model.provider || response.api !== selection.model.api ||
+          (response.responseModel && response.responseModel !== selection.model.id) ||
           !Array.isArray(response.content) || response.content.some(b => !record(b) ||
             !((b.type === "text" && typeof b.text === "string") || (b.type === "thinking" && typeof b.thinking === "string")))) {
         return { warning: "Cleanup did not complete; memory can still be saved with original tool results" };
@@ -375,10 +456,10 @@ export default function nunc(pi: ExtensionAPI): void {
       const text = response.content.filter(b => record(b) && b.type === "text").map(b => b.text).join("");
       const patch = parsePatch(JSON.parse(text), proposal);
       if (patch.add.length || patch.update?.length || patch.remove.length) return { warning: "Cleanup response changed frozen memory; memory saved without cleanup" };
-      return { edits: patch.toolResultEdits ?? [] };
+      return { edits: patch.toolResultEdits ?? [], semanticCandidateScope: semanticScope };
     } catch (error) {
       if (callStartedAt !== undefined && !observedResponse) {
-        try { pi.events.emit("nunc:ui-cleanup-usage", { status: "unknown", model: { provider: frozen.model.provider, id: frozen.model.id },
+        try { pi.events.emit("nunc:ui-cleanup-usage", { status: "unknown", model: { provider: selection.model.provider, id: selection.model.id },
           elapsedMs: Date.now() - callStartedAt, usage: null }); } catch { /* Observation only. */ }
       }
       if (stale()) return { stale: true };
@@ -466,16 +547,25 @@ export default function nunc(pi: ExtensionAPI): void {
   const modelDiagnostics = (ctx: ExtensionContext) => {
     const model = ctx.model;
     if (!model) return;
-    const key = `${model.provider}/${model.id}`;
+    const key = JSON.stringify(["main", model.provider, model.id]);
+    const selected = selectedConfig(ctx);
+    const output = selected.config.extraction?.outputTokens;
+    if (typeof output === "number") {
+      const execution = describeExtraction(ctx, selected);
+      if (!("extractionError" in execution)) {
+        const { model: extractionModel } = execution;
+        const extractionKey = JSON.stringify(["extraction", extractionModel.provider, extractionModel.id, output]);
+        if (output === extractionModel.maxTokens && omitsRouteOutputCap(extractionModel, ctx.modelRegistry) && !diagnosedModels.has(extractionKey)) {
+          diagnosedModels.add(extractionKey);
+          notify(ctx, `Explicit extraction.outputTokens=${output} still reserves the full output capability. This API has no output cap; remove the legacy override to use the 8192 planning default. Settings were not changed.`);
+        }
+      }
+    }
     if (diagnosedModels.has(key)) return;
-    const selected = selectedConfig(ctx).config;
     const config = configFor(ctx, model);
     diagnosedModels.add(key);
-    if (selected.memory?.hardMaxTokens !== undefined) {
-      notify(ctx, `Explicit memory.hardMaxTokens=${selected.memory.hardMaxTokens} may block required-memory maintenance. For an elastic organizing target, use memory.targetTokens and remove hardMaxTokens. Settings were not changed.`);
-    }
-    if (omitsRouteOutputCap(model, ctx.modelRegistry) && selected.extraction?.outputTokens === model.maxTokens) {
-      notify(ctx, `Explicit extraction.outputTokens=${model.maxTokens} still reserves the full output capability. This API has no output cap; remove the legacy override to use the 8192 planning default. Settings were not changed.`);
+    if (selected.config.memory?.hardMaxTokens !== undefined) {
+      notify(ctx, `Explicit memory.hardMaxTokens=${selected.config.memory.hardMaxTokens} may block required-memory maintenance. For an elastic organizing target, use memory.targetTokens and remove hardMaxTokens. Settings were not changed.`);
     }
     if (!omitsRouteOutputCap(model, ctx.modelRegistry) && model.maxTokens >= 0.8 * model.contextWindow) {
       notify(ctx, "Oversized catalog output caps may trigger early provider rejections on dense inputs. Nunc applies a best-effort output-only clamp when safe headroom exists; native compaction still handles full-context limits.");
@@ -501,7 +591,7 @@ export default function nunc(pi: ExtensionAPI): void {
     try {
       supported(ctx);
       syncCleanupSetting(ctx);
-      const memoryToolsEnabled = resolveMemoryTools({ ...getHostSettings(ctx), cliFlag: pi.getFlag("nunc-memory-tools") });
+      const memoryToolsEnabled = resolveMemoryTools({ ...mainSettings(getHostSettings(ctx)), cliFlag: pi.getFlag("nunc-memory-tools") });
       if (memoryToolsEnabled) registerMemoryTools();
       admission.ensure(ctx);
       project(ctx.sessionManager.buildContextEntries());
@@ -604,57 +694,67 @@ export default function nunc(pi: ExtensionAPI): void {
       const sourceBranch = manager.getBranch();
       const slotProvenance = deriveSlotProvenance(sourceBranch, projected.active, projected.memory);
       const model = structuredClone(ctx.model), thinking = ctx.thinkingLevel, f = structuredClone(fixed(ctx));
-      const { selection, host, config, enabled } = (() => {
-        let config: ReturnType<typeof engineConfig> | undefined;
+      // Observe the accepted target before Role B preflight, without consuming the intent.
+      const pendingIntent = compactFor;
+      const intent = pendingIntent && event.reason === "manual" && event.customInstructions === pendingIntent.marker &&
+        !pendingIntent.claimed && pendingIntent.generation === generation && pendingIntent.sessionId === current.sessionId &&
+        pendingIntent.leafId === manager.getLeafId() ? pendingIntent : undefined;
+      const target = intent?.target;
+      const preflightTarget = target ? {
+        provider: target.model.provider, modelId: target.model.id,
+        inputLimit: mainAdmissionLimit(target.model, target.config.main),
+        plannedInputLimit: Math.min(target.config.triggerTokens, inputLimit(target.model, target.config.main)),
+        growthReserve: target.config.growthTokens, estimatedInputTokens: null, fits: false,
+      } : undefined;
+      const { selected, host, config, selection, enabled } = (() => {
+        let config: ReturnType<typeof mainEngineConfig> | undefined;
+        let extraction: ReturnType<typeof describeExtraction> | undefined;
         try {
           if ("error" in cleanupSetting) throw cleanupSetting.error;
-          const selection = selectedConfig(ctx), host = settings(ctx);
-          config = engineConfig(selection.config, model, event.preparation.settings, omitsRouteOutputCap(model, ctx.modelRegistry));
-          return { selection, host, config, enabled: cleanupSetting.enabled };
+          const selected = selectedConfig(ctx), host = settings(ctx);
+          config = mainEngineConfig(selected.config, model, event.preparation.settings);
+          extraction = describeExtraction(ctx, selected);
+          return { selected, host, config, selection: extraction, enabled: cleanupSetting.enabled };
         } finally {
           contextView.beginMaintenance({ ctx, model, fixed: f, memory: projected.memory, active: projected.active, reason: event.reason,
-            ...(config ? { config } : {}), slotProvenance });
+            ...(config ? { config } : {}), ...(extraction ? { extraction } : {}), ...(preflightTarget ? { target: preflightTarget } : {}), slotProvenance });
           current.reported = true;
         }
       })();
-      supported(ctx); admission.ensure(ctx);
+      if ("extractionError" in selection) throw new EngineError("CONFIG", selection.extractionError);
+      supported(ctx);
       if (sessionUnconfirmed(manager)) throw new EngineError("CANCELLED", "Resource /reload does not reread the session file; resume or switchSession this file before writing");
       if (event.reason === "overflow" && admission.recoveryCancelled()) throw new EngineError("CANCELLED", "User cancelled the rejected request; no capacity recovery");
       const binding = { sessionId: manager.getSessionId(), leafId: manager.getLeafId() ?? "", generation: String(generation) };
       const file = manager.getSessionFile();
       if (!isDeepStrictEqual(host.compaction, event.preparation.settings)) throw new EngineError("CONFIG", "Host settings differ from preparation; reload settings before maintenance");
-      const intent = compactFor;
-      const target = intent?.target;
-      if (intent) {
-        if (event.reason !== "manual" || event.customInstructions !== intent.marker || intent.claimed ||
-            intent.generation !== generation || intent.sessionId !== binding.sessionId || intent.leafId !== manager.getLeafId()) {
-          throw new EngineError("CANCELLED", "Targeted compaction invocation changed or was already consumed");
-        }
-        intent.claimed = true;
-        config.extraction.toolResults = "full";
-      }
+      if (pendingIntent && !intent) throw new EngineError("CANCELLED", "Targeted compaction invocation changed or was already consumed");
+      if (intent) intent.claimed = true;
+      const extraction = { model: selection.model, thinkingMode: selection.inherited ? "inherited" : "explicit",
+        budget: intent ? { ...selection.budget, toolResults: "full" } : selection.budget } satisfies NonNullable<MaintenanceInput["extraction"]>;
       const sourceRevision = memoryRevision(binding.sessionId, manager.getLeafId(), entries);
       const sourceEntryIds = new Set(entries.map(entry => entry.id));
       const eligible = eligibleStarts(event.branchEntries, projected.active, projected.latestId);
       const opportunity = { enabled, scope: enabled ? compactionCleanupScope(projected.active, projected.cleanup) : [] };
       const active = structuredClone(projected.active);
       // Freeze delivered R only. Pending/future D is neither observed nor consumed.
-      const loaded = await withCancellation(() => loadPolicy({ ...selection.config, ...(selection.configFile ? { configFile: selection.configFile } : {}) }), controller.signal);
+      const loaded = await withCancellation(() => loadPolicy({ ...selected.config, ...(selected.configFile ? { configFile: selected.configFile } : {}) }), controller.signal);
       const policy = { ...loaded, user: loaded.user + (!intent && event.customInstructions ? `\nAdditional user maintenance preferences:\n${event.customInstructions}` : "") };
       if (controller.signal.aborted) throw new EngineError("CANCELLED", "Maintenance cancelled");
       config.toolResultCleanup = opportunity.enabled;
       ui.refresh(ctx);
-      const input = { binding, model, ...(thinking !== undefined ? { thinking } : {}), priorCleanup: projected.cleanup, slotProvenance, ...(target ? { target } : {}), fixed: f, memory: projected.memory, active,
+      const input = { binding, model, ...(selection.thinking !== undefined ? { thinking: selection.thinking } : {}), extraction, priorCleanup: projected.cleanup, slotProvenance, ...(target ? { target } : {}), fixed: f, memory: projected.memory, active,
         eligibleUsageEntryIds: eligibleUsageEntryIds(entries, active), eligibleKeptEntryIds: eligible, cleanupCandidateScope: opportunity.scope, policy, config, signal: controller.signal };
       const calibration = projectMaintenanceCalibration(manager.getBranch(), input);
       const maintenanceInput = { ...input, calibration };
       // maintain owns bounded transport retries; each call enters a fresh admission ALS scope.
-      const result = await observedAttempt.run(attemptId, () => maintain(maintenanceInput, admission.complete(piComplete(ctx.modelRegistry, thinking))));
+      admission.ensure(ctx, selection.model);
+      const result = await observedAttempt.run(attemptId, () => maintain(maintenanceInput, admission.complete(piComplete(ctx.modelRegistry, selection.thinking, extraction.thinkingMode))));
       if (attempt?.attemptId !== attemptId) return { cancel: true };
       if (current.reported) contextView.noteEngine(result);
       ui.refresh(ctx);
       // Native subscription receipts/catalog estimates are not an observed USD bill.
-      if (subscriptionBilling(model, ctx.modelRegistry)) result.observations.usage.cost = null;
+      if (subscriptionBilling(selection.model, ctx.modelRegistry)) result.observations.usage.cost = null;
       try { pi.events.emit("nunc:maintenance", { reason: event.reason, willRetry: event.willRetry, result: structuredClone(result.ok ? result : { ok: false, code: result.code, message: result.message, observations: result.observations }) } satisfies MaintenanceEvent); } catch { /* Notification only. */ }
       const accounting = result.observations.accounting;
       const headroomWarning = accounting != null && !accounting.normalHeadroomSufficient;
@@ -663,7 +763,10 @@ export default function nunc(pi: ExtensionAPI): void {
       const warned = !accounting?.normalHeadroomSufficient || !futureGrowthRunwaySufficient;
       if (headroomWarning && !headroomWarned) {
         headroomWarned = true;
-        notify(ctx, `Normal-trigger extraction estimate ${accounting.normalExtractionAtTrigger} exceeds the extraction input limit planned with the minimum maintenance output reserve; consider Pi reserveTokens >= ${accounting.suggestedReserveTokens} (and compatible keepRecentTokens). Current maintenance resolved reserve ${accounting.outputReserveTokens} is checked separately; settings were not changed.`);
+        const advice = accounting.suggestedReserveTokens === undefined
+          ? "no Pi reserveTokens setting can provide sufficient headroom for this extraction plan; use a larger extraction context or reduce fixed input"
+          : `consider Pi reserveTokens >= ${accounting.suggestedReserveTokens} (and compatible keepRecentTokens)`;
+        notify(ctx, `Normal-trigger extraction estimate ${accounting.normalExtractionAtTrigger} exceeds the extraction input limit planned with the minimum maintenance output reserve; ${advice}. Current maintenance resolved reserve ${accounting.outputReserveTokens} is checked separately; settings were not changed.`);
       }
       if (runwayWarning && !runwayWarned) {
         runwayWarned = true;
@@ -683,13 +786,12 @@ export default function nunc(pi: ExtensionAPI): void {
       if (controller.signal.aborted || event.signal.aborted || String(generation) !== binding.generation ||
           manager.getSessionId() !== binding.sessionId || manager.getSessionFile() !== file || !sourceUnchanged ||
           !isDeepStrictEqual(ctx.model, model) || ctx.thinkingLevel !== thinking || !isDeepStrictEqual(fixed(ctx), f) ||
-          !isDeepStrictEqual(selectedConfig(ctx), selection) || !isDeepStrictEqual(settings(ctx), host) ||
+          !isDeepStrictEqual(selectedConfig(ctx), selected) || !isDeepStrictEqual(describeExtraction(ctx, selected), selection) || !isDeepStrictEqual(settings(ctx), host) ||
           cleanupEnabled(ctx) !== opportunity.enabled) {
         throw new EngineError("CANCELLED", "Session, path, model, tools or configuration changed during maintenance; candidate discarded");
       }
       if (target && (!isDeepStrictEqual(ctx.modelRegistry.find(target.model.provider, target.model.id), target.model) ||
-          !isDeepStrictEqual(engineConfig({ ...selection.config, extraction: { ...selection.config.extraction, outputTokens: "auto" } }, target.model,
-            getHostSettings(ctx, target.model).compaction, omitsRouteOutputCap(target.model, ctx.modelRegistry)), target.config))) {
+          !isDeepStrictEqual(mainEngineConfig(selected.config, target.model, getHostSettings(ctx, target.model).compaction), target.config))) {
         throw new EngineError("CANCELLED", "Target model or target settings changed during maintenance");
       }
       let mechanicalFallback: MechanicalFallbackInfo | undefined;
@@ -770,8 +872,7 @@ export default function nunc(pi: ExtensionAPI): void {
         if (matches.length !== 1) throw new EngineError("CONFIG", matches.length ? "Ambiguous target; use provider/model-id" : `Unknown target model: ${name}`);
         const targetModel = structuredClone(matches[0]!);
         const selection = selectedConfig(ctx);
-        const targetConfig = engineConfig({ ...selection.config, extraction: { ...selection.config.extraction, outputTokens: "auto" } }, targetModel,
-          getHostSettings(ctx, targetModel).compaction, omitsRouteOutputCap(targetModel, ctx.modelRegistry));
+        const targetConfig = mainEngineConfig(selection.config, targetModel, getHostSettings(ctx, targetModel).compaction);
         const intent: CompactForIntent = { marker: `nunc-compact-for:${randomUUID()}`, sessionId: ctx.sessionManager.getSessionId(),
           leafId: ctx.sessionManager.getLeafId(), generation, target: { model: targetModel, config: targetConfig }, claimed: false };
         compactFor = intent;

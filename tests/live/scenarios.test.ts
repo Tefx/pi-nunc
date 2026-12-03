@@ -12,10 +12,12 @@ import { checkFullExtraction, expandGeneratedFiles, checkArtifact, validateContr
 import { fixture, repository } from "./fixtures.js";
 import { parseInput } from "../../bench/live/contract.js";
 
-test("full extraction follows native context edits and the configured persisted cleanup view", async () => {
+test("full extraction follows context edits and saved cleanup without serializing historical thinking", async () => {
+  const call = fauxAssistantMessage(fauxToolCall("read", { path: "task.txt" }, { id: "call" }), { stopReason: "toolUse" });
+  call.content.unshift({ type: "thinking", thinking: "Private historical reasoning" });
   const entries: SessionEntry[] = [
     { type: "message", id: "u", parentId: null, timestamp: "0", message: { role: "user", content: "Original request", timestamp: 0 } },
-    { type: "message", id: "a", parentId: "u", timestamp: "1", message: fauxAssistantMessage(fauxToolCall("read", { path: "task.txt" }, { id: "call" }), { stopReason: "toolUse" }) },
+    { type: "message", id: "a", parentId: "u", timestamp: "1", message: call },
     { type: "message", id: "r", parentId: "a", timestamp: "2", message: { role: "toolResult", toolCallId: "call", toolName: "read", isError: false, timestamp: 2, content: [{ type: "text", text: "Original source evidence" }] } },
     { type: "context_edit", id: "edit", parentId: "r", timestamp: "3", targetId: "u", replacement: { content: "Edited request" } },
     { type: "message", id: "next", parentId: "edit", timestamp: "4", message: { role: "user", content: "Continue", timestamp: 4 } },
@@ -30,6 +32,7 @@ test("full extraction follows native context edits and the configured persisted 
     let context: Context | undefined;
     await maintain(source, async request => { context = request.context; return answer({ priority: [], required: [] }, request.model); });
     assert(context, "real engine extraction request reached completion seam");
+    assert(!JSON.stringify(context).includes("Private historical reasoning"));
     assert.equal(checkFullExtraction(entries, context, cleanupEnabled).status, "PROVEN");
     assert.equal(checkFullExtraction(entries, context, !cleanupEnabled).status, "UNPROVEN", "raw and cleaned source views must remain distinguishable");
   }

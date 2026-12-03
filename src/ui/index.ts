@@ -1,8 +1,7 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { ContextSurface } from "../pi/context.js";
 import type { MemoryFreeze, MemoryView } from "../pi/manual.js";
-import type { Memory } from "../engine/index.js";
-import { NuncOverlay } from "./overlay.js";
+import { NuncOverlay, type OverlayHost } from "./overlay.js";
 import { compactFooter, DIAGNOSTIC_LIMIT, type DiagnosticNote } from "./status.js";
 
 export { COMMAND_USAGE, commandCompletions, detailsLines } from "./status.js";
@@ -18,7 +17,7 @@ export class NuncUi {
     memory: MemoryFreeze;
     context: ContextSurface;
     supported: (ctx: ExtensionContext) => void;
-    prepareSave?: (ctx: ExtensionContext, proposal: Memory, signal: AbortSignal) => Promise<{ edits?: unknown; warning?: string; stale?: boolean }>;
+    prepareSave?: NonNullable<OverlayHost["prepareSave"]>;
   }) {}
 
   recentDiagnostics(): DiagnosticNote[] { return this.diagnostics.slice(); }

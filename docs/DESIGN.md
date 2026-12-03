@@ -106,10 +106,10 @@ Do not move the cut one message at a time or wait for the model to declare the e
 
 ## 3. One Maintenance: Model Judgment and Code-Enforced Budget
 
-Pi triggers maintenance using the main agent's current model. The normal path uses one ordinary extraction request, without a separate extractor agent, tool loop, or fixed smaller model. The bridge can retry bounded transient transport failures under the same frozen source and cap; it does not retry a completed bad extraction.
+Pi schedules maintenance using the main session's model and trigger. The normal path uses one logical extraction request with inherited model and thinking by default, or the user's explicitly configured extraction selection. There is no separate extractor agent, tool loop, or fixed smaller model. Bounded transient transport retries use the same frozen source, route, and cap; a completed bad extraction is not retried.
 
-1. Freeze the active path, M, B, K, model, and policy; calculate input and output budgets.
-2. Supply complete M/B/K as the maintenance source, ask the continuation question in §2, and state the M budget, retiring B, and retained K.
+1. Freeze the active path, M, B, K, model roles, and policy; calculate separate main and extraction budgets.
+2. Use complete M/B/K as the source, select the wire projection under §5, ask the continuation question in §2, and state the M budget, retiring B, and retained K.
 3. The model proposes needed additions, removals, replacements, splits, or merges and retention preferences under budget pressure. It identifies the active focus and necessary continuation items.
 4. Code validates structure, references, response terminal state, and cancellation, constructs candidate M, and selects whole slots. All identified necessary items must survive in a committable candidate; skipping them is not success.
 5. Check capacity for `F + render(M_next) + K`, legal boundaries, and post-maintenance growth headroom. For ordinary maintenance, the forecast using frozen F is advisory, not a second admission gate.
@@ -161,6 +161,12 @@ Field names, full priority ordering, and JSON/tool carriers are implementation p
 
 Distinguish working trigger H, the advisory maintenance budget for M, the independent saved-memory hard limit, and retention ratio q. Actual retained M/K determine L; L is not another main-request rejection threshold.
 
+- **Role A (main session):** `ctx.model` and its effective Pi settings own the model window, H, ordinary M/K planning, and main admission and runway. The extraction selection does not change them.
+- **Role B (extraction):** Configured/effective `extractionModel` and `extractionThinking` own the separate `extractionBudget`: execution model window, media support, input admission, and output reserve/cap. The effective model's native route owns authentication and transport. Measure usage, cost where known, and latency against that route.
+- **Role C (optional `compact-for` target):** `target` supplies effective Pi settings for target M/K planning and projected capacity. It is not a request or a model switch.
+
+`CurrentContext` and `LastMaintenanceContext` keep these roles distinct in `/nunc details` and F7. `extractionError` scopes failure to extraction budget/status fields and does not hide valid main metrics. When `suggestedReserveTokens` is `undefined`, report the headroom problem without a numeric reserve suggestion.
+
 Use full request input-token accounting (`memoryPlan` in `src/engine/accounting.ts`):
 
 ```text
@@ -184,13 +190,13 @@ Main requests preserve actual native output/thinking settings. Verified native o
 
 Independently check full extraction: M/B/K, control messages, protocol, output, and headroom. Do not double-count F/M if already present in a native prefix. Cached tokens still occupy context; unknown usage is not zero.
 
-Normal rolling aims for full extraction. `normalExtractionAtTrigger` advises on trigger headroom; it cannot veto a manual maintenance or overflow recovery that currently fits. Check the complete candidate request, and use at most one explicit bounded tool-body reduction before dispatch if allowed and needed. Cancel if it still does not fit. Repeated reductions advise lowering Pi H rather than making lossy reduction the silent norm. Nunc does not automatically edit the host reserve or add a scheduler.
+The full extraction estimate is the baseline for `normalExtractionAtTrigger` guidance. It cannot veto a manual maintenance or overflow recovery that currently fits. Select the actual request under §5.2 before dispatch and cancel if it cannot fit. Nunc does not automatically edit the host reserve or add a scheduler.
 
 Choose q to retain enough recent originals and free enough space. Higher q keeps more continuous history but raises average input and maintenance frequency. The default moved from `0.67` to `0.5`, with memory fraction `0.1`, preserving explicit overrides and the trigger. [STABLE-MEMORY.md §8](STABLE-MEMORY.md#8-rolling-window-retention-ratio) records the trade-off. Compare actual released space, continuity, and total cost; the selected value is not proven optimal.
 
 Prefer legal cuts that bring L below H and leave growth room. Forecasts from historical F are not final main admission: indivisible units, actual M, and later F can defeat the forecast. Do not recut after extraction or drop valid M for that reason. Lowering H recalculates M/K planning; actual later requests still get independent checks.
 
-On model change, read new effective capacity and diagnose the current projection without starting maintenance. A smaller window may not fit the extraction source. Explicit `/nunc compact-for <provider/model-id>` separates execution from target budget: the current model reads full effective sources; the target model and its effective Pi settings determine retention and projected capacity. After one extraction, hand off only if the target forecast including growth fits. Disable head/tail reduction on this path; keep reference K, do not move the cut, and do not switch models. If necessary M or an indivisible unit cannot fit, fail explicitly and preserve the old checkpoint. Complete target identities from the live catalog. See [PI.md](PI.md#targeted-compaction-before-switching-models). Ordinary maintenance and independent future admission are unchanged.
+On model change, read new effective capacity and diagnose the current projection without starting maintenance. A smaller window may not fit the extraction source. Explicit `/nunc compact-for <provider/model-id>` separates execution from target budget: the effective extraction model reads full effective sources; the target model and its effective Pi settings determine retention and projected capacity. After one extraction, hand off only if the target forecast including growth fits. Disable head/tail reduction on this path; keep reference K, do not move the cut, and do not switch models. If necessary M or an indivisible unit cannot fit, fail explicitly and preserve the old checkpoint. Complete target identities from the live catalog. See [PI.md](PI.md#targeted-compaction-before-switching-models). Ordinary maintenance and independent future admission are unchanged.
 
 ## 5. Tool Results and Request Construction
 
@@ -202,10 +208,7 @@ Maintenance sources are the frozen active path's public Pi message projection an
 
 Maintain separate observation boundaries for frozen source and request-capacity checks. Later system/tool/options injection, temporary context edits, and provider payload changes do not backfill frozen sources. Ordinary admission still checks actual input and options under supported configurations; do not claim full compatibility for unverified transformations.
 
-Choose a carrier appropriate to the target Pi/API. One path that satisfies the contract is sufficient:
-
-- Where Pi/API reliably retains a compatible prefix, reuse the model, effective system, tool definitions, message blocks, and applicable options; append maintenance instructions and M/B/K scope at the tail. The structured result does not enter a task tool loop.
-- Where prefix construction or its output path is unsuitable, use a short maintenance prompt plus an explicit M/B/K transcript. Preserve complete visible evidence and account for actual usage.
+The extraction carrier uses a maintenance prompt and explicit frozen F/M and B/K transcript, without active business tools at dispatch. `transcript()` omits assistant thinking blocks, opaque replay data, and usage metadata; it preserves visible text, tool calls/results and their associations, source roles, and native images. Omission here concerns historical thinking blocks, not the extraction call's own thinking setting or main projection.
 
 Do not duplicate Pi transport, build a cross-provider rewrite system, or require one extraction tool to force caching. Repackaging history or changing system/tools/options may affect cache matching. Original preservation is not a cache guarantee.
 
@@ -213,16 +216,14 @@ Rolling changes M and the original prefix, and later requests may need to rebuil
 
 ### 5.2 Actual Capacity Shortfall
 
-Cache expiry, old age, and verbose appearance do not independently trigger lossy filtering. Current code uses marked tool-body head/tail reduction, not reference K omission. The following are allowed design choices, not all implemented or required. Reduce only if full extraction cannot fit (including applicable previous refusal evidence). Do not modify main-request original K or D:
+Ordinary `"auto"` is a two-stage payload diet, not two model calls. It adds no public config fields:
 
-1. If already supported, use a lower-overhead full request form first; do not add a second implementation just for this.
-2. If full input still cannot fit, use one configured bounded reduction, such as marked head/tail snippets for large tool bodies or less reference K in extraction. Preserve latest requirements, corrections, and tool associations. Returned K stays unchanged. Choose based on actual input; do not require both techniques or always discard K first.
-3. Do not silently truncate user instructions, existing M, or tool arguments. Disclose omitted input and do not claim to have checked it.
-4. If the selected reduction still does not fit, cancel with the capacity reason. Sequential chunks or multi-stage extraction are outside required delivery.
+1. **Stage 1:** Use `retiringChars = max(1000, headTailChars)` code points at each end. Only pure-text retiring B tool results are eligible, and only text blocks longer than `4 * retiringChars` whose replacement actually saves space. K is intact.
+2. **Stage 2:** If Stage 1 cannot fit or matches a recorded refusal, consider tighter `headTailChars` excerpts across B and K (blocks longer than `2 * headTailChars`). Select that projection only when it saves more serialized text than Stage 1. Preserve native media and tool associations. At either stage, optional candidate metadata can be dropped to fit; an already-refused effective shape is not dispatched again.
 
-Reference K omission is unimplemented. Complete returned K, all user messages, and valid tool links do not by themselves prove the maintenance model saw every applicable correction. A criterion adopted by the user may appear only in an omitted tool result. Disclosure identifies the gap but does not repair it. Any adoption of this alternative must first define acceptable loss and fidelity, not claim success based only on size.
+`"full"` and `compact-for` prohibit tool-body truncation. There is no reference K omission, recut, or chunked extraction; both stages preserve original session records and leave main-request K and D unchanged. Do not truncate instructions, M, or tool arguments. Mark omitted text, and cancel with `CAPACITY` when no eligible request fits. Head/tail may lose critical middle content; disclosure is not evidence of fidelity. Native images are not replaced with text, and unsupported inputs fail explicitly.
 
-Head/tail may lose critical middle content. Prefer native blocks supported by the target API for images, PDF, and audio; textual placeholders cannot convey their evidence. Disclose unsupported inputs.
+Compaction advertises at most 24 eligible semantic candidates from retained K after excluding reduced bodies. That narrowed scope limits model-proposed edits, not mechanical cleanup: mechanical rules still scan full retained K. F7 cleanup-only save can advertise the full eligible scope, without the maintenance top-24 cap. `prepareSave` forwards the exact advertised `semanticCandidateScope`; empty scope authorizes no semantic edits. Failure of optional extraction saves a valid manual M edit with a warning and without model-dependent cleanup.
 
 ### 5.3 Main-Request Capacity Check
 
@@ -330,7 +331,8 @@ Example:
 - Optional `memory.maxTokens` bounds maintenance planning. `memory.targetTokens` (default `8192`) supplies the organizing target via `memoryTarget(config)`. Without `memory.hardMaxTokens`, the hard limit is `null`; an explicit hard limit independently bounds extraction candidates and participates in the proactive patch growth limit `min(memoryTarget, explicitHard ?? Infinity)`. It does not retroactively shrink saved M or guarantee correct forgetting. Non-growing patch recovery is allowed. Use `hardMaxTokens` for an intentional explicit saved-memory ceiling.
 - `rolling.keepRecentFraction` defaults to `0.5`. Without an explicit fraction, `keepRecentTargetTokens = settings.keepRecentTokens > 1 ? max(1, settings.keepRecentTokens) : min(32768, max(1, floor(triggerTokens * 0.15)))`. An explicit positive integer `rolling.targetTokens` sets a soft target; configuring the fraction alone does not imply the default soft target. These are retention knobs, not reductions in the maintenance model's input capacity.
 - Pi settings own automatic maintenance and H. Cached tokens count for capacity.
-- `extraction.toolResults: "auto"` prefers complete inputs and allows bounded reduction under capacity pressure. `"full"` prohibits tool-body truncation.
+- `extraction.model` and `extraction.thinking` override only Role B. Validate explicit selections without silent substitution. See [Pi configuration](PI.md#load-and-configure) for settings precedence and compatibility, resource, and cross-provider data disclosures.
+- `extraction.toolResults: "auto"` uses the two-stage diet in §5.2. `"full"` prohibits tool-body truncation.
 - Example settings are adjustable. No task-category router, use counters, decay function, weight DSL, or cross-session toggle.
 
 Extraction policy requires active-task focus and covered continuation dimensions, independently maintainable slots, and concise Markdown, leaving layout flexible. It cannot override budgets, source bounds, or session scope. Policy changes apply at the next maintenance, with one frozen version per attempt and no automatic bulk rewrite. Coordinate machine protocol updates with the parser; user policy alone cannot implement required-item protection.
@@ -363,7 +365,7 @@ Run the complete required regression on the final integrated candidate, includin
 
 On the selected native Pi host separately verify frozen maintenance sources and complete actual request input. Observe scheduling, trigger configuration, snapshot commit/rebuild, multiple overlapping rolls, continuation, and same-session recovery. TUI must cover adding instructions during work, queued extension messages, capacity recovery, and cancellation. RPC supports automation but does not prove TUI queue/editor behavior. Observe main-vs-maintenance classification, actual delegation after recovery, model/reload changes, and supported compositions without mocking the Provider seam being tested.
 
-Use the authorized main model for actual maintenance and continuation evidence. Record effective capacity, usage/cache usage, task cost, and latency; mark unknown or unavailable data explicitly, not as zero or guaranteed cache benefit. Interface documentation, source inspection, controlled replies, and JSON parsing cannot replace real continuation. A real host with a controlled service can prove model-independent lifecycle mechanics; fixed M does not prove memory generation, retention quality, or overall acceptance.
+Use the authorized main and extraction selections for actual continuation and maintenance evidence, respectively. Record any target projection separately from requests. Record effective capacity, usage/cache usage, task cost, and latency; mark unknown or unavailable data explicitly, not as zero or guaranteed cache benefit. Interface documentation, source inspection, controlled replies, and JSON parsing cannot replace real continuation. A real host with a controlled service can prove model-independent lifecycle mechanics; fixed M does not prove memory generation, retention quality, or overall acceptance.
 
 The original complete delivery was preauthorized; before new execution bind the actual task target, effective non-secret settings, call/token/time bounds, and known costs. Do not add free-text approvals or a default inherited receipt layer. Unknown subscription billing is neither zero nor a hard USD guarantee. Prevent duplicate calls, mixed targets, quota overruns, and reruns after unresolved effects. If a genuine permission boundary or public mechanism prevents default inheritance with task isolation, state the gap rather than building credential workarounds.
 

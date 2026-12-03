@@ -1,5 +1,5 @@
 import { getSystemMessageText, normalizeContext, type Api, type Context, type ImageContent, type Message, type Model, type SystemMessage, type TextContent, type TranscriptContext, type Usage } from "@earendil-works/pi-ai";
-import type { ActiveEntry, EngineConfig, FixedContext, PlanningEstimate, RequestBudget, Slot, UsageObservation, MechanicalFallbackInfo, ToolResultDecision } from "./types.js";
+import type { ActiveEntry, EngineConfig, FixedContext, MaintenanceInput, PlanningEstimate, RequestBudget, Slot, UsageObservation, MechanicalFallbackInfo, ToolResultDecision } from "./types.js";
 import { applyToolResultCleanup } from "./cleanup.js";
 import { memoryMessage } from "./memory.js";
 import { integer, record, requireThat } from "./validation.js";
@@ -211,9 +211,11 @@ export function omitsSerializedOutputCap(model: Model<Api>): boolean {
     model.compat !== undefined && "supportsMaxOutputTokens" in model.compat && model.compat.supportsMaxOutputTokens === false;
 }
 /** Shared F/M planning numbers for maintenance and manual M edits. */
-export function memoryPlan(fixed: FixedContext, model: Model<Api>, config: EngineConfig, currentSlots: Slot[] = [], currentHistoryTokens = Infinity) {
+export function memoryPlan(fixed: FixedContext, model: Model<Api>, config: EngineConfig, currentSlots: Slot[] = [], currentHistoryTokens = Infinity,
+  extraction?: MaintenanceInput["extraction"]) {
   const mainInputLimit = inputLimit(model, config.main);
-  const extractionInputLimit = inputLimit(model, extractionOutputPlan(model, config.extraction).budget);
+  const execution = extraction ?? { model, budget: config.extraction };
+  const extractionInputLimit = inputLimit(execution.model, extractionOutputPlan(execution.model, execution.budget).budget);
   const effectiveTrigger = Math.min(config.triggerTokens, mainInputLimit);
   const fixedTokens = requestTokens(mainContext(fixed, [], []), config.imageTokens) + config.main.extraInputTokens;
   const available = effectiveTrigger - fixedTokens;

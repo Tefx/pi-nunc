@@ -44,6 +44,8 @@ export interface EngineConfig {
   keepRecentTargetTokens?: number;
   /** Host recent-history floor when no explicit retention fraction overrides it. */
   keepRecentTokens?: number;
+  /** Pi's keepRecentTokens bound for reserve advice, even with a retention override. */
+  hostKeepRecentTokens?: number;
   growthTokens: number;
   main: RequestBudget;
   extraction: RequestBudget & {
@@ -66,7 +68,9 @@ export interface MaintenanceInput {
   slotProvenance?: Record<string, SlotProvenance>;
   binding: Binding;
   model: Model<Api>;
-  /** Explicit compact-for only: execution remains on model; target owns retention and final projection checks. */
+  /** Execution override; the session model still owns main retention and planning. */
+  extraction?: { model: Model<Api>; budget: EngineConfig["extraction"]; thinkingMode?: "explicit" | "inherited" };
+  /** Explicit compact-for only: target owns retention and final projection checks, not execution. */
   target?: { model: Model<Api>; config: EngineConfig };
   fixed: FixedContext;
   memory: Memory;
@@ -123,6 +127,17 @@ export interface MaintenanceCalibrationRecord {
   sourceEntryIds: string[];
   sourceDigest: string;
   limitsDigest: string;
+  /** Absent on legacy records where execution used the session model. */
+  extraction?: { provider: string; api: string; modelId: string; thinking?: ModelThinkingLevel };
+  /** Request shape for stage-aware refusals; not required for v1 measurements. */
+  refusal?: {
+    stage: "full" | "stage1" | "stage2";
+    cut: number;
+    /** Digest of advertised candidate metadata, or null if no block was advertised. */
+    candidateDigest: string | null;
+    /** SHA-256 of the rendered system prompt without its trailing output instructions. */
+    promptDigest?: string;
+  };
   /** Refusals additionally bind F/M, policy and placement/cleanup options. */
   contextDigest?: string;
   headTailChars?: number;
@@ -163,7 +178,7 @@ export interface Accounting {
   outputDesiredTokens?: number;
   outputLimitedBy?: "window" | "capability" | "ceiling" | "fixed" | "uncapped";
   normalHeadroomSufficient: boolean;
-  suggestedReserveTokens: number;
+  suggestedReserveTokens?: number;
   inputExceededPlan: boolean;
   outputExceededPlan: boolean;
   fixedTokens: number;
@@ -203,6 +218,7 @@ export interface Observations {
   omissions: Omission[];
   droppedSlotIds: string[];
   providerOverflow?: ProviderOverflow;
+  refusal?: MaintenanceCalibrationRecord["refusal"];
   maintenanceCalibration?: MaintenanceMeasurement;
   required?: RequiredObservation;
   target?: { provider: string; modelId: string; inputLimit: number; plannedInputLimit: number; growthReserve: number; estimatedInputTokens: number | null; fits: boolean };

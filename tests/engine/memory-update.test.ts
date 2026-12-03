@@ -48,7 +48,7 @@ test("selection measures revised bodies, preserves required over target, and nev
 });
 
 test("omitted add/remove normalize without deletion; multilingual Markdown remains exact", async () => {
-  const text = "## 后续验收\n\n- Keep normal spaces；禁止 push，42 ms 上限。\n- 路径 `/tmp/资料 α.json`，API `sourceRefs`，原文 ‘not ready’。\n\n下一步需沿用已选结果。🙂";
+  const text = "## \u540e\u7eed\u9a8c\u6536\n\n- Keep normal spaces\uff1b\u7981\u6b62 push\uff0c42 ms \u4e0a\u9650\u3002\n- \u8def\u5f84 `/tmp/\u8d44\u6599 α.json`\uff0cAPI `sourceRefs`\uff0c\u539f\u6587 ‘not ready’\u3002\n\n\u4e0b\u4e00\u6b65\u9700\u6cbf\u7528\u5df2\u9009\u7ed3\u679c\u3002🙂";
   const minimal = { update: [{ id: "s1", text }], priority: ["s3", "s1"], required: ["s1", "s3"] };
   assert.deepEqual(parsePatch(minimal, memory), { ...minimal, add: [], remove: [] });
   const source = await input(); source.memory = structuredClone(memory);

@@ -32,7 +32,7 @@ Do not add a requirement type, protected-ID set, special mutation API, semantic 
 
 Old sessions require no migration or automatic rewrite. New policy applies at the next maintenance call; tool guidance is that of the loaded build. Writing guidance appears once in the maintenance contract and once in the patch description. Read explains inspection; body parameters use short descriptions. Distinguish the user's conversation language from the language of supplied material and requested documents. Necessary language and readability corrections are not prohibited routine polishing. Self-contained notes can use headings or lists to share repeated relationships and qualifications without repeating a full sentence per value.
 
-B remains readable in the current maintenance request and retires from main context only after a valid candidate commits. Distinguish supplied inputs from questions not yet asked; a future question not arriving is not missing current input. An upgrade cannot automatically restore conditions already absent from M/K. The main agent uses ordinary tools to recover known sources; Nunc does not reread retired history.
+B is evidence in the current maintenance request, subject to marked omissions, and retires from main context only after a valid checkpoint commits. Distinguish supplied inputs from questions not yet asked; a future question not arriving is not missing current input. An upgrade cannot automatically restore conditions already absent from M/K. The main agent uses ordinary tools to recover known sources; Nunc does not reread retired history.
 
 ### 0.3 Behavioral Acceptance for This Revision
 
@@ -87,7 +87,7 @@ The baseline investigation used an installed `@earendil-works/pi-coding-agent@0.
 | `UPDATE_SUMMARIZATION_INSTRUCTIONS` | Preserve old goals, constraints, and useful context by default; incorporate new progress, update next steps, and remove irrelevant material | Unfinished obligations remain valid; update state and retire obsolete material |
 | `TURN_PREFIX_SUMMARIZATION_PROMPT` | Original Request, Early Progress, Context for Suffix | When K begins mid-turn, preserve the original request and prerequisites needed to understand it |
 | `utils.js` / `extractFileOpsFromMessage`, `computeFileLists`; `compact()` | Accumulates file paths from `read`/`write`/`edit` calls and appends read/modified lists | Paths and recovery entry points aid continuation; call records do not prove success or cover arbitrary shell operations |
-| `utils.js` / `serializeConversation` | Keeps only the first 2,000 characters of each tool result | Preserve Nunc's full-source advantage; marked reduction remains limited to actual extraction capacity pressure |
+| `utils.js` / `serializeConversation` | Keeps only the first 2,000 characters of each tool result | Nunc's `"full"` mode preserves complete tool bodies; `"auto"` marks every shortened middle |
 
 Historical native Pi (`<=1.3.0`) capped ordinary summary output at `min(floor(0.8 × reserveTokens), model.maxTokens)` (13,107 at the default reserve of 16,384). Pi `1.4.0+` removes that fixed reserve cap and uses `model.maxTokens` clamped to remaining context, still subject to model/API limits. The turn-prefix budget is separate; native split-turn can send two summary requests. Nunc's automatic maintenance planning uses a floor of `min(8192, model.maxTokens)` and aims for `min(32768, model.maxTokens)` subject to headroom. This does not create a cap on uncapped APIs. Report these differences rather than crediting larger output budgets to prompting.
 
@@ -169,7 +169,7 @@ Retention covers actual material, concrete choices, results, relationships, and 
 
 ## 5. Required-Item Budget Protection
 
-Google maintenance uses the canonical frozen `PATCH_RESPONSE_JSON_SCHEMA` via `responseMimeType: "application/json"` and `responseJsonSchema`; native thinking remains unchanged. Main requests cannot opt into this maintenance-only authorization. Parsing and reference checks still reject invalid output; schema decoding does not establish semantic coverage. Cancelled attempts append calibration only when the selected branch lacks equivalent binding and measurement/refusal evidence.
+Google maintenance uses the canonical frozen `PATCH_RESPONSE_JSON_SCHEMA` via `responseMimeType: "application/json"` and `responseJsonSchema`; schema injection does not change the separately resolved maintenance thinking controls. Main requests cannot opt into this maintenance-only authorization. Parsing and reference checks still reject invalid output; schema decoding does not establish semantic coverage. Cancelled attempts append calibration only when the selected branch lacks equivalent binding and measurement/refusal evidence.
 
 ### 5.1 Invariants for a Committable Candidate
 
@@ -216,7 +216,9 @@ The design preserves these delivered semantics:
 - `c477373`: Complete extraction with `stop` is not vetoed solely because reported usage exceeds the catalog window. Explicit extraction input limits, output cap/capability, and candidate budget/growth checks still apply where authoritative.
 - `0e00d1e`: The native lifecycle fixture waits for the model catalog to recover. Resource `/reload` is not the same as waiting for registry refresh or reopening the session file.
 - Normal maintenance selects zero or one logical extraction request, with no automatic response repair or history replay. Only bounded transient transport failures may retry the frozen request. Pi owns scheduling, queues, authentication, commits, and recovery.
-- F/M/B/K come from frozen delivered sources. Do not consume D early, rewrite K, or read retired bodies or external artifacts for evidence.
+- F/M/B/K come from frozen delivered sources. `transcript()` excludes historical `thinking` blocks from `nunc-transcript-v2` in `"auto"`, `"full"`, and `compact-for`; old records remain readable through `readSourceRecords`. This does not remove blocks from `frozen.active` or `candidate.kept`. Do not consume D early, rewrite K, or read retired bodies or external artifacts for evidence.
+- The current runtime (Role A) supplies ordinary retention, cut and fallback. `MaintenanceInput.extraction` selects the Role B model/budget validated by `validateExtractionBudget`; without an override, execution uses A's model and default extraction budget. `memoryPlan(..., extraction)` accounts for B independently. `compact-for` adds a Role C `target` for retention and final fit, not for execution, and does not permit a mechanical roll fallback.
+- In ordinary `"auto"`, the first transcript projection shortens only large retiring tool text in B and keeps all of K. Dropping optional semantic shortlist metadata may avoid a second projection. Only a strictly smaller Stage 2 can reduce B and K when Stage 1 does not fit or is refused. `"full"` and `compact-for` bypass both reductions. See [thresholds and omission accounting](ENGINE.md#capacity-recovery-and-media).
 - Manual saves are excluded from the maintenance freeze through native settlement. A candidate is not a save. Unconfirmed commit, branch conflict, and cancellation keep their existing semantics.
 
 Required-item capacity failure needs evidence of actual native-host recovery and no duplicate effects. A single returned `CAPACITY` is not sufficient. Do not reintroduce the erroneous threshold veto that caused repeat maintenance. If the chosen host path cannot recover within bounds, report the actual gap rather than adding a scheduler, private hook, or automatic replay.

@@ -71,11 +71,11 @@ test("calibration and maintain share cleanup-aware history, per-cut dependencies
 for (const mode of ["candidate-only", "calibrated-reduction", "reduced-candidate-only"] as const) {
   test(`current and loaded-target calibration share the extraction cascade: ${mode}`, async () => {
     const source = await input();
-    const body = "evidence ".repeat(4000);
+    const body = "evidence ".repeat(mode === "candidate-only" ? 300 : 4000);
     source.active = [user("a", "Retire this work."),
       assistant("old-call", [{ type: "toolCall", id: "old", name: "read", arguments: {} }]), tool("old-body", "old", body),
       assistant("call", [{ type: "toolCall", id: "x", name: "read", arguments: {} }]),
-      tool("body", "x", "Small retained evidence."), user("b", "Continue")];
+      tool("body", "x", "Retained evidence. ".repeat(17)), user("b", "Continue")];
     source.eligibleKeptEntryIds = ["call"];
     source.cleanupCandidateScope = [{ entryId: "body", messageIndex: 0 }];
     source.memory = { version: 1, nextId: 2, slots: [{ id: "s1", text: "Keep the requirement." }] };

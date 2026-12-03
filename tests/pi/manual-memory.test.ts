@@ -18,7 +18,8 @@ async function prepared(t: { after: (fn: () => Promise<void>) => void }, options
   return { f, ...captured };
 }
 
-for (const media of [true, false]) test(`read advertises cleanup candidates only for pure-text results (media=${media})`, async t => {
+for (const mode of ["media", "scoped", "direct"] as const) test(`manual cleanup candidate admission: ${mode}`, async t => {
+  const media = mode === "media";
   const h = await preparedSurface(t, { diskSettings: true, globalSettings: { nunc: { memoryTools: true } } });
   const surface = h.memory(), ctx = h.ctx();
   assert(surface.patch(ctx, { expectedRevision: surface.read(ctx).revision,
@@ -31,13 +32,34 @@ for (const media of [true, false]) test(`read advertises cleanup candidates only
     const call = fauxToolCall("read", { path: id });
     manager.appendMessage(fauxAssistantMessage(call, { stopReason: "toolUse" }));
     refs.push(manager.appendMessage({ role: "toolResult", toolCallId: call.id, toolName: "read", isError: false,
-      content: media ? [{ type: "image", data: "aW1hZ2U=", mimeType: "image/png" }] : [{ type: "text", text: "Eligible original evidence." }], timestamp: 2 }));
+      content: media ? [{ type: "image", data: "aW1hZ2U=", mimeType: "image/png" }] : [{ type: "text", text: `Original evidence for ${id}. `.repeat(30) }], timestamp: 2 }));
   }
   const read = h.f.runtime.session.getToolDefinition("nunc_memory_read");
   assert(read);
-  const details = (await read.execute("read-cleanup", {}, undefined, undefined, { ...ctx, tools: [], executeTool: async () => { throw new Error("Memory read must not execute a nested tool"); } })).details as { cleanupCandidates?: { entryId: string }[] };
-  if (media) assert.equal(Object.hasOwn(details, "cleanupCandidates"), false);
-  else assert.deepEqual(details.cleanupCandidates?.map(ref => ref.entryId), [refs[0]]);
+  const toolCtx = { ...ctx, tools: [], executeTool: async () => { throw new Error("Memory tools must not execute a nested tool"); } };
+  const details = (await read.execute("read-cleanup", {}, undefined, undefined, toolCtx)).details as { cleanupCandidates?: { entryId: string; messageIndex: number }[] };
+  if (media) {
+    assert.equal(Object.hasOwn(details, "cleanupCandidates"), false);
+    return;
+  }
+  assert.deepEqual(details.cleanupCandidates?.map(ref => ref.entryId), [refs[0]]);
+  const ref = details.cleanupCandidates?.[0];
+  assert(ref);
+  const toolResultEdits = [{ entryId: ref.entryId, messageIndex: ref.messageIndex, action: "replace", text: "Key evidence retained in memory." }];
+  const params = { expectedRevision: surface.read(ctx).revision, toolResultEdits,
+    add: [{ key: "fact", text: "The evidence supports the working conclusion." }] };
+  if (mode === "scoped") {
+    const scoped = surface.patch(ctx, { ...params, semanticCandidateScope: [] });
+    assert(scoped.ok);
+    assert.equal(scoped.cleanup?.applied.length, 0);
+    assert.equal(scoped.cleanup?.skipped[0]?.reason, "not_in_candidate_scope");
+    assert.deepEqual(project(manager.buildContextEntries()).cleanup, []);
+  } else {
+    const patch = h.f.runtime.session.getToolDefinition("nunc_memory_patch");
+    assert(patch);
+    const result = await patch.execute("direct-patch", params, undefined, undefined, toolCtx);
+    assert.deepEqual(project(manager.buildContextEntries()).cleanup.map(decision => decision.entryId), [ref.entryId], JSON.stringify(result.details));
+  }
 });
 
 test("committed saves isolate refresh/view failures and freeze settlement requires the owner",  async t => {
@@ -138,7 +160,7 @@ test("multilingual Markdown bodies survive manual save, disk restore and actual 
   const captured = port();
   const f = await fixture({ extras: captured.extras });
   t.after(() => f.close());
-  const body = "## 后续验收\n\n- Keep normal spaces；禁止 push，42 ms。🙂\n- 路径 `/tmp/资料 α.json`，API `sourceRefs`，精确引文 ‘not ready’。";
+  const body = "## \u540e\u7eed\u9a8c\u6536\n\n- Keep normal spaces\uff1b\u7981\u6b62 push\uff0c42 ms\u3002🙂\n- \u8def\u5f84 `/tmp/\u8d44\u6599 α.json`\uff0cAPI `sourceRefs`\uff0c\u7cbe\u786e\u5f15\u6587 ‘not ready’\u3002";
   const before = captured.memory().read(captured.ctx());
   const saved = captured.memory().patch(captured.ctx(), { expectedRevision: before.revision, add: [{ key: "task", text: body }] });
   assert(saved.ok, JSON.stringify(saved));
@@ -149,9 +171,9 @@ test("multilingual Markdown bodies survive manual save, disk restore and actual 
     assert(text.includes(JSON.stringify(body).slice(1, -1)), "actual host Context must contain the exact saved text");
     return fauxAssistantMessage("Recorded.");
   });
-  await f.runtime.session.prompt("继续执行后续验收。");
+  await f.runtime.session.prompt("\u7ee7\u7eed\u6267\u884c\u540e\u7eed\u9a8c\u6536\u3002");
   assert.equal(project(SessionManager.open(file).buildContextEntries()).memory.slots[0]?.text, body);
-  const updated = body + "\n\n验证仍待完成，不能省略否定。";
+  const updated = body + "\n\n\u9a8c\u8bc1\u4ecd\u5f85\u5b8c\u6210\uff0c\u4e0d\u80fd\u7701\u7565\u5426\u5b9a\u3002";
   const view = captured.memory().read(captured.ctx());
   const edited = captured.memory().patch(captured.ctx(), { expectedRevision: view.revision, update: [{ id: view.memory.slots[0]!.id, text: updated }] });
   assert(edited.ok, JSON.stringify(edited));

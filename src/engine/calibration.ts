@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { applyToolResultCleanup } from "./cleanup.js";
 import type { ActiveEntry, MaintenanceCalibrationRecord, MaintenanceCandidate, MaintenanceInput, MaintenanceResult, Omission, ProviderOverflow } from "./types.js";
-import { mainPlanningEstimate, messagePlanningEstimate, usableAssistantUsageTokens } from "./accounting.js";
+import { extractionOutputPlan, mainPlanningEstimate, messagePlanningEstimate, usableAssistantUsageTokens } from "./accounting.js";
 import { integer, nonempty, record } from "./validation.js";
 
 type Snapshot = Omit<MaintenanceInput, "signal" | "binding" | "eligibleKeptEntryIds">;
@@ -12,28 +12,46 @@ function digest(value: unknown): string {
     ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item)).digest("hex");
 }
 export function hasEquivalentCalibrationRecord(existing: readonly unknown[], candidate: MaintenanceCalibrationRecord): boolean {
-  const fields = ["provider", "api", "modelId", "sourceDigest", "limitsDigest", "contextDigest", "headTailChars", "providerOverflow", "measurement"] as const;
+  const fields = ["provider", "api", "modelId", "extraction", "refusal", "sourceDigest", "limitsDigest", "contextDigest", "headTailChars", "providerOverflow", "measurement"] as const;
   return existing.some(value => valid(value) && fields.every(key => digest(value[key] ?? null) === digest(candidate[key] ?? null)));
 }
-function limitsDigest(input: Snapshot): string {
-  const { toolResults: _mode, headTailChars: _chars, ...extraction } = input.config.extraction;
-  return digest({ contextWindow: input.model.contextWindow, maxTokens: input.model.maxTokens, extraction, imageTokens: input.config.imageTokens });
+export type RefusalShape = NonNullable<MaintenanceCalibrationRecord["refusal"]>;
+export function extractionExecution(input: Pick<MaintenanceInput, "model" | "config" | "extraction">): NonNullable<MaintenanceInput["extraction"]> {
+  return input.extraction ?? { model: input.model, budget: input.config.extraction };
+}
+function sameExecutionModel(left: MaintenanceInput["model"], right: MaintenanceInput["model"]): boolean {
+  return left.provider === right.provider && left.id === right.id && left.api === right.api && left.baseUrl === right.baseUrl;
+}
+export function retiringToolChars(headTailChars: number): number {
+  return Math.max(1000, headTailChars);
+}
+export function candidateDigest(candidates: readonly unknown[]): string | null {
+  return candidates.length ? digest(candidates) : null;
+}
+function limitsDigest(input: Snapshot, legacy = false): string {
+  const { model, budget } = extractionExecution(input);
+  const { toolResults: _mode, headTailChars: _chars, ...extraction } = budget;
+  return digest({ contextWindow: model.contextWindow, maxTokens: model.maxTokens, extraction, imageTokens: input.config.imageTokens,
+    ...(legacy ? {} : { baseUrl: model.baseUrl }) });
 }
 export function effectiveExtractionSource(input: Snapshot): ActiveEntry[] {
   return input.config.toolResultCleanup !== false && input.priorCleanup?.length
     ? applyToolResultCleanup(input.active, input.priorCleanup) : input.active;
 }
 function contextDigest(input: Snapshot, source: readonly ActiveEntry[]): string {
-  const { toolResults: _mode, headTailChars: _chars, ...extraction } = input.config.extraction;
-  // Cleanup eligibility and B/K placement can grow with a legal source append.
-  // Neither changes the cleaned source prefix; including them would cause a blind full resend.
-  // Older refusal digests no longer match this binding, but measurements retain their v1 authority.
-  return digest({ source, baseUrl: input.model.baseUrl, thinking: input.thinking,
-    fixed: { systemPrompt: input.fixed.systemPrompt, tools: input.fixed.tools }, memory: input.memory, policy: input.policy,
-    config: { ...input.config, extraction }, ...(input.target ? { target: input.target } : {}) });
+  const { model, budget } = extractionExecution(input);
+  // Placement and advertised metadata are bound separately for each refusal.
+  return digest({ source, baseUrl: model.baseUrl, thinking: input.thinking,
+    fixed: input.fixed, memory: input.memory, policy: input.policy, slotProvenance: input.slotProvenance,
+    hardMemoryLimit: input.config.memory.hardMaxTokens, uncapped: extractionOutputPlan(model, budget).uncapped });
 }
 const ids = (value: unknown): value is string[] => Array.isArray(value) && value.length > 0 && value.every(nonempty) && new Set(value).size === value.length;
 const hash = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+function validRefusal(value: unknown): value is RefusalShape {
+  return record(value) && (value.stage === "full" || value.stage === "stage1" || value.stage === "stage2") &&
+    integer(value.cut) && (value.candidateDigest === null || hash(value.candidateDigest)) &&
+    (value.promptDigest === undefined || hash(value.promptDigest));
+}
 function valid(value: unknown): value is MaintenanceCalibrationRecord {
   if (!record(value) || value.version !== 1 || !nonempty(value.provider) || !nonempty(value.api) || !nonempty(value.modelId) ||
       !ids(value.sourceEntryIds) || !hash(value.sourceDigest) || !hash(value.limitsDigest)) return false;
@@ -45,46 +63,47 @@ function valid(value: unknown): value is MaintenanceCalibrationRecord {
       !integer(overflow.extractionInputLimit, 1) || !integer(overflow.outputReserveTokens, 1) ||
       (overflow.reportedInputTokens !== null && !integer(overflow.reportedInputTokens)) ||
       (overflow.errorMessage !== undefined && typeof overflow.errorMessage !== "string"))) return false;
+  if (value.refusal !== undefined && (!validRefusal(value.refusal) || value.refusal.cut >= value.sourceEntryIds.length || overflow === undefined)) return false;
   if (measurement !== undefined && (!record(measurement) || !ids(measurement.sourceEntryIds) || !integer(measurement.estimatedInputTokens) ||
       !integer(measurement.actualInputTokens, 1) || !integer(measurement.undercountTokens) ||
       measurement.undercountTokens !== Math.max(0, measurement.actualInputTokens - measurement.estimatedInputTokens))) return false;
   return overflow !== undefined || measurement !== undefined;
 }
 
-/** Chronological selected-branch records in, at most three latest applicable records out.
- * Keep full/reduced refusals and measurement independently: an unknown-usage refusal must not erase either predecessor. */
+/** Retain the latest measurement and the latest refusal per applicable shape. */
 export function selectMaintenanceCalibration(input: Snapshot, records: readonly unknown[] = input.calibration ?? []): MaintenanceCalibrationRecord[] {
+  if (!records.length) return [];
+  const { model, budget } = extractionExecution(input);
   const limits = limitsDigest(input);
-  let effective: readonly ActiveEntry[] | undefined;
-  const contexts = new Map<number, string>();
-  let full: MaintenanceCalibrationRecord | undefined, reduced: MaintenanceCalibrationRecord | undefined, measured: MaintenanceCalibrationRecord | undefined;
-  // Digests are per prefix, not leaf ID. Appending state or later delivered D leaves the old prefix applicable.
+  const legacyLimits = sameExecutionModel(model, input.model) ? limitsDigest(input, true) : undefined;
+  const refusals = new Map<string, MaintenanceCalibrationRecord>();
+  let measured: MaintenanceCalibrationRecord | undefined, context: string | undefined;
   const prefixes = new Map<number, string>();
   for (const value of records) {
-    if (!valid(value) || value.provider !== input.model.provider || value.api !== input.model.api || value.modelId !== input.model.id || value.limitsDigest !== limits ||
+    if (!valid(value) || value.provider !== model.provider || value.api !== model.api || value.modelId !== model.id ||
+        (value.limitsDigest !== limits && value.limitsDigest !== legacyLimits) ||
         !value.sourceEntryIds.every((id, index) => input.active[index]?.entryId === id)) continue;
     const length = value.sourceEntryIds.length;
     let prefix = prefixes.get(length);
     if (!prefix) { prefix = digest(input.active.slice(0, length)); prefixes.set(length, prefix); }
     if (prefix !== value.sourceDigest) continue;
     if (value.measurement) measured = value;
-    if (!value.providerOverflow) continue;
-    let context = contexts.get(length);
-    if (!context) {
-      effective ??= effectiveExtractionSource(input);
-      context = contextDigest(input, effective.slice(0, length));
-      contexts.set(length, context);
-    }
+    const overflow = value.providerOverflow;
+    // Legacy refusals describe a transcript that could include historical thinking.
+    if (!overflow || !value.refusal || length !== input.active.length || value.limitsDigest !== limits) continue;
+    context ??= contextDigest(input, effectiveExtractionSource(input));
     if (value.contextDigest !== context) continue;
-    if (value.providerOverflow.mode === "full") full = value;
-    if (value.providerOverflow.mode === "reduced" && value.headTailChars === input.config.extraction.headTailChars) reduced = value;
+    const chars = value.refusal.stage === "stage1" ? retiringToolChars(budget.headTailChars) : budget.headTailChars;
+    if (overflow.mode === "reduced" && value.headTailChars !== chars) continue;
+    refusals.set(digest([value.refusal, overflow.extractionInputLimit, overflow.outputReserveTokens]), value);
   }
-  // Drop an inapplicable refusal from a still-applicable measurement record (and vice versa).
-  return [...new Set([full, reduced, measured])].filter((value): value is MaintenanceCalibrationRecord => value !== undefined)
+  const retained = new Set(refusals.values());
+  return [...new Set([...retained, measured])].filter((value): value is MaintenanceCalibrationRecord => value !== undefined)
     .sort((a, b) => records.indexOf(a) - records.indexOf(b)).map(value => {
-      const { providerOverflow, contextDigest: context, headTailChars, measurement, ...binding } = value;
+      const { providerOverflow, refusal, contextDigest: context, headTailChars, measurement, ...binding } = value;
       return { ...binding,
-        ...((value === full || value === reduced) && providerOverflow ? { providerOverflow, contextDigest: context!, ...(headTailChars === undefined ? {} : { headTailChars }) } : {}),
+        ...(retained.has(value) && providerOverflow && context ? { providerOverflow, contextDigest: context,
+          ...(refusal ? { refusal } : {}), ...(headTailChars === undefined ? {} : { headTailChars }) } : {}),
         ...(value === measured && measurement ? { measurement } : {}) };
     });
 }
@@ -98,6 +117,8 @@ export interface ActiveUsageObservation {
 
 /** Current-prefix provider usage bounds heuristic error without becoming persisted maintenance evidence. */
 export function activeUsageObservation(input: Snapshot, reducedSource?: readonly ActiveEntry[]): ActiveUsageObservation | undefined {
+  const { model } = extractionExecution(input);
+  if (!sameExecutionModel(model, input.model)) return;
   const eligible = input.eligibleUsageEntryIds === undefined ? undefined : new Set(input.eligibleUsageEntryIds);
   if (!eligible && input.active.some(entry => entry.outputUsageUnavailable)) return undefined;
   let latestPrefixTimestamp = Number.NEGATIVE_INFINITY;
@@ -106,7 +127,7 @@ export function activeUsageObservation(input: Snapshot, reducedSource?: readonly
     for (const [messageIndex, message] of entry.messages.entries()) {
       if (message.role === "assistant" && (!eligible || eligible.has(entry.entryId)) && !entry.outputUsageUnavailable &&
           message.timestamp >= latestPrefixTimestamp &&
-          message.model === input.model.id && message.provider === input.model.provider && message.api === input.model.api) {
+          message.model === model.id && message.provider === model.provider && message.api === model.api) {
         const usageTokens = usableAssistantUsageTokens(message);
         if (usageTokens !== undefined) anchor = { entryIndex, messageIndex, usageTokens };
       }
@@ -121,10 +142,10 @@ export function activeUsageObservation(input: Snapshot, reducedSource?: readonly
   const fullPrefix = prefixEntries(input.active);
   const fullPlan = mainPlanningEstimate(input.fixed, input.memory.slots,
     input.config.toolResultCleanup === false ? fullPrefix : applyToolResultCleanup(fullPrefix, input.priorCleanup ?? []),
-    input.model, input.config.imageTokens, input.config.main.extraInputTokens);
+    model, input.config.imageTokens, input.config.main.extraInputTokens);
   const anchorEntry = input.active[anchor.entryIndex]!;
   const anchorMessage = anchorEntry.messages[anchor.messageIndex]!;
-  const anchorPlan = messagePlanningEstimate(anchorMessage, input.model, input.config.imageTokens, anchorEntry.outputUsageUnavailable);
+  const anchorPlan = messagePlanningEstimate(anchorMessage, model, input.config.imageTokens, anchorEntry.outputUsageUnavailable);
   // Normalize only this anchor's encrypted-reasoning proxy; earlier forecast-only
   // response-output proxies cannot reduce observed visible-equivalent error.
   const visibleUsageTokens = Math.max(0, anchor.usageTokens - anchorPlan.additionalTokens);
@@ -133,18 +154,17 @@ export function activeUsageObservation(input: Snapshot, reducedSource?: readonly
   const undercountTokens = rawUndercount === 0 || fullPrefixTokens <= 0 || reducedSource === undefined
     ? rawUndercount
     : Math.ceil(rawUndercount * Math.min(1, mainPlanningEstimate(input.fixed, input.memory.slots, prefixEntries(reducedSource),
-      input.model, input.config.imageTokens, input.config.main.extraInputTokens).visibleTokens / fullPrefixTokens));
+      model, input.config.imageTokens, input.config.main.extraInputTokens).visibleTokens / fullPrefixTokens));
   return { entryIndex: anchor.entryIndex, messageIndex: anchor.messageIndex, rawUndercountTokens: rawUndercount, undercountTokens };
 }
 
 export function maintenanceFeedback(input: Snapshot, selectedSource?: readonly ActiveEntry[],
-  candidateExtractionTokens?: number, omissions?: readonly Omission[]) {
+  candidateExtractionTokens?: number, omissions?: readonly Omission[], selected = selectMaintenanceCalibration(input)) {
   // The current planner supplies exact omissions. Older callers (including the
   // historical benchmark adapter) supplied only the resulting source projection.
   const unreduced = omissions !== undefined ? omissions.length === 0
     : selectedSource === undefined || isDeepStrictEqual(selectedSource, effectiveExtractionSource(input));
   const reducedSource = unreduced ? undefined : selectedSource;
-  const selected = selectMaintenanceCalibration(input);
   const measuredRecord = selected.findLast(value => value.measurement);
   const measurement = measuredRecord?.measurement;
   const activeObs = activeUsageObservation(input, reducedSource);
@@ -162,26 +182,30 @@ export function maintenanceFeedback(input: Snapshot, selectedSource?: readonly A
       const survivingActive = input.active.filter(entry => measuredIds.has(entry.entryId));
       const survivingSelected = reducedSource.filter(entry => measuredIds.has(entry.entryId));
       if (survivingSelected.length > 0 && measurement.estimatedInputTokens > 0) {
+        const { model, budget } = extractionExecution(input);
         const candidateTokens = !rebound && survivingActive.length === measurement.sourceEntryIds.length &&
           input.active.length === measurement.sourceEntryIds.length && candidateExtractionTokens !== undefined
           ? candidateExtractionTokens
-          : mainPlanningEstimate(input.fixed, input.memory.slots, survivingSelected,
-            input.model, input.config.imageTokens, input.config.extraction.extraInputTokens).visibleTokens;
+          : mainPlanningEstimate(input.fixed, input.memory.slots, survivingSelected, model,
+            input.config.imageTokens, budget.extraInputTokens).visibleTokens;
         const ratio = Math.min(1, Math.max(0, candidateTokens) / measurement.estimatedInputTokens);
         maintenanceUndercountTokens = Math.ceil(measurement.undercountTokens * ratio);
       }
     }
   }
   const activeUndercountTokens = activeObs?.undercountTokens ?? 0;
-  return { full: selected.findLast(value => value.providerOverflow?.mode === "full")?.providerOverflow,
-    reduced: selected.findLast(value => value.providerOverflow?.mode === "reduced")?.providerOverflow,
+  return { refusals: selected.filter(value => value.providerOverflow),
     calibratedUndercountTokens: Math.max(maintenanceUndercountTokens, activeUndercountTokens),
     maintenanceUndercountTokens, rawMaintenanceUndercountTokens, activeUndercountTokens, measurement };
 }
 
-export function sameRejectedRequest(overflow: ProviderOverflow | undefined, active: readonly ActiveEntry[], resolved: { extractionInputLimit: number; outputTokens: number }): boolean {
+export function sameRejectedRequest(overflow: ProviderOverflow | undefined, active: readonly ActiveEntry[],
+  resolved: { extractionInputLimit: number; outputTokens: number }, shape?: RefusalShape, previous?: RefusalShape): boolean {
   return overflow !== undefined && overflow.sourceEntryIds.length === active.length &&
-    overflow.extractionInputLimit === resolved.extractionInputLimit && overflow.outputReserveTokens === resolved.outputTokens;
+    overflow.sourceEntryIds.every((id, index) => id === active[index]?.entryId) &&
+    overflow.extractionInputLimit === resolved.extractionInputLimit && overflow.outputReserveTokens === resolved.outputTokens &&
+    (shape === undefined || (previous !== undefined && shape.stage === previous.stage && shape.cut === previous.cut &&
+      shape.candidateDigest === previous.candidateDigest && shape.promptDigest === previous.promptDigest));
 }
 
 /** Failed attempts save evidence only. Successful native handoffs rebind the measured correction to original K,
@@ -192,9 +216,15 @@ export function maintenanceCalibrationRecord(input: Snapshot, result: Maintenanc
   const measurement = result.observations.maintenanceCalibration ?? (committed ? maintenanceFeedback(input).measurement : undefined);
   if (!providerOverflow && !measurement) return;
   const active = committed ? committed.kept : input.active;
-  return { version: 1, provider: input.model.provider, api: input.model.api, modelId: input.model.id,
+  const { model, budget } = extractionExecution(input);
+  const { provider, api, id: modelId } = model;
+  const { refusal: observedRefusal } = result.observations;
+  const refusal = validRefusal(observedRefusal) ? observedRefusal : undefined;
+  return { version: 1, provider, api, modelId,
+    ...(input.extraction ? { extraction: { provider, api, modelId, ...(input.thinking === undefined ? {} : { thinking: input.thinking }) } } : {}),
     sourceEntryIds: active.map(entry => entry.entryId), sourceDigest: digest(active), limitsDigest: limitsDigest(input),
     ...(providerOverflow ? { providerOverflow, contextDigest: contextDigest(input, effectiveExtractionSource(input)),
-      ...(providerOverflow.mode === "reduced" ? { headTailChars: input.config.extraction.headTailChars } : {}) } : {}),
+      ...(refusal ? { refusal } : {}),
+      ...(providerOverflow.mode === "reduced" ? { headTailChars: refusal?.stage === "stage1" ? retiringToolChars(budget.headTailChars) : budget.headTailChars } : {}) } : {}),
     ...(measurement ? { measurement } : {}) };
 }

@@ -58,7 +58,7 @@ Prefix/suffix here describe cache placement, not compaction's B/K split.
 
 | Entry point | Contract |
 | --- | --- |
-| Native Nunc maintenance | Reuse the current model, frozen sources, and extraction. Unchanged M permits lossless mechanical rules only. |
+| Native Nunc maintenance | Reuse the frozen sources and the resolved extraction route (current model by default). Unchanged M permits lossless mechanical rules only. |
 | Model `nunc_memory_patch` | Reuse enabled memory tools. `nunc_memory_read` returns candidate references and locating information, not duplicate bodies. The model proposes edits with the same patch. |
 | User UI edit or deletion | After confirmation and before commit, freeze the candidate M and sources. With eligible semantic candidates, use the current model at most once. Show saving state; cancelling the save prevents the commit. No candidates means no call. |
 
@@ -68,7 +68,7 @@ Enabling cleanup permits that additional UI call; disabling it removes the cost.
 
 ## 5. Content Rules
 
-Keep unlisted results by default. Preserve call arguments, associations, tool names, success/failure status, and message order; change only authorized bodies. Ordinary projection applies existing decisions but never starts cleanup. An unchanged manual patch is a no-op, not a cleanup-only commit. Compaction works only on the explicit candidate scope intersected with final retained entries, never B.
+Keep unlisted results by default. Preserve call arguments, associations, tool names, success/failure status, and message order; change only authorized bodies. Ordinary projection applies existing decisions but never starts cleanup. An unchanged manual patch is a no-op, not a cleanup-only commit. Compaction works only on the explicit candidate scope intersected with final retained entries, never B. Mechanical `deduplicate`, `compact_json`, and `clean_terminal` operate on complete eligible K bodies, not on the extraction excerpts or the semantic shortlist. They remain available when `includeCleanupCandidates === false`, including for K bodies shortened in the request. This does not change the original `candidate.kept` or remove complete eligible K bodies from the later direct `nunc_memory_patch` path.
 
 ### 5.1 Mechanical Transforms
 
@@ -119,6 +119,8 @@ These are boundary shapes, not a new registry. `messageIndex` is zero-based with
 - Check references, scope, completion, config, duplicates, action shape, and projected net savings. Keep originals when edits save no space or conflict within a batch; do not select an arbitrary winner.
 - Report item-level applied/skipped outcomes and reasons without blocking legal M on optional cleanup errors. Unparseable responses and invalid M still use their existing failure contract.
 - Use the existing patch add-key-to-slot-ID mapping; no second identity scheme.
+
+The shared `eligibleSemanticCandidates` filter accepts scoped, text-only tool results with no recorded omission and a UTF-16 `textLength` strictly greater than `Math.max(formatOmitMarker(ref).length, 256)`. Compaction takes the largest 24 by descending length, breaks size ties by branch order, and emits the shortlist in chronological branch order. F7 and `nunc_memory_read` apply the same eligibility criteria without the 24-item cap. The extraction request's `semanticCandidateScope` authorizes only the advertised references; it is `[]` when the optional `cleanupCandidates` tail is dropped. This is independent of the full-K mechanical scope and the candidate scope evaluated by direct `nunc_memory_patch`.
 
 Optional `nunc_memory_read.originals: ToolResultRef[]` returns available active originals or explicit missing/error details on the selected path when memory tools are enabled. Without the field, normal memory reads still work. On-disk existence guarantees neither tool exposure nor active source availability. Do not auto-enable tools or read retired B through this field. Candidate lists carry exact refs, tool names, locations and sizes, not repeated bodies. The read revision binds candidates; stale candidates cannot commit on another branch.
 

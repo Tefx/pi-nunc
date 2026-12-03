@@ -2,10 +2,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { rm, writeFile } from "node:fs/promises";
 import { setImmediate as flush } from "node:timers/promises";
-import { createAssistantMessageEventStream, fauxAssistantMessage, type AssistantMessage } from "@earendil-works/pi-ai";
+import { createAssistantMessageEventStream, fauxAssistantMessage, fauxProvider, type AssistantMessage } from "@earendil-works/pi-ai";
 import { ModelRegistry, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { MAINTENANCE_CALIBRATION_TYPE, eligibleUsageEntryIds, MANUAL_MEMORY_TYPE, project } from "../../src/pi/projection.js";
-import { requestTokens } from "../../src/engine/accounting.js";
+import { mainPlanningEstimate, requestTokens } from "../../src/engine/accounting.js";
 import { contextSurface, type ContextSurface } from "../../src/pi/context.js";
 import { maintenanceLines } from "../../src/ui/status.js";
 import type { MaintenanceCalibrationRecord } from "../../src/engine/types.js";
@@ -163,8 +163,8 @@ test("native explicit full is zero-dispatch after refusal; changing only mode to
   assert.equal(f.calls.length, 2); assert.equal(f.events.at(-1)!.result.observations.omissions.length, 1); assert.equal(checkpoints(f).length, 1);
 });
 
-test("full and reduced refusal state survives a new no-config runtime; repeated identical reduced input stays zero-send while a legal extension is reduced once", async t => {
-  const f = await fixture({ configFlag: false }); t.after(() => f.close()); const { before } = seed(f);
+test("full and reduced refusals survive restart for the same shape but do not force reduction on a source extension", async t => {
+  const f = await fixture({ configFlag: false }); t.after(() => f.close()); const { before, body } = seed(f);
   f.respond(rejection);
   await assert.rejects(f.runtime.session.compact(), /cancel/i);
   await assert.rejects(f.runtime.session.compact(), /cancel/i);
@@ -187,7 +187,10 @@ test("full and reduced refusal state survives a new no-config runtime; repeated 
   f.respond(memoryPatch);
   await f.runtime.session.compact();
   assert.equal(f.calls.length, 3); assert.equal(f.events.at(-1)!.result.observations.requests, 1);
-  assert.equal(f.events.at(-1)!.result.observations.omissions.length, 1, "older full evidence still forces reduction after the latest reduced refusal");
+  const source = sourceRecords(f.calls.at(-1)!).find(row => row.entryId === body);
+  assert.equal(source?.region, "K", "the extended source keeps the long result outside the Stage 1 retiring span");
+  assert.deepEqual(source?.messages[0]?.content, before.active.find(entry => entry.entryId === body)?.messages[0]?.content);
+  assert.deepEqual(f.events.at(-1)!.result.observations.omissions, []);
   assert.equal(checkpoints(f).length, 1);
 });
 
@@ -205,7 +208,14 @@ for (const change of ["selected-branch", "same-id-content-edit", "model"] as con
   if (change === "model") await f.runtime.session.setModel(f.faux.getModel("small")!);
   f.respond(memoryPatch);
   await f.runtime.session.compact();
-  assert.equal(f.calls.length, 2); assert.equal(f.events.at(-1)!.result.observations.requests, 1); assert.deepEqual(f.events.at(-1)!.result.observations.omissions, []);
+  assert.equal(f.calls.length, 2); assert.equal(f.events.at(-1)!.result.observations.requests, 1);
+  const result = f.events.at(-1)!.result;
+  assert.equal(result.observations.providerOverflow, undefined);
+  if (change === "model") {
+    const bodySource = sourceRecords(f.calls.at(-1)!).find(row => row.entryId === body);
+    assert.equal(bodySource?.region, "B", "the smaller session model moves the tool body into Stage 1's retiring span");
+    assert.deepEqual(result.observations.omissions.map(row => [row.entryId, row.headChars, row.tailChars]), [[body, 1000, 1000]]);
+  } else assert.deepEqual(result.observations.omissions, []);
 });
 
 for (const error of ["429 token limit exceeded", "ECONNRESET: connection closed"]) test(`native ${error} records no context refusal`, async t => {
@@ -251,11 +261,12 @@ test("native cancellation wins over a late provider refusal and does not poison 
 
 test("measured maintenance undercount survives successful checkpoint/restart, remains additive and never borrows a large main usage", async t => {
   let ctx!: ExtensionContext, view!: ContextSurface;
-  const f = await fixture({ configFlag: false, extras: [{ name: "calibration-context-view", factory(pi) {
+  const f = await fixture({ configFlag: false, tools: [], extras: [{ name: "calibration-context-view", factory(pi) {
     view = contextSurface(pi)!;
     pi.on("session_start", (_e, context) => { ctx = context; });
   } }] }); t.after(() => f.close()); seed(f);
   let raw = 0, main = 0;
+  let sentSource: ReturnType<typeof sourceRecords> = [];
   const delta = 1700;
   function stream(message: AssistantMessage) {
     const events = createAssistantMessageEventStream();
@@ -267,6 +278,7 @@ test("measured maintenance undercount survives successful checkpoint/restart, re
     stream(model, context, options) {
       raw++;
       assert.equal(options?.maxRetries, 0);
+      sentSource = sourceRecords(context);
       const estimated = requestTokens(context);
       const message = { ...memoryPatch(context), api: model.api, provider: model.provider, model: model.id };
       message.usage = { ...message.usage, input: estimated + delta - 200, cacheRead: 125, cacheWrite: 75, output: 40, totalTokens: estimated + delta + 40 };
@@ -291,18 +303,43 @@ test("measured maintenance undercount survives successful checkpoint/restart, re
   const retained = project(f.runtime.session.sessionManager.buildContextEntries()).active;
   assert(retained.some(entry => entry.messages.some(message => message.role === "assistant" && message.usage.totalTokens === 41340)), "large pre-checkpoint usage remains in K");
   await rm(f.configFile); await f.reopenWithoutConfig();
-  f.runtime.session.sessionManager.appendMessage({ role: "user", content: "New delivered source after restart, without fresh assistant usage.", timestamp: Date.now() });
+  const reopened = (checkpoints(f).at(-1)!.details as { maintenanceCalibration: MaintenanceCalibrationRecord }).maintenanceCalibration;
+  const { measurement } = saved;
+  assert(measurement);
+  assert.deepEqual(reopened.measurement, measurement);
+  const manager = f.runtime.session.sessionManager;
+  manager.appendMessage({ role: "user", content: "New delivered source after restart, without fresh assistant usage.", timestamp: Date.now() });
+  const before = project(manager.buildContextEntries());
   await f.runtime.session.compact();
   const next = f.events.at(-1)!.result;
   assert(next.ok, next.ok ? "" : next.message);
   assert.equal(raw, 2); assert.equal(main, 1);
-  assert.equal(next.observations.accounting!.calibratedUndercountTokens, delta);
-  assert.equal(next.observations.accounting!.extractionPlanningTokens, next.observations.accounting!.extractionTokens + delta);
+  assert.equal(next.observations.omissions.length, 1, "the new Stage 1 cut shortens the measured prefix");
+  const [omission] = next.observations.omissions;
+  assert(omission && measurement.sourceEntryIds.includes(omission.entryId));
+  const sent = sentSource.find(entry => entry.entryId === omission.entryId);
+  assert.equal(sent?.region, "B", "Stage 1 reduces retiring evidence only");
+  const reduced = sent?.messages[omission.messageIndex];
+  assert(reduced?.role === "toolResult");
+  const reducedBlock = reduced.content[omission.blockIndex];
+  assert(reducedBlock?.type === "text");
+  const survivingSelected = before.active.filter(entry => measurement.sourceEntryIds.includes(entry.entryId));
+  const source = survivingSelected.find(entry => entry.entryId === omission.entryId)?.messages[omission.messageIndex];
+  assert(source?.role === "toolResult");
+  source.content[omission.blockIndex] = reducedBlock;
+  const lastMaintenance = view.read(ctx).lastMaintenance!;
+  assert.equal(lastMaintenance.before.tools.count, 0);
+  const survivingTokens = mainPlanningEstimate({ systemPrompt: lastMaintenance.before.system.text, tools: [] },
+    before.memory.slots, survivingSelected, f.faux.getModel()).visibleTokens;
+  const rebound = Math.ceil(measurement.undercountTokens * survivingTokens / measurement.estimatedInputTokens);
+  assert(rebound > 0 && rebound < delta, `Stage 1 must reduce the ${delta}-token correction; got ${rebound}`);
+  assert.equal(next.observations.accounting!.calibratedUndercountTokens, rebound);
+  assert.equal(next.observations.accounting!.extractionPlanningTokens, next.observations.accounting!.extractionTokens + rebound);
   assert.deepEqual(next.observations.accounting!.extractionUncertainties, ["maintenance-usage-undercount"]);
   assert.equal(next.observations.maintenanceCalibration?.undercountTokens, delta, "the previous delta is not deducted from its own raw baseline");
   assert.notEqual(next.observations.maintenanceCalibration?.actualInputTokens, 41300, "main context usage never enters maintenance calibration");
-  const lines = maintenanceLines(view.read(ctx).lastMaintenance).join("\n");
-  assert.match(lines, /Maintenance calibration: \+1,700 → planned [\d,]+ \(prior maintenance usage; uncertain\)/);
+  const lines = maintenanceLines(lastMaintenance).join("\n");
+  assert(lines.includes(`Maintenance calibration: +${rebound.toLocaleString("en-US")} → planned ${next.observations.accounting!.extractionPlanningTokens!.toLocaleString("en-US")} (prior maintenance usage; uncertain)`));
   await f.runtime.session.prompt("Continue with a post-checkpoint main request.");
   assert.equal(main, 2);
   await f.runtime.session.compact();
@@ -314,7 +351,48 @@ test("measured maintenance undercount survives successful checkpoint/restart, re
   const persisted = (checkpoints(f).at(-1)!.details as { maintenanceCalibration: MaintenanceCalibrationRecord }).maintenanceCalibration;
   assert.equal(persisted.measurement?.undercountTokens, delta, "post-checkpoint main usage never replaces persisted maintenance evidence");
   assert.notEqual(persisted.measurement?.actualInputTokens, 41300);
-  t.diagnostic(`successful checkpoint/restart: maintenance raw sends=${raw}, main sends=${main}, measured/additive correction=${delta}`);
+  t.diagnostic(`successful checkpoint/restart: maintenance raw sends=${raw}, main sends=${main}, measured correction=${delta}, rebound correction=${rebound}`);
+});
+
+test("Role B calibration uses inherited thinking and never borrows main or another extraction model's usage", async t => {
+  const f = await fixture({ config: { extraction: { model: "acme/extract", outputTokens: 4096 } } });
+  t.after(() => f.close());
+  const registry = new ModelRegistry(f.modelRuntime);
+  const b = fauxProvider({ provider: "acme", api: "openai-completions", models: ["extract", "other"].map(id =>
+    ({ id, contextWindow: 60000, maxTokens: 4096, reasoning: true })) });
+  const calls: { id: string; effort: unknown }[] = [];
+  registry.registerProvider({ ...b.provider, stream(model, context, options) {
+    calls.push({ id: model.id, effort: options && "reasoningEffort" in options ? options.reasoningEffort : undefined });
+    const message = { ...memoryPatch(context), api: model.api, provider: model.provider, model: model.id };
+    const input = requestTokens(context) + 1500;
+    message.usage = { ...message.usage, input, cacheRead: 0, cacheWrite: 0, output: 40, totalTokens: input + 40 };
+    const stream = createAssistantMessageEventStream();
+    stream.push({ type: "done", reason: "stop", message }); stream.end(message); return stream;
+  } });
+  f.runtime.session.setThinkingLevel("medium");
+  seed(f);
+  const manager = f.runtime.session.sessionManager;
+  manager.appendMessage({ ...answer({}, f.faux.getModel()), timestamp: Date.now(),
+    usage: { ...answer().usage, input: 58000, output: 40, cacheRead: 0, cacheWrite: 0, totalTokens: 58040 } });
+  f.runtime.session.agent.state.messages = manager.buildSessionContext().messages;
+  await f.runtime.session.compact();
+  const first = f.events.at(-1)!.result;
+  assert(first.ok);
+  assert.equal(first.observations.accounting?.calibratedUndercountTokens, 0);
+  assert.equal(first.observations.maintenanceCalibration?.undercountTokens, 1500);
+  const saved = checkpoints(f).at(-1)?.details as { maintenanceCalibration: MaintenanceCalibrationRecord };
+  assert.deepEqual(saved.maintenanceCalibration.extraction, {
+    provider: "acme", modelId: "extract", api: "openai-completions", thinking: "medium",
+  });
+  await writeFile(f.configFile, JSON.stringify({ ...f.config, extraction: { ...f.config.extraction, model: "acme/other" } }));
+  manager.appendMessage({ role: "user", content: "Extend the same saved prefix with a new request.", timestamp: Date.now() });
+  await f.runtime.session.compact();
+  const second = f.events.at(-1)!.result;
+  assert(second.ok);
+  assert.deepEqual(calls, [{ id: "extract", effort: "medium" }, { id: "other", effort: "medium" }]);
+  assert.equal(second.observations.accounting?.calibratedUndercountTokens, 0, "Role B identity change cannot inherit the prior binding");
+  assert.equal(second.observations.maintenanceCalibration?.undercountTokens, 1500);
+  assert.equal(f.calls.length, 0);
 });
 
 test("equivalent cancelled calibration preserves the selected leaf across retries and restart", async t => {

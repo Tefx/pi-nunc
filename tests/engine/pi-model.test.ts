@@ -215,6 +215,12 @@ test("maintenance native thinking serializes Anthropic adaptive/budget and Googl
       const applied = payloadThinking(captured);
       assert(level === "off" ? applied === "off" || applied === 0 : typeof applied === "number" ? applied > 0 : applied === level, `${model.api}/${model.id}: ${String(applied)}`);
     }
+    if (model.id.includes("2.5-pro")) {
+      captured = undefined;
+      await piComplete(registry, "low")({ model, context: { messages: [{ role: "user", content: "Offline serialization", timestamp: 1 }] },
+        outputTokens: 2048, signal: new AbortController().signal });
+      assert.equal(payloadThinking(captured), 1024);
+    }
     if (model.id.includes("2.5-pro") || model === models[1]) {
       captured = undefined;
       await assert.rejects(async () => piComplete(registry, "low")({ model, context: { messages: [] }, outputTokens: 1024, signal: new AbortController().signal }), /thinkingBudget/);
@@ -260,7 +266,31 @@ test("loader-safe maintenance thinking translation matches native SDK mappings a
   assert(legacyGoogle);
   const mappedLegacy = { ...legacyGoogle, thinkingLevelMap: { ...legacyGoogle.thinkingLevelMap, low: "XHIGH" } };
   assert.deepEqual(maintenanceThinkingOptions(mappedLegacy, "low", 32769).thinking, { enabled: true, budgetTokens: 32768 });
-  assert.throws(() => maintenanceThinkingOptions(mappedLegacy, "low", 32768), /thinkingBudget.*below maxOutputTokens/);
+  assert.throws(() => maintenanceThinkingOptions(mappedLegacy, "low", 32768, "explicit"), /thinkingBudget.*below maxOutputTokens/);
+  assert.deepEqual(maintenanceThinkingOptions(mappedLegacy, "low", 32768).thinking, { enabled: true, budgetTokens: 31744 });
+});
+
+test("explicit maintenance thinking rejects unsupported levels, raw APIs and mandatory-budget off", async () => {
+  const { model, signal } = await input();
+  const pro = { ...model, api: "google-generative-ai" as const, id: "gemini-2.5-pro", reasoning: true };
+  const flash = { ...pro, api: "google-vertex" as const, id: "gemini-2.5-flash" };
+  assert.throws(() => maintenanceThinkingOptions(pro, "off", 4096, "explicit"), { code: "CONFIG", message: /positive thinking budget/ });
+  assert.deepEqual(maintenanceThinkingOptions(pro, undefined, 4096), {});
+  assert.deepEqual(maintenanceThinkingOptions(flash, "off", 4096, "explicit"), { thinking: { enabled: false } });
+  assert.throws(() => maintenanceThinkingOptions(flash, "max", 4096, "explicit"), { code: "CONFIG", message: /unsupported/ });
+  assert.deepEqual(maintenanceThinkingOptions(flash, "low", 4096, "explicit"), { thinking: { enabled: true, budgetTokens: 2048 } });
+  for (const legacy of [pro, flash]) {
+    assert.deepEqual(maintenanceThinkingOptions(legacy, "low", 2048), { thinking: { enabled: true, budgetTokens: 1024 } });
+    assert.throws(() => maintenanceThinkingOptions(legacy, "low", 2047), { code: "CONFIG", message: /at least 2048/ });
+  }
+  for (const api of ["mistral", "bedrock-converse-stream"] as const) {
+    const unsupported = { ...model, api, reasoning: true };
+    assert.deepEqual(maintenanceThinkingOptions(unsupported, "low", 4096), {});
+    assert.throws(() => maintenanceThinkingOptions(unsupported, "low", 4096, "explicit"), { code: "CONFIG", message: /unsupported by raw API/ });
+  }
+  await assert.rejects(async () => piComplete({ complete: async () => assert.fail("explicit off cannot dispatch") }, "off", "explicit")({
+    model: pro, context: { messages: [] }, outputTokens: 4096, signal,
+  }), { code: "CONFIG", message: /positive thinking budget/ });
 });
 
 test("subscription billing does not dictate native output-cap planning", async () => {

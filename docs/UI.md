@@ -15,7 +15,7 @@ This contract follows the session, source, original-body, capacity, and Pi owner
 
 ## 1. User Capabilities and Commands
 
-The overlay has two tabs, Slots and Context. Browsing, searching, and read-only reports do not call a model. A confirmed edit or deletion can use one current-model cleanup decision under §5.4; it does not trigger compaction or send a user message. `/nunc status` and the old short report are retired, not aliases.
+The overlay has two tabs, Slots and Context. Browsing, searching, and read-only reports do not call a model. A confirmed edit or deletion can use one cleanup decision using the effective extraction selection under §5.4; it does not trigger compaction or send a user message. `/nunc status` and the old short report are retired, not aliases.
 
 | Command | Behavior |
 | --- | --- |
@@ -137,9 +137,15 @@ Follow [ENGINE.md](ENGINE.md) for accounting:
 - Provider usage belongs to the matched request. Cached tokens count toward occupancy; missing/unreported is not zero. Usage is not a billing receipt.
 - Distinguish model window, input plan, H, M budget, output planning reserve, and actual cap. Preserve `nativeOutputReserve` and Pi output/thinking. A Nunc estimate and native clamped cap jointly promise no exact fit.
 - Automatic capped extraction uses a `min(8192, model.maxTokens)` initial planning floor, subject to the effective output capability. An uncapped native route has no wire cap, even when there is a planning reserve; authorization still covers the full native capability.
-- Trigger headroom advice and input/output plan overruns remain visible. `normalExtractionAtTrigger` is advisory, not a veto of fitting manual/overflow maintenance. UI does not change H or settings.
+- Trigger headroom advice and input/output plan overruns remain visible. `normalExtractionAtTrigger` is advisory, not a veto of fitting manual/overflow maintenance. If `suggestedReserveTokens` is `undefined`, show insufficient headroom without a numeric reserve recommendation; a workable reserve may not exist for this model pair. The UI does not change H or settings.
 
-Current Budget and the text report use the same `ContextSurface` fields: model window, H, main admission, memory/input plan, maintenance input plan, M occupancy, output reserves/caps, and safety. Unknown, no model, uncapped (`none`), and known zero are distinct. Last maintenance shows observed `stopReason` or unknown, separately from engine and native save. `LastMaintenanceContext.accounting` shows organizing target/reserve/explicit hard max, output plan/wire cap, full-to-selected input, frozen `extractionInputLimit`, trigger advice, and input/output plan overruns. Reported output includes reasoning and JSON framing. Preserve model/time/scope and distinguish a candidate from a native `saved`, `pending`, or `failed` outcome. Reports never record themselves as diagnostics.
+`/nunc details` and the F7 `Context` tab use the same `ContextSurface` fields and keep model roles distinct in `CurrentContext` and `LastMaintenanceContext`:
+
+- **Role A — main session:** `model`, model window, Pi trigger H, main admission, ordinary M/K planning and post-compaction runway. These belong to the main session, not the extraction provider.
+- **Role B — extraction:** Configured/effective `extractionModel` and `extractionThinking`, with extraction input limit, output reserve/cap and associated status. Attribute measured usage and extraction errors to this role. An `extractionError` makes the affected Role B budget/status unavailable; it must not hide valid Role A metrics, M occupancy, or the current projection.
+- **Role C — optional target:** `target` in a targeted maintenance observation describes the destination model and projected fit. It is neither a dispatched request nor a change to the current model. The frozen record retains the identities from the attempt; the Current view describes current settings.
+
+Unknown, no model, uncapped (`none`), and known zero are distinct. Last maintenance shows observed `stopReason` or unknown, separately from engine and native save. `LastMaintenanceContext.accounting` shows organizing target/reserve/explicit hard max, output plan/wire cap, full-to-selected input, frozen `extractionInputLimit`, trigger advice, and input/output plan overruns. Reported output includes reasoning and JSON framing. Preserve model/time/scope and distinguish a candidate from a native `saved`, `pending`, or `failed` outcome. Reports never record themselves as diagnostics.
 
 ## 5. Manual Memory Commits and Compatibility
 
@@ -182,7 +188,7 @@ This is the trade-off for immediate saves without requiring a model. Historicall
 
 Pi `nunc.toolResultCleanup` defaults on, independent of `memoryTools`. Turning it off restores active original bodies, which may increase the next request beyond capacity. Context and details distinguish the setting, saved decisions, effective projection, candidates, and reasons decisions cannot apply. `nunc_memory_read` can recover active originals by `originals` reference without running the tool again.
 
-After confirming an edit/deletion, eligible semantic candidates can trigger one current-model decision with the saving indicator. Escape cancels the whole save and keeps the draft. The cleanup-only response must have empty add/update/remove: even a nonempty update with identical text is invalid. A model failure, out-of-scope edit, timeout, or missing credentials still saves valid user-selected M with cleanup skipped and a notice. Session, path, model, settings, or revision changes refuse a stale commit and require review of the draft. Do not replay an unconfirmed native write. Pi keeps original results; after unloading Nunc, the larger raw request may not fit.
+After confirming an edit/deletion, eligible semantic candidates can trigger one decision on the effective extraction model with the saving indicator. The F7 `prepareSave` result forwards the exact advertised `semanticCandidateScope` with the model edits to the save path so validation cannot grant edits outside that scope. Escape cancels the whole save and keeps the draft. The cleanup-only response must have empty add/update/remove: even a nonempty update with identical text is invalid. An extraction configuration, authentication, execution or timeout failure still saves valid user-selected M, skipping model-dependent cleanup and showing a warning; an out-of-scope edit is not applied. Session, path, model, settings, or revision changes refuse a stale commit and require review of the draft. Do not replay an unconfirmed native write. Pi keeps original results; after unloading Nunc, the larger raw request may not fit.
 
 ## 6. Implementation Boundaries
 
@@ -212,7 +218,7 @@ Verify:
 - Native completion of `details`, `compact-for`, and fully qualified registry IDs; `status` remains unknown. Non-TUI bare `/nunc` and `/nunc details` give the same report with no read-only model/compaction/write effects. Manual saves produce only the expected record. TUI covers commands, Diagnostics navigation, and short layout.
 - A first new request after save has the only effective M; K, queues, main draft, and in-flight requests do not change. Cover reload, restart, new, branch/resume, and later compaction without resurrection of prior revisions.
 - Freeze-to-native-commit races, revisions, changing model and budget, shrinking over-limit M, invalid empty text, cancellation, append errors, and retained drafts. Candidate observation is not a save receipt.
-- Affected native provider, append, usage attribution, media, tools, capacity, and cancellation regressions, plus the applicable integrated test inventory. Historical test counts are not targets.
+- Role A/B/C attribution in Current and Last maintenance, extraction errors that leave valid main metrics visible, absent reserve advice, exact save-candidate scope and save-with-warning. Also check affected native provider, append, usage attribution, media, tools, capacity, and cancellation regressions, plus the applicable integrated test inventory. Historical test counts are not targets.
 
 Use actual stock Pi, synthetic sessions, and controlled services to prove mechanical behavior. Component/RPC checks do not replace stock TUI. Tracked source/tests/runners must not depend on other projects' absolute paths. Reuse relevant evidence; UI and doc edits do not by themselves warrant paid live reruns.
 

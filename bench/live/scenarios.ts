@@ -710,10 +710,9 @@ export function maintenanceResult(event: unknown): MaintenanceResult | undefined
 }
 /** Independent observer projection: compare task evidence, excluding native replay metadata. */
 export function semanticEvidence(message: Message): Record<string, unknown> {
-  const content = typeof message.content === "string" ? message.content : message.content.filter(b => b.type !== "thinking" || !b.redacted).map(block => {
+  const content = typeof message.content === "string" ? message.content : message.content.filter(b => b.type !== "thinking").map(block => {
     if (block.type === "text") return { type: block.type, text: block.text };
-    if (block.type === "thinking") return { type: block.type, thinking: block.thinking };
-    if (block.type === "toolCall") return { type: block.type, id: block.id, name: block.name, arguments: block.arguments, ...(block.namespace === undefined ? {} : { namespace: block.namespace }) };
+    if (block.type === "toolCall") return { type: block.type, id: block.id, name: block.name, arguments: block.arguments, ...(block.namespace === undefined ? {} : { namespace: block.namespace }), ...(block.argumentsError === undefined ? {} : { argumentsError: block.argumentsError }) };
     return block;
   });
   return { role: message.role, ...(message.role === "toolResult" ? { toolCallId: message.toolCallId, toolName: message.toolName, isError: message.isError } : {}), ...(message.role === "assistant" ? { stopReason: message.stopReason } : {}), content };
@@ -733,7 +732,7 @@ export function checkFullExtraction(beforeActive: SessionEntry[], context: Conte
   // B/K follows the same effective context-edit and saved-cleanup view as extraction.
   const slots = projected.memory.slots;
   const memory = records.filter(r => r.source === "F/M");
-  return { check: "actual full extraction contains all Pi-visible source messages and saved M without loss", status: expected.length > 0 && isDeepStrictEqual(actual, expected.map(e => ({ ...e, messages: e.messages.map(semanticEvidence) }))) && memory.length === 1 && isDeepStrictEqual(memory[0]?.M, slots) ? "PROVEN" : "UNPROVEN" };
+  return { check: "actual full extraction preserves visible source evidence and saved M, excluding historical thinking", status: expected.length > 0 && isDeepStrictEqual(actual, expected.map(e => ({ ...e, messages: e.messages.map(semanticEvidence) }))) && memory.length === 1 && isDeepStrictEqual(memory[0]?.M, slots) ? "PROVEN" : "UNPROVEN" };
 }
 export function checkRollover(before: SessionEntry[], after: SessionEntry[], persisted: SessionManager, result: MaintenanceResult | undefined, control: Control, turnEntries: Record<string, string[]>): CheckResult[] {
   const checks: CheckResult[] = [];

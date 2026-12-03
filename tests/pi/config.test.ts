@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { getCurrentSystemPrompt } from "@earendil-works/pi-ai";
 import { parseConfig, parseNuncSettings, engineConfig, loadSettingsManager, readConfig, resolveMemoryTools, resolveToolResultCleanup, validateNuncSettings } from "../../src/pi/config.js";
 import { model, user, assistant, tool } from "../engine/fixtures.js";
+import { extractionBudget, mergeSettingsConfig, resolveExtractionSelection } from "../../src/pi/index.js";
 import { chooseCut, inputLimit, memoryPlan } from "../../src/engine/accounting.js";
 import { legalCuts, validateConfig } from "../../src/engine/validation.js";
 import { fixture, memoryPatch, preparedSurface } from "./fixtures.js";
@@ -13,6 +14,105 @@ import { fixture, memoryPatch, preparedSurface } from "./fixtures.js";
 for (const config of [null, [], { unknown: 1 }, { policyFile: "" }, { memory: { fraction: 1 } }, { memory: { fraction: -1 } }, { memory: { maxTokens: 0 } }, { memory: { targetTokens: 0 } }, { memory: { targetTokens: -1 } }, { memory: { targetTokens: 1.5 } }, { rolling: { keepRecentFraction: 0 } }, { rolling: { keepRecentFraction: 1 } }, { rolling: { keepRecentFraction: -0.1 } }, { rolling: { keepRecentFraction: 1.5 } }, { rolling: { keepRecentFraction: "0.5" } }, { extraction: { toolResults: "never" } }, { extraction: { outputTokens: 1.5 } }, { budget: { inputLimit: -1 } }, { budget: { extraMainInputTokens: -1 } }]) {
   test(`invalid configuration rejected: ${JSON.stringify(config)}`, () => assert.throws(() => parseConfig(config)));
 }
+test("extraction settings merge by leaf and share CLI schema validation", async t => {
+  const cwd = await mkdtemp(join(tmpdir(), "nunc-extraction-config-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const globalNunc = { memory: { fraction: 0.2, targetTokens: 1000 }, rolling: { keepRecentFraction: 0.6, targetTokens: 700 },
+    extraction: { model: "openrouter/openai/gpt-6.2-sol", thinking: "low", headTailChars: 300 }, budget: { safetyTokens: 512, growthTokens: 300 } };
+  const projectNunc = { memory: { targetTokens: 500 }, rolling: { targetTokens: 400 },
+    extraction: { thinking: "medium", model: undefined }, budget: { growthTokens: 200 } };
+  const layers = { globalNunc, projectNunc, projectTrusted: true };
+  const combined = { memory: { fraction: 0.2, targetTokens: 500 }, rolling: { keepRecentFraction: 0.6, targetTokens: 400 },
+    extraction: { model: "openrouter/openai/gpt-6.2-sol", thinking: "medium", headTailChars: 300 }, budget: { safetyTokens: 512, growthTokens: 200 } };
+  assert.deepEqual(mergeSettingsConfig(parseNuncSettings(globalNunc), parseNuncSettings(projectNunc)), combined);
+  assert.deepEqual(readConfig(undefined, cwd, layers).config, combined);
+  assert.deepEqual(readConfig(undefined, cwd, { ...layers, projectTrusted: false }).config, globalNunc);
+  const cli = { extraction: { model: "other/model", thinking: "max" } };
+  const file = join(cwd, "nunc.json");
+  await writeFile(file, JSON.stringify(cli));
+  assert.deepEqual(readConfig("nunc.json", cwd, layers).config, cli);
+  for (const extraction of [{ model: "bare" }, { model: " /model" }, { model: "provider/ " }, { model: 4 }, { thinking: "extreme" }, { retiringHeadTailChars: 20 }]) {
+    await writeFile(file, JSON.stringify({ extraction }));
+    assert.throws(() => readConfig("nunc.json", cwd, layers), { code: "CONFIG" });
+    assert.throws(() => parseNuncSettings({ extraction }), { code: "CONFIG" });
+  }
+});
+
+test("extraction budget validates the execution model without borrowing main compaction settings", () => {
+  const main = { ...model, maxTokens: 4096 };
+  const execution = { ...main, provider: "other", id: "org/large", contextWindow: 20000, maxTokens: 12000 };
+  const config = parseConfig({ extraction: { model: " other / org/large ", outputTokens: 10000 },
+    budget: { safetyTokens: 512, extraMainInputTokens: 43, extraExtractionInputTokens: 29 } });
+  const settings = { reserveTokens: 36000, keepRecentTokens: 100 };
+  assert.equal(engineConfig(config, main, settings).main.outputTokens, 4096);
+  assert.throws(() => engineConfig({ ...config, extraction: { outputTokens: 10000 } }, main, settings), { code: "CONFIG" });
+  assert.throws(() => engineConfig(config, execution, settings), /reserveTokens/);
+  const budget = extractionBudget(config, execution, true);
+  assert.deepEqual(budget, { outputTokens: 10000, outputUncapped: true, safetyTokens: 512, extraInputTokens: 29, toolResults: "auto", headTailChars: 200 });
+  assert.equal(inputLimit(execution, budget), 9488);
+  const selection = resolveExtractionSelection(config, { model: main, thinkingLevel: "off", modelRegistry: { getAll: () => [main, execution] } });
+  assert.deepEqual(selection.model, execution);
+  assert.equal(selection.budget.outputTokens, 10000);
+  assert.throws(() => extractionBudget(config, main), { code: "CONFIG" });
+  assert.throws(() => engineConfig({ extraction: { model: ` ${main.provider} / ${main.id} `, outputTokens: 10000 } }, main, settings), { code: "CONFIG" });
+});
+
+test("extraction selection preserves the live model and distinguishes inherited from explicit thinking", () => {
+  const session = { ...model, baseUrl: "https://session.example.com", reasoning: true };
+  const cross = { ...model, api: "openai-responses", provider: "other", id: "org/reasoner", reasoning: true };
+  const nonReasoning = { ...cross, id: "plain", reasoning: false };
+  const noRaw = { ...cross, id: "no-raw", api: "mistral-conversations" };
+  const geminiPro = { ...cross, id: "gemini-2.5-pro", api: "google-generative-ai" };
+  const virtual = { ...cross, id: "router", api: "pi-virtual" };
+  const ctx = { model: session, thinkingLevel: "xhigh" as const,
+    modelRegistry: { getAll: () => [{ ...session, contextWindow: 1000 }, { ...cross, provider: "different" }, cross, nonReasoning, noRaw, geminiPro, virtual] } };
+  const fallback = resolveExtractionSelection({}, ctx);
+  assert.deepEqual(fallback.model, session);
+  assert.notEqual(fallback.model, session);
+  assert.equal(fallback.thinking, "xhigh");
+  assert.equal(fallback.inherited, true);
+  const matching = resolveExtractionSelection({ extraction: { model: ` ${session.provider} / ${session.id} ` } }, ctx);
+  assert.deepEqual(matching.model, session);
+  const configuredModel = `${cross.provider}/${cross.id}`;
+  const inherited = resolveExtractionSelection({ extraction: { model: configuredModel } }, ctx);
+  assert.deepEqual(inherited.model, cross);
+  assert.notEqual(inherited.model, cross);
+  assert.equal(inherited.thinking, "high");
+  assert.equal(inherited.configuredThinking, undefined);
+  const explicit = resolveExtractionSelection({ extraction: { model: configuredModel, thinking: "medium" } }, ctx);
+  assert.deepEqual({ ...explicit, model: undefined, budget: undefined }, {
+    configuredModel, configuredThinking: "medium", inherited: false, thinking: "medium", model: undefined, budget: undefined });
+  for (const selected of [nonReasoning, noRaw]) assert.equal(resolveExtractionSelection({ extraction: { model: `${selected.provider}/${selected.id}` } }, ctx).thinking, undefined);
+  const off = { ...ctx, thinkingLevel: "off" as const };
+  assert.equal(resolveExtractionSelection({ extraction: { model: configuredModel } }, off).thinking, "off");
+  assert.equal(resolveExtractionSelection({ extraction: { model: "other/no-raw" } }, off).thinking, undefined);
+  for (const extraction of [{ model: "missing/model" }, { model: "other/router" }, { model: configuredModel, thinking: "xhigh" },
+    { model: "other/plain", thinking: "low" }, { model: "other/no-raw", thinking: "low" }, { model: "other/gemini-2.5-pro", thinking: "off" }]) {
+    assert.throws(() => resolveExtractionSelection(parseConfig({ extraction }), ctx), { code: "CONFIG" });
+  }
+});
+
+test("explicit Gemini 2.5 thinking is validated against the desired automatic cap, not the floor", () => {
+  const flash = { ...model, api: "google-generative-ai", provider: "google", id: "gemini-2.5-flash", reasoning: true, maxTokens: 65536 };
+  const pro = { ...flash, id: "gemini-2.5-pro" };
+  const ctx = { model, thinkingLevel: "off" as const, modelRegistry: { getAll: () => [flash, pro] } };
+  for (const extraction of [{ thinking: "high", outputTokens: "auto" }, { thinking: "high" }, { thinking: "medium" }]) {
+    const selected = resolveExtractionSelection(parseConfig({ extraction: { ...extraction, model: "google/gemini-2.5-flash" } }), ctx);
+    assert.equal(selected.budget.outputTokens, 8192);
+    assert.equal(selected.budget.outputAuto, true);
+    assert.equal(selected.inherited, false);
+    assert.equal(selected.thinking, extraction.thinking);
+  }
+  for (const [extraction, message] of [
+    [{ model: "google/gemini-2.5-flash", thinking: "max", outputTokens: "auto" }, /unsupported/i],
+    [{ model: "google/gemini-2.5-pro", thinking: "off", outputTokens: "auto" }, /positive thinking budget/],
+    [{ model: "google/gemini-2.5-pro", thinking: "high", outputTokens: "auto" }, /below maxOutputTokens/],
+    [{ model: "google/gemini-2.5-flash", thinking: "high", outputTokens: 8192 }, /below maxOutputTokens/],
+  ] as const) {
+    assert.throws(() => resolveExtractionSelection(parseConfig({ extraction }), ctx), { code: "CONFIG", message });
+  }
+});
+
 test("actual host settings drive H, memory/keep configuration and stock output/thinking upper bounds", () => {
   const config = parseConfig({ memory: { fraction: 0.2, maxTokens: 400 }, rolling: { keepRecentFraction: 0.5 }, extraction: { toolResults: "full", outputTokens: 1024 } });
   const first = engineConfig(config, model, { reserveTokens: 36000, keepRecentTokens: 100 });
@@ -90,6 +190,7 @@ test("default retention honors host recent tokens within feasible space; explici
   const cfg = engineConfig({}, model, settings);
   const plan = memoryPlan(fixed, model, cfg);
   assert.equal(cfg.keepRecentTokens, settings.keepRecentTokens);
+  assert.equal(cfg.hostKeepRecentTokens, settings.keepRecentTokens);
   assert(plan.keepTarget > Math.floor(cfg.keepRecentFraction * (plan.available - plan.memoryReserveTokens)));
   assert.equal(plan.keepTarget, settings.keepRecentTokens);
   const largeMemory = [{ id: "s1", text: "Current necessary state. ".repeat(2000) }];
@@ -101,13 +202,15 @@ test("default retention honors host recent tokens within feasible space; explici
   for (const fraction of [0.5, 0.67]) {
     const explicit = engineConfig({ rolling: { keepRecentFraction: fraction } }, model, settings);
     assert.equal(explicit.keepRecentTokens, undefined);
+    assert.equal(explicit.hostKeepRecentTokens, settings.keepRecentTokens);
     const planned = memoryPlan(fixed, model, explicit);
     assert.equal(planned.keepTarget, Math.floor(fraction * (planned.available - planned.memoryReserveTokens)));
   }
   for (const invalid of [-1, 0.5, NaN, Infinity]) {
     assert.throws(() => validateConfig({ ...cfg, keepRecentTokens: invalid }), /keepRecentTokens/);
+    assert.throws(() => validateConfig({ ...cfg, hostKeepRecentTokens: invalid }), /hostKeepRecentTokens/);
   }
-  validateConfig({ ...cfg, keepRecentTokens: 0 });
+  validateConfig({ ...cfg, keepRecentTokens: 0, hostKeepRecentTokens: 0 });
 });
 
 test("organizing target is independent of fractional reserve and constrained by growth and explicit ceiling", () => {
@@ -159,8 +262,7 @@ test("chooseCut with legal cuts preserves full tool/message units and chooses mi
   assert(cutDefault.keptTokens <= cutExplicit.keptTokens);
   assert(cutDefault.cut >= cutExplicit.cut);
 
-  // Case 2: Discrete boundary where both 0.5 and 0.67 targets select the SAME cut
-  // ("相同边界可能使两个比例选择相同K，不强求每次严格更小")
+  // Case 2: Different targets can select the same legal boundary and retain the same K.
   const targetMidLow = 7500;
   const targetMidHigh = 8500;
   const cutMidLow = chooseCut(active, cuts, fixedTokens, memoryLimit, targetMidLow, trigger, cfgDefault);

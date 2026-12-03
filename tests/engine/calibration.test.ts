@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { maintain } from "../../src/engine/engine.js";
 import { hasEquivalentCalibrationRecord, activeUsageObservation, maintenanceCalibrationRecord, maintenanceFeedback, selectMaintenanceCalibration } from "../../src/engine/calibration.js";
 import { extractionContext, reduceToolBodies, resolveExtractionRequest } from "../../src/engine/request.js";
-import { inputLimit, mainPlanningEstimate, messagePlanningEstimate, requestTokens } from "../../src/engine/accounting.js";
+import { inputLimit, mainPlanningEstimate, messagePlanningEstimate, memoryPlan, requestTokens } from "../../src/engine/accounting.js";
 import { answer, assistant, input, noChange, responder, sourceRecords, tool, user } from "./fixtures.js";
 import type { MaintenanceInput, MaintenanceResult, ModelRequest } from "../../src/engine/types.js";
 
@@ -71,6 +71,29 @@ for (const invalid of ["model", "provider", "api", "aborted", "error", "ineligib
     assert.equal(result.observations.accounting!.calibratedUndercountTokens, 0);
   });
 }
+
+test("Role B borrows active usage only on the same route and persists its own measurements", async () => {
+  const value = await input();
+  const message = { ...answer(), usage: { ...answer().usage, input: 12000 } };
+  value.active = [user("old", "Older source"), { entryId: "anchor", sourceRole: "assistant", messages: [message] }, user("latest", "Continue")];
+  value.extraction = { model: { ...value.model }, budget: { ...value.config.extraction } };
+  assert(activeUsageObservation(value)!.undercountTokens > 0);
+  value.extraction.model.baseUrl = "https://alternate.example.com";
+  assert.equal(activeUsageObservation(value), undefined, "a different URL is a different route even when provider, model and API agree");
+  value.extraction.model.id = "maintenance";
+  const failed = await maintain(value, async request => {
+    assert.equal(request.calibratedUndercountTokens, undefined);
+    return measured(request, 700);
+  });
+  assert(!failed.ok); assert.equal(failed.code, "RESPONSE");
+  const saved = remember(value, failed);
+  assert.equal(saved.modelId, "maintenance");
+  assert.equal(saved.extraction?.modelId, "maintenance");
+  assert.equal(maintenanceFeedback(value).calibratedUndercountTokens, 700);
+  value.extraction.model.baseUrl = value.model.baseUrl;
+  assert.equal(activeUsageObservation(value), undefined, "a different model ID also excludes the active anchor");
+  assert.equal(maintenanceFeedback(value).measurement, undefined, "the persisted receipt is bound to Role B's URL");
+});
 
 test("usage selects the latest valid message prefix and keeps the larger maintenance correction", async () => {
   const value = await input();
@@ -206,7 +229,7 @@ test("full never downgrades; full and reduced refusals coexist, repeat reduced s
   assert(!reduced.ok); assert.equal(reduced.observations.providerOverflow?.mode, "reduced");
   remember(value, reduced);
   assert.equal(selectMaintenanceCalibration(value).length, 2);
-  assert(maintenanceFeedback(value).full); assert(maintenanceFeedback(value).reduced);
+  assert.deepEqual(maintenanceFeedback(value).refusals.map(record => record.refusal?.stage), ["stage1", "stage2"]);
   for (let i = 0; i < 2; i++) {
     const blocked = await maintain(value, async () => assert.fail("same reduced refusal must be zero-dispatch"));
     assert(!blocked.ok); assert.equal(blocked.code, "CAPACITY"); assert.equal(blocked.observations.requests, 0);
@@ -221,7 +244,65 @@ test("full never downgrades; full and reduced refusals coexist, repeat reduced s
   value.config.extraction.headTailChars = 200;
   value.active.push(user("later", "Later delivered instruction extends the original prefix."));
   const extended = await maintain(value, async request => overflow(request));
-  assert.equal(extended.observations.requests, 1); assert.equal(extended.observations.omissions.length, 1);
+  assert.equal(extended.observations.requests, 1); assert.deepEqual(extended.observations.omissions, []);
+});
+
+test("the Stage 1 candidate-drop request has its own refusal; a strictly smaller Stage 2 can run once", async () => {
+  const value = await source();
+  value.active.splice(3, 0,
+    assistant("retained-call", [{ type: "toolCall", id: "k", name: "read", arguments: {} }]),
+    tool("retained-body", "k", "Evidence. ".repeat(30)));
+  value.eligibleKeptEntryIds = ["retained-call"];
+  value.cleanupCandidateScope = [{ entryId: "retained-body", messageIndex: 0 }];
+  const first = reduceToolBodies(value.active, 1000, { cut: 3 });
+  const { organizingTarget } = memoryPlan(value.fixed, value.model, value.config);
+  const context = extractionContext(value, 3, organizingTarget, first.source, first.omissions, undefined, false);
+  value.config.extraction.inputLimit = requestTokens(context) + value.config.extraction.safetyTokens;
+  const stage1 = remember(value, await maintain(value, async request => {
+    assert(!JSON.stringify(request.context).includes("cleanupCandidates"));
+    return overflow(request);
+  }));
+  const prompt = context.systemPrompt!;
+  const promptDigest = createHash("sha256").update(prompt.slice(0, prompt.lastIndexOf("\n"))).digest("hex");
+  assert.deepEqual(stage1.refusal, { stage: "stage1", cut: 3, candidateDigest: null, promptDigest });
+  const stage2 = remember(value, await maintain(value, async request => {
+    assert(JSON.stringify(request.context).includes("cleanupCandidates"));
+    return overflow(request);
+  }));
+  assert.equal(stage2.refusal?.stage, "stage2");
+  assert(stage2.refusal.candidateDigest);
+  assert(stage2.providerOverflow!.estimatedInputTokens < stage1.providerOverflow!.estimatedInputTokens);
+  const blocked = await maintain(value, async () => assert.fail("neither rejected request may be resent"));
+  assert(!blocked.ok); assert.equal(blocked.code, "CAPACITY"); assert.equal(blocked.observations.requests, 0);
+});
+
+test("a Stage 1 refusal cannot reject different cut or candidate metadata at the same limits", async () => {
+  const value = await source();
+  value.config.extraction.headTailChars = 1000;
+  value.active.splice(3, 0, user("boundary", "Another legal retained boundary."),
+    assistant("call-k", [{ type: "toolCall", id: "k", name: "read", arguments: {} }]), tool("small", "k", "visible ".repeat(50)));
+  value.eligibleKeptEntryIds = ["boundary"];
+  value.cleanupCandidateScope = [{ entryId: "small", messageIndex: 0 }];
+  const saved = remember(value, await maintain(value, async request => overflow(request)));
+  assert.equal(saved.refusal?.stage, "stage1");
+  assert.equal(saved.refusal.cut, 3);
+  assert(saved.refusal.candidateDigest);
+  const blocked = await maintain(value, async () => assert.fail("equal-size Stage 2 cannot dispatch"));
+  assert(!blocked.ok); assert.equal(blocked.code, "CAPACITY"); assert.equal(blocked.observations.requests, 0);
+
+  value.cleanupCandidateScope = [];
+  const changedCandidates = await maintain(value, async request => overflow(request));
+  assert.equal(changedCandidates.observations.requests, 1);
+  assert.equal(changedCandidates.observations.omissions[0]?.headChars, 1000);
+  assert.equal(changedCandidates.observations.providerOverflow?.extractionInputLimit, saved.providerOverflow!.extractionInputLimit);
+  value.cleanupCandidateScope = [{ entryId: "small", messageIndex: 0 }];
+  value.eligibleKeptEntryIds = ["call-k"];
+  const changedCut = await maintain(value, async request => overflow(request));
+  assert.equal(changedCut.observations.requests, 1);
+  const newRefusal = remember(value, changedCut).refusal!;
+  assert.equal(newRefusal.cut, 4);
+  assert.equal(newRefusal.candidateDigest, saved.refusal.candidateDigest);
+  assert.deepEqual(selectMaintenanceCalibration(value).map(record => record.refusal?.cut), [3, 4]);
 });
 
 test("cleaned full requests carry the full correction and refusals bind the effective body, not decision metadata", async () => {
@@ -256,9 +337,42 @@ test("a full refusal with no reducible tool body cannot be blindly sent by auto"
   assert(!blocked.ok); assert.equal(blocked.code, "CAPACITY"); assert.equal(blocked.observations.requests, 0); assert.deepEqual(blocked.observations.omissions, []);
 });
 
+test("refusals bind the rendered organizing target; legacy shapes load without blocking", async () => {
+  const value = await input();
+  value.config.extraction.toolResults = "full";
+  const rejectPrompt = (target: number) => maintain(value, async request => {
+    assert.match(request.context.systemPrompt!, new RegExp(`Rendered memory organizing target: ${target} estimated tokens`));
+    return overflow(request);
+  });
+  const first = remember(value, await rejectPrompt(8192));
+  const blocked = await maintain(value, async () => assert.fail("identical prompt must not dispatch"));
+  assert(!blocked.ok); assert.equal(blocked.code, "CAPACITY"); assert.equal(blocked.observations.requests, 0);
+
+  value.config.memory.targetTokens = 8000;
+  const changed = await rejectPrompt(8000);
+  assert.equal(changed.observations.requests, 1);
+  const second = remember(value, changed);
+  const { promptDigest: firstDigest, ...legacyShape } = first.refusal!;
+  const { promptDigest: secondDigest, ...secondShape } = second.refusal!;
+  assert.match(firstDigest!, /^[a-f0-9]{64}$/);
+  assert.match(secondDigest!, /^[a-f0-9]{64}$/);
+  assert.notEqual(firstDigest, secondDigest);
+  assert.deepEqual(legacyShape, secondShape);
+  assert.equal(first.providerOverflow!.outputReserveTokens, second.providerOverflow!.outputReserveTokens);
+  assert.equal(first.providerOverflow!.extractionInputLimit, second.providerOverflow!.extractionInputLimit);
+  assert.equal(selectMaintenanceCalibration(value).length, 2);
+
+  value.calibration = [{ ...first, refusal: legacyShape }];
+  value.config.memory.targetTokens = 8192;
+  assert.equal(selectMaintenanceCalibration(value).length, 1, "legacy shape still loads");
+  assert.equal((await rejectPrompt(8192)).observations.requests, 1, "legacy shape cannot block the prompt-bound request");
+  assert.deepEqual(selectMaintenanceCalibration(value, [{ ...first, refusal: { ...legacyShape, promptDigest: "not-a-hash" } }]), []);
+});
+
 for (const change of ["model", "provider", "api", "route", "thinking", "branch", "edit", "prefix", "window", "input-limit", "output-reserve", "safety", "memory", "policy"] as const) {
   test(`${change} change invalidates old refusal rather than blocking or reducing unrelated input`, async () => {
     const value = await source();
+    if (change === "thinking") value.model.reasoning = true;
     remember(value, await maintain(value, async request => overflow(request)));
     if (change === "model") value.model.id = "other";
     if (change === "provider") value.model.provider = "other";
@@ -277,7 +391,8 @@ for (const change of ["model", "provider", "api", "route", "thinking", "branch",
     // Retained restriction is a host boundary, not part of this binding test.
     delete value.eligibleKeptEntryIds;
     const result = await maintain(value, async request => answer({ add: [], remove: [], priority: ["s1"], required: [] }, request.model));
-    assert(result.ok, result.ok ? "" : result.message); assert.equal(result.observations.requests, 1); assert.deepEqual(result.observations.omissions, []);
+    assert(result.ok, result.ok ? "" : result.message); assert.equal(result.observations.requests, 1);
+    assert.deepEqual(result.observations.omissions.map(o => [o.entryId, o.headChars]), change === "prefix" ? [["body", 1000]] : []);
   });
 }
 
@@ -366,7 +481,7 @@ test("valid usage on provider rejection survives a later unknown-usage reduced r
   remember(value, full);
   remember(value, await maintain(value, async request => overflow(request)));
   const feedback = maintenanceFeedback(value);
-  assert(feedback.full); assert(feedback.reduced); assert.equal(feedback.calibratedUndercountTokens, 500);
+  assert.deepEqual(feedback.refusals.map(record => record.refusal?.stage), ["stage1", "stage2"]); assert.equal(feedback.calibratedUndercountTokens, 500);
   const blocked = await maintain(value, async () => assert.fail("composite state must still block the same reduced request"));
   assert(!blocked.ok); assert.equal(blocked.code, "CAPACITY"); assert.equal(blocked.observations.requests, 0);
 });
@@ -387,18 +502,20 @@ test("SDK length overflow is evidence; complete stops above catalog occupancy st
 });
 
 test("a measured correction can change the resolved reduced cap once; the next identical refusal then blocks", async () => {
-  const value = await source(); value.model.maxTokens = 59000; value.model.contextWindow = 40000; value.config.extraction.outputAuto = true;
-  remember(value, await maintain(value, async request => overflow(request)));
+  const value = await source(); value.model.maxTokens = 59000; value.model.contextWindow = 34000;
+  value.config.extraction.outputAuto = true; value.config.extraction.inputLimit = 10000;
   const measuredReduced = await maintain(value, async request => ({ ...measured(request, 900), stopReason: "error", errorMessage: providerError }));
   assert.equal(measuredReduced.observations.providerOverflow?.mode, "reduced");
-  remember(value, measuredReduced);
+  const original = remember(value, measuredReduced);
   const changedCap = await maintain(value, async request => overflow(request));
   assert.equal(changedCap.observations.requests, 1);
   assert.equal(changedCap.observations.accounting!.calibratedUndercountTokens, 900);
   assert.equal(changedCap.observations.accounting!.outputReserveTokens,
     Math.min(32768, value.model.maxTokens, value.model.contextWindow - measuredReduced.observations.maintenanceCalibration!.actualInputTokens - value.config.extraction.safetyTokens),
     "window headroom absorbs only the part of correction exceeding the previous capability-bound spare room");
-  remember(value, changedCap);
+  const refreshed = remember(value, changedCap);
+  assert.notEqual(refreshed.providerOverflow!.outputReserveTokens, original.providerOverflow!.outputReserveTokens);
+  assert.equal(refreshed.refusal?.promptDigest, original.refusal?.promptDigest, "the output instructions do not change the prompt digest");
   const blocked = await maintain(value, async () => assert.fail("the same newly resolved reduced cap must never resend"));
   assert(!blocked.ok); assert.equal(blocked.code, "CAPACITY"); assert.equal(blocked.observations.requests, 0);
   assert.equal(blocked.observations.accounting!.calibratedUndercountTokens, 900);

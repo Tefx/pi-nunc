@@ -58,7 +58,7 @@ test("actual host context exposes required public operations; missing APIs fail 
 });
 
 test("Nunc text estimates preserve Pi's SDK heuristic", () => {
-  for (const text of ["", "next", "user", "中文文本", "x".repeat(14000)]) {
+  for (const text of ["", "next", "user", "\u4e2d\u6587\u6587\u672c", "x".repeat(14000)]) {
     assert.equal(estimateTextTokens(text), sdkEstimateTextTokens(text));
     assert.equal(textTokens(text), sdkEstimateTextTokens(text));
   }
@@ -68,7 +68,7 @@ test("local content, usage and context estimates preserve Pi SDK semantics", () 
   const image: ImageContent = { type: "image", data: "aW1hZ2U=", mimeType: "image/png" };
   const contents: (string | Array<TextContent | ImageContent>)[] = [
     "", "small text", [], [image], [image, image],
-    [{ type: "text", text: "short" }, image, { type: "text", text: "中文" }],
+    [{ type: "text", text: "short" }, image, { type: "text", text: "\u4e2d\u6587" }],
   ];
   for (const content of contents) assert.equal(estimateTextAndImageContentTokens(content), sdkEstimateContentTokens(content));
   for (const sample of [usage, { ...usage, totalTokens: 0 }, { ...usage, totalTokens: 999 }]) {

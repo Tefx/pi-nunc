@@ -24,10 +24,11 @@ test("explicit full refuses oversized complete tool source; default auto reduces
   assert.deepEqual(reduced.candidate.kept, s.active.slice(s.active.findIndex(e => e.entryId === reduced.candidate.firstKeptEntryId)));
 });
 
-test("default auto sends full tool results without reduction when complete extraction fits", async () => {
+test("default auto preserves retiring tool results at the Stage 1 threshold", async () => {
   const s = await input(); s.model.maxTokens = 64000;
   s.config = engineConfig({}, s.model, { reserveTokens: 16384, keepRecentTokens: 8000 });
-  const body = "Useful original middle and boundaries. ".repeat(80);
+  const body = "Visible evidence ".padEnd(4000, "x");
+  s.eligibleKeptEntryIds = ["tail"];
   s.active = [user("old", "continue"), assistant("call", [{ type: "toolCall", id: "t", name: "read", arguments: { path: "source.txt" } }]), tool("result", "t", body), user("tail", "continue")];
   let calls = 0;
   const result = await maintain(s, async request => { calls++; assert(JSON.stringify(request.context).includes(body)); return answer(undefined, request.model); });

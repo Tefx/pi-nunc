@@ -1,6 +1,6 @@
 import { types } from "node:util";
 import type { Message } from "@earendil-works/pi-ai";
-import type { ActiveEntry, EngineConfig, FailureCode, Memory } from "./types.js";
+import type { ActiveEntry, EngineConfig, FailureCode, Memory, RequestBudget } from "./types.js";
 
 export type EngineErrorCode = FailureCode;
 
@@ -45,27 +45,36 @@ export function validateMemory(value: unknown): asserts value is Memory {
   }
 }
 export function validateConfig(c: EngineConfig): void {
-  requireThat(record(c) && record(c.memory) && record(c.main) && record(c.extraction), "CONFIG", "Missing budget configuration");
+  requireThat(record(c) && record(c.memory) && record(c.main), "CONFIG", "Missing budget configuration");
   requireThat(integer(c.triggerTokens, 1) && integer(c.growthTokens, 1), "CONFIG", "Trigger and growth tokens must be positive integers");
   requireThat(Number.isFinite(c.memory.fraction) && c.memory.fraction >= 0 && c.memory.fraction < 1, "CONFIG", "memory.fraction must be in [0,1)");
   requireThat(Number.isFinite(c.keepRecentFraction) && c.keepRecentFraction > 0 && c.keepRecentFraction < 1, "CONFIG", "keepRecentFraction must be in (0,1)");
   requireThat(c.keepRecentTargetTokens === undefined || integer(c.keepRecentTargetTokens, 1), "CONFIG", "keepRecentTargetTokens must be positive");
   requireThat(c.keepRecentTokens === undefined || integer(c.keepRecentTokens), "CONFIG", "keepRecentTokens must be a nonnegative integer");
+  requireThat(c.hostKeepRecentTokens === undefined || integer(c.hostKeepRecentTokens), "CONFIG", "hostKeepRecentTokens must be a nonnegative integer");
   requireThat(c.memory.maxTokens === undefined || integer(c.memory.maxTokens, 1), "CONFIG", "memory.maxTokens must be positive");
   requireThat(c.memory.targetTokens === undefined || integer(c.memory.targetTokens, 1), "CONFIG", "memory.targetTokens must be positive");
   requireThat(c.memory.hardMaxTokens === undefined || integer(c.memory.hardMaxTokens, 1), "CONFIG", "memory.hardMaxTokens must be positive");
   requireThat(c.imageTokens === undefined || integer(c.imageTokens, 1), "CONFIG", "imageTokens must be a positive per-image estimate");
   requireThat(c.toolResultCleanup === undefined || typeof c.toolResultCleanup === "boolean", "CONFIG", "toolResultCleanup must be a boolean");
-  for (const b of [c.main, c.extraction]) {
-    requireThat(integer(b.outputTokens, 1) && integer(b.safetyTokens, 1) && integer(b.extraInputTokens), "CONFIG", "Output/safety must be positive; extra input must be nonnegative");
-    requireThat(b.inputLimit === undefined || integer(b.inputLimit, 1), "CONFIG", "inputLimit must be positive");
-    requireThat(b.outputLimit === undefined || integer(b.outputLimit, 1), "CONFIG", "outputLimit must be positive");
-    requireThat(b.nativeOutputReserve === undefined || (integer(b.nativeOutputReserve, 1) && b.nativeOutputReserve <= b.outputTokens), "CONFIG", "Native output reserve must be positive and within the output ceiling");
-  }
-  requireThat(c.extraction.outputUncapped === undefined || typeof c.extraction.outputUncapped === "boolean", "CONFIG", "Invalid native output route setting");
-  requireThat(c.extraction.outputAuto === undefined || typeof c.extraction.outputAuto === "boolean", "CONFIG", "Invalid automatic output setting");
-  requireThat(c.extraction.nativeOutputReserve === undefined, "CONFIG", "Raw extraction requires a fixed output reserve");
-  requireThat(["full", "auto"].includes(c.extraction.toolResults) && integer(c.extraction.headTailChars, 1), "CONFIG", "Invalid extraction reduction settings");
+  validateRequestBudget(c.main);
+  validateExtractionBudget(c.extraction);
+}
+
+function validateRequestBudget(budget: RequestBudget): void {
+  requireThat(integer(budget.outputTokens, 1) && integer(budget.safetyTokens, 1) && integer(budget.extraInputTokens), "CONFIG", "Output/safety must be positive; extra input must be nonnegative");
+  requireThat(budget.inputLimit === undefined || integer(budget.inputLimit, 1), "CONFIG", "inputLimit must be positive");
+  requireThat(budget.outputLimit === undefined || integer(budget.outputLimit, 1), "CONFIG", "outputLimit must be positive");
+  requireThat(budget.nativeOutputReserve === undefined || (integer(budget.nativeOutputReserve, 1) && budget.nativeOutputReserve <= budget.outputTokens), "CONFIG", "Native output reserve must be positive and within the output ceiling");
+}
+
+export function validateExtractionBudget(extraction: EngineConfig["extraction"]): void {
+  requireThat(record(extraction), "CONFIG", "Missing budget configuration");
+  validateRequestBudget(extraction);
+  requireThat(extraction.outputUncapped === undefined || typeof extraction.outputUncapped === "boolean", "CONFIG", "Invalid native output route setting");
+  requireThat(extraction.outputAuto === undefined || typeof extraction.outputAuto === "boolean", "CONFIG", "Invalid automatic output setting");
+  requireThat(extraction.nativeOutputReserve === undefined, "CONFIG", "Raw extraction requires a fixed output reserve");
+  requireThat(["full", "auto"].includes(extraction.toolResults) && integer(extraction.headTailChars, 1), "CONFIG", "Invalid extraction reduction settings");
 }
 
 function validateJson(value: unknown, seen = new Set<object>()): void {

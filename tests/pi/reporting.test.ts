@@ -1,13 +1,17 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ModelRegistry, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { emptyMemory } from "../../src/engine/index.js";
+import { writeFile } from "node:fs/promises";
+import { ModelRegistry, SettingsManager, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { emptyMemory, maintain } from "../../src/engine/index.js";
+import { inputLimit, mainAdmissionLimit } from "../../src/engine/accounting.js";
 import { createContextSurface, unknownBudget } from "../../src/pi/context.js";
-import { engineConfig } from "../../src/pi/config.js";
+import { engineConfig, resolveExtractionSelection } from "../../src/pi/config.js";
 import { budgetLines, capLabel, detailsLines, DIAGNOSTIC_LIMIT, maintenanceLines, quantity } from "../../src/ui/status.js";
 import { NuncUi } from "../../src/ui/index.js";
-import { model } from "../engine/fixtures.js";
-import { fauxAssistantMessage, type Model, type Provider } from "@earendil-works/pi-ai";
+import { buildContextNodes } from "../../src/ui/context-tree.js";
+import { bindHostSettings } from "pi-nunc/pi";
+import { answer, assistant, input, model, tool, user } from "../engine/fixtures.js";
+import { fauxAssistantMessage, fauxProvider, type Model, type Provider } from "@earendil-works/pi-ai";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { assertOnlyCalibrationAppend, fixture, memoryPatch, preparedSurface, responsesSSE, surfacePort as port } from "./fixtures.js";
 
@@ -61,6 +65,147 @@ test("non-TUI bare /nunc equals /nunc details from ContextSurface; status is unk
   assert.equal(f.faux.state.callCount, calls);
   assert.deepEqual(f.runtime.session.sessionManager.getEntries(), saved);
   assert.equal(reports.length, beforeReports + 2);
+});
+
+test("details keeps main budget intact on extraction failure and explains unavailable reserve advice", async t => {
+  const h = await preparedSurface(t);
+  const ctx = h.ctx();
+  const main = ctx.model!;
+  const sample = await input();
+  const execution = { ...main, id: "extract", contextWindow: 10800, maxTokens: 4000 };
+  sample.config.growthTokens = 4000;
+  const active = [user("old", "Read source"), assistant("call", [{ type: "toolCall", id: "x", name: "read", arguments: {} }]),
+    tool("body", "x", "x".repeat(50000)), user("latest", "Continue")];
+  const extraction = { model: execution, budget: { ...sample.config.extraction, outputTokens: 2000 },
+    thinking: undefined, inherited: true, configuredModel: `${execution.provider}/${execution.id}`, configuredThinking: undefined };
+  const surface = createContextSurface({ pi: h.pi(), memory: h.memory(), fixed: () => sample.fixed,
+    config: () => sample.config, extraction: () => extraction });
+  const current = surface.read(ctx).current;
+  const result = await maintain({ ...sample, model: main, extraction, active, eligibleKeptEntryIds: ["latest"] },
+    async request => answer(undefined, request.model));
+  assert(result.ok, result.ok ? "" : result.message);
+  assert.equal(result.observations.accounting?.normalHeadroomSufficient, false);
+  assert.equal(result.observations.accounting?.suggestedReserveTokens, undefined);
+  surface.beginMaintenance({ fixed: sample.fixed, memory: sample.memory, config: sample.config,
+    ctx, model: main, active, reason: "manual", extraction });
+  surface.noteEngine(result);
+  const lastMaintenance = surface.read(ctx).lastMaintenance!;
+
+  // Even an invalid legacy extraction budget cannot veto main planning.
+  const broken = createContextSurface({ pi: h.pi(), memory: h.memory(), fixed: () => sample.fixed,
+    config: () => ({ ...sample.config, extraction: { ...sample.config.extraction, outputTokens: main.maxTokens + 1 } }),
+    extraction: context => resolveExtractionSelection({ extraction: { model: "acme/missing" } }, context) }).read(ctx).current;
+  assert.equal(broken.extractionModel, undefined);
+  assert.equal(broken.budget.extractionInputLimit, null);
+  const mainBudget = ({ modelWindow, effectiveTrigger, mainBeforeTokens, plannedInputLimit, mainAdmissionLimit, memoryLimit }: typeof current.budget) =>
+    ({ modelWindow, effectiveTrigger, mainBeforeTokens, plannedInputLimit, mainAdmissionLimit, memoryLimit });
+  assert.deepEqual(mainBudget(broken.budget), mainBudget(current.budget));
+  const report = detailsLines({ view: { current: broken, lastMaintenance }, diagnostics: [] });
+  assert.match(report, /Main window: 60,000/);
+  assert.match(report, /Main H \/ trigger: 25,000/);
+  assert.match(report, /Main admission: [\d,]+/);
+  assert.match(report, /Extraction unavailable: Unknown extraction model: acme\/missing/);
+  assert.match(report, /Main before: [\d,]+ \/ input plan [\d,]+ · effective trigger 25,000/);
+  assert.match(report, /Normal-trigger headroom: insufficient\n  No reserveTokens recommendation within a viable main trigger\./);
+  assert.doesNotMatch(report, /suggest reserveTokens|Maintenance input plan: unknown/);
+});
+
+for (const [name, routing, diagnostic] of [
+  ["malformed model", { model: "extract" }, /Invalid extraction\.model/],
+  ["unknown model", { model: "acme/missing" }, /Unknown extraction model: acme\/missing/],
+  ["malformed host thinking", { model: "acme/extract", thinking: "fast" }, /Invalid extraction\.thinking/],
+  ["unsupported thinking", { model: "acme/extract", thinking: "high" }, /thinking high is unsupported/],
+] as const) test(`live main projection, memory tools and details survive ${name}`, async t => {
+  const fromHost = name === "malformed host thinking";
+  const reports: string[] = [];
+  const h = await preparedSurface(t, { configFlag: !fromHost, flagValues: [["nunc-memory-tools", "true"]],
+    bus: bus => bus.on("nunc:diagnostic", value => reports.push((value as { message: string }).message)) });
+  const { f } = h;
+  const registry = new ModelRegistry(f.modelRuntime);
+  const provider = fauxProvider({ provider: "acme", api: "openai-completions", models: [{ id: "extract", contextWindow: 48000, maxTokens: 4096 }] });
+  registry.registerProvider(provider.provider);
+  if (fromHost) {
+    const settings = { compaction: f.settings.getCompactionSettings(), nunc: { extraction: routing, memoryTools: true } };
+    bindHostSettings(h.pi().events, SettingsManager.inMemory(settings));
+  } else await writeFile(f.configFile, JSON.stringify({ ...f.config, extraction: routing }));
+  f.seed();
+  const ctx = { ...h.ctx(), tools: [], executeTool: async () => { throw new Error("Unexpected nested tool call"); } };
+  const read = f.runtime.session.getToolDefinition("nunc_memory_read");
+  const patch = f.runtime.session.getToolDefinition("nunc_memory_patch");
+  assert(read && patch);
+  const initial = await read.execute("before", {}, undefined, undefined, ctx);
+  const initialView = JSON.parse(initial.content.map(block => block.type === "text" ? block.text : "").join(""));
+  assert.equal(initialView.budget.limitTokens, 8192);
+  const saved = await patch.execute("save", { expectedRevision: initialView.revision,
+    add: [{ key: "constraint", text: "Save the main-turn constraint." }] }, undefined, undefined, ctx);
+  assert(!saved.isError);
+  const next = await read.execute("after", {}, undefined, undefined, ctx);
+  assert.match(JSON.stringify(next.details), /Save the main-turn constraint/);
+  f.respond(() => fauxAssistantMessage("Main request completed."));
+  await f.runtime.session.prompt("Continue with memory even when extraction is unavailable.");
+  assert.equal(f.calls.length, 1);
+  assert.match(JSON.stringify(f.calls[0]!.messages), /Save the main-turn constraint/);
+  assert.equal(h.context().read(h.ctx()).lastMain?.layout.memory?.slots[0]?.text, "Save the main-turn constraint.");
+  assert.equal(h.admissions.findLast(o => o.kind === "main")?.outcome, "delegate");
+  if (routing.model === "acme/extract") assert.notEqual(registry.getRegisteredNativeProvider("acme"), provider.provider);
+  const before = f.runtime.session.sessionManager.getEntries();
+  await assert.rejects(f.runtime.session.compact(), /cancel/i);
+  assert.equal(f.calls.length, 1, "bad extraction never generates on Role A");
+  assert.equal(provider.state.callCount, 0);
+  assert.deepEqual(f.runtime.session.sessionManager.getEntries(), before);
+  const view = h.context().read(h.ctx());
+  assert.equal(view.current.budget.modelWindow, 60000);
+  assert.equal(view.current.budget.triggerTokens, 24000);
+  assert.equal(view.current.budget.extractionInputLimit, null);
+  assert.match(view.current.extractionError ?? "", diagnostic);
+  assert.equal(view.lastMaintenance?.mainPlan?.effectiveTrigger, view.current.budget.effectiveTrigger);
+  assert.match(view.lastMaintenance?.extractionError ?? "", diagnostic);
+  await f.runtime.session.prompt("/nunc details");
+  const report = reports.at(-1)!;
+  assert.match(report, /Main window: 60,000/);
+  assert.match(report, /Main H \/ trigger: 24,000/);
+  assert.match(report, /Extraction unavailable:/);
+  assert.match(report, diagnostic);
+});
+
+for (const failure of ["selection", "media"] as const) test(`details and F7 retain Role C after Role B ${failure} preflight failure`, async t => {
+  const reports: string[] = [];
+  const { f, ctx, context } = await preparedSurface(t, { config: { extraction: { model: "acme/extract" } },
+    bus: bus => bus.on("nunc:diagnostic", value => reports.push((value as { message: string }).message)) });
+  const extraction = fauxProvider({ provider: "acme", api: "openai-completions",
+    models: [{ id: "extract", contextWindow: 48000, maxTokens: 8192, input: ["text"] }] });
+  f.seed();
+  const manager = f.runtime.session.sessionManager;
+  if (failure === "media") {
+    new ModelRegistry(f.modelRuntime).registerProvider(extraction.provider);
+    manager.appendMessage({ role: "user", content: [{ type: "image", data: "aW1hZ2U=", mimeType: "image/png" }], timestamp: 2 });
+  }
+  const before = manager.getEntries();
+  const diagnostic = failure === "selection" ? /Unknown extraction model: acme\/extract/ : /Extraction model does not accept native images/;
+  await assert.rejects(f.runtime.session.compact(), /cancel/i);
+  const ordinary = context().read(ctx()).lastMaintenance;
+  assert.match(ordinary?.message ?? "", diagnostic);
+  assert.equal(ordinary?.target, undefined);
+
+  await f.runtime.session.prompt("/nunc compact-for nunc-pi-fixture/small");
+  const view = context().read(ctx());
+  assert.match(view.lastMaintenance?.message ?? "", diagnostic);
+  assert.equal(view.lastMaintenance?.native, "failed");
+  assert.equal(view.lastMaintenance?.code, failure === "selection" ? "CONFIG" : "UNSUPPORTED_INPUT");
+  const m = f.faux.getModel("small")!, c = engineConfig(f.config, m, f.settings.getCompactionSettings());
+  assert.deepEqual(view.lastMaintenance?.target, { provider: m.provider, modelId: m.id,
+    inputLimit: mainAdmissionLimit(m, c.main), plannedInputLimit: Math.min(c.triggerTokens, inputLimit(m, c.main)),
+    growthReserve: c.growthTokens, estimatedInputTokens: null, fits: false });
+  await f.runtime.session.prompt("/nunc details");
+  const preview = buildContextNodes(view).get("scope:last-maintenance")!.preview;
+  for (const rendered of [reports.at(-1)!, preview]) {
+    assert.match(rendered, /Target: nunc-pi-fixture\/small/);
+    assert.match(rendered, /Target projected input: unknown .*not established/);
+    assert.match(rendered, /native failed/);
+  }
+  assert.deepEqual(manager.getEntries(), before);
+  assert.equal(f.calls.length, 0);
+  assert.equal(extraction.state.callCount, 0);
 });
 
 test("last main reports native payload growth without attributing it to transcript blocks", async t => {
@@ -198,7 +343,7 @@ test("detailsLines distinguishes no-model, unknown, uncapped none, and known zer
     view: { current: { scope: "current", sessionId: "s", leafId: "l", model: null, revision: "r", occupied: false, unconfirmed: false, contextLayout: { slotCount: 0, activeEntries: 0 }, layout, budget: unknownBudget(0, false) } },
     diagnostics: [],
   });
-  assert.match(noModel, /Model: no model/);
+  assert.match(noModel, /Main session model: no model/);
   assert.match(noModel, /Maintenance input plan: no model/);
   assert.match(noModel, /Maintenance output cap: no model/);
   assert.doesNotMatch(noModel, /Maintenance output cap: none/);

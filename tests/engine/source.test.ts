@@ -10,7 +10,7 @@ import { answer, assistant, input, noChange, responder, sourceRecords, tool, use
 
 test("complete effective source includes pending latest user, custom messages, full tool body/arguments/status", async () => {
   const source = await input();
-  const body = "head" + "中间关键证据".repeat(600) + "tail";
+  const body = "head" + "exact evidence ".repeat(600) + "tail";
   source.active = [user("old", "old"), assistant("calls", [
     { type: "thinking", thinking: "hypothesis" },
     { type: "toolCall", id: "call1", name: "read", arguments: { path: "/fixture/entire.txt", nested: { exact: "arg".repeat(800) } } },
@@ -135,7 +135,7 @@ for (const [i, active] of invalidSources.entries()) test(`unusable association/p
   assert(!result.ok); assert.equal(result.code, "INPUT"); assert.equal(result.observations.requests, 0);
 });
 
-test("actual oversized extraction can reduce tool text once with exact omission locations; K return stays full", async () => {
+test("Stage 1 shortens an oversized retiring tool result and preserves the retained suffix", async () => {
   const source = await input();
   const giant = "FIRST" + "x".repeat(320000) + "LAST";
   source.active = [user("u", "original requirement"), assistant("call", [{ type: "toolCall", id: "x", name: "read", arguments: { required: "intact" } }]), tool("giant", "x", giant), user("latest", "newest correction, preserve me")];
@@ -147,18 +147,40 @@ test("actual oversized extraction can reduce tool text once with exact omission 
     assert(message.role === "toolResult"); assert.equal(message.toolCallId, "x");
     const text = message.content[0]!; assert(text.type === "text");
     assert(text.text.startsWith("FIRST")); assert(text.text.endsWith("LAST")); assert(text.text.length < giant.length);
-    assert(text.text.includes(`\n[Nunc omitted ${giant.length - 400} middle code points from this maintenance request for capacity; the main agent received this tool output in the live turn, while the omitted middle was not shown to maintenance]\n`));
+    assert(text.text.includes(`\n[Nunc omitted ${giant.length - 2000} middle code points from this maintenance request for capacity; the main agent received this tool output in the live turn, while the omitted middle was not shown to maintenance]\n`));
     assert.deepEqual(records.find(r => r.entryId === "call")!.messages, original[1]!.messages.map(semanticEvidence));
     assert.deepEqual(records.find(r => r.entryId === "latest")!.messages, original[3]!.messages.map(semanticEvidence));
     return answer(noChange, request.model);
   });
   assert(result.ok, result.ok ? "" : result.message);
-  assert.deepEqual(result.observations.omissions, [{ entryId: "giant", messageIndex: 0, blockIndex: 0, toolCallId: "x", headChars: 200, tailChars: 200, omittedCodePoints: giant.length - 400 }]);
+  assert.deepEqual(result.observations.omissions, [{ entryId: "giant", messageIndex: 0, blockIndex: 0, toolCallId: "x", headChars: 1000, tailChars: 1000, omittedCodePoints: giant.length - 2000 }]);
   const accounting = result.observations.accounting!;
   assert(accounting.fullExtractionTokens > accounting.extractionInputLimit);
   assert(accounting.extractionTokens < accounting.extractionInputLimit);
   assert.deepEqual(source.active, original);
   assert.deepEqual(result.candidate.kept, original.slice(3));
+});
+
+test("Stage 1's strict Unicode threshold shares untouched entries and never splits a surrogate pair", () => {
+  const astral = "\u{1F989}", boundary = astral.repeat(4000);
+  const long = astral.repeat(1000) + "m".repeat(2001) + astral.repeat(1000);
+  const mixed = tool("mixed", "mixed", long);
+  const mixedMessage = mixed.messages[0]!;
+  assert(mixedMessage.role === "toolResult");
+  mixedMessage.content.push({ type: "image", mimeType: "image/png", data: "AAAA" });
+  const active = [tool("at-limit", "exact", boundary), tool("over-limit", "large", long), mixed, tool("retained", "keep", long)];
+  const projected = reduceToolBodies(active, 1000, { cut: 3 });
+  assert.equal(projected.source[0], active[0]);
+  assert.notEqual(projected.source[1], active[1]);
+  assert.equal(projected.source[2], active[2]);
+  assert.equal(projected.source[3], active[3]);
+  assert.deepEqual(projected.omissions.map(({ entryId, omittedCodePoints }) => ({ entryId, omittedCodePoints })),
+    [{ entryId: "over-limit", omittedCodePoints: 2001 }]);
+  const block = projected.source[1]?.messages[0]?.content[0];
+  assert(typeof block !== "string" && block?.type === "text");
+  assert(block.text.startsWith(astral.repeat(1000) + "\n[Nunc omitted 2001"));
+  assert(block.text.endsWith("]\n" + astral.repeat(1000)));
+  assert.deepEqual(active[1]?.messages[0]?.content, [{ type: "text", text: long }]);
 });
 
 test("explicit extraction overhead activates auto reduction even when the raw heuristic fits", async () => {
@@ -241,7 +263,11 @@ test("supported native images remain real blocks associated with their source; n
 test("reduction of extraction K never rewrites the original retained tool body", async () => {
   const source = await input();
   source.active = [user("old", "old"), assistant("bc", [{ type: "toolCall", id: "b", name: "read", arguments: {} }]), tool("br", "b", "b".repeat(320000)),
-    user("recent", "latest requirements"), assistant("kc", [{ type: "toolCall", id: "k", name: "read", arguments: {} }]), tool("kr", "k", "🦉".repeat(900)), user("latest", "correction")];
+    user("recent", "latest requirements"), assistant("kc", [{ type: "toolCall", id: "k", name: "read", arguments: {} }]), tool("kr", "k", "\u{1F989}".repeat(900)), user("latest", "correction")];
+  source.eligibleKeptEntryIds = ["recent"];
+  const first = await maintain(source, responder());
+  assert(first.ok); assert.deepEqual(first.observations.omissions.map(o => o.entryId), ["br"]);
+  source.config.extraction.inputLimit = first.observations.accounting!.extractionTokens + source.config.extraction.safetyTokens - 1;
   const result = await maintain(source, async request => {
     const records = sourceRecords(request.context); const kr = records.find(r => r.entryId === "kr")!;
     assert.equal(kr.region, "K");

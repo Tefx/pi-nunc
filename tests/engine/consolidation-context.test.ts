@@ -1,13 +1,16 @@
 import { test } from "node:test";
+import type { Context } from "@earendil-works/pi-ai";
 import assert from "node:assert/strict";
 import { extractionContext, readSourceRecords } from "../../src/engine/request.js";
 import { memoryPlan, memoryTokens } from "../../src/engine/accounting.js";
 import { RESPONSE_CONTRACT } from "../../src/engine/memory.js";
 import { MEMORY_WRITING_GUIDANCE } from "../../src/engine/policy.js";
 import { maintain } from "../../src/engine/engine.js";
-import { input, answer } from "./fixtures.js";
+import { maintenanceLines } from "../../src/ui/status.js";
+import { engineConfig } from "../../src/pi/config.js";
+import { input, answer, assistant, responder, tool, user } from "./fixtures.js";
 
-function textBlocks(context: ReturnType<typeof extractionContext>): string[] {
+function textBlocks(context: Context): string[] {
   return context.messages.flatMap(message => typeof message.content === "string" ? [message.content] : message.content.flatMap(block => block.type === "text" ? [block.text] : []));
 }
 test("maintenance F projects shallow tool metadata without mutating the full validated input", async () => {
@@ -53,7 +56,73 @@ test("normal headroom uses the minimum output reserve when capability exceeds wi
   assert.equal(a.suggestedReserveTokens, Math.max(1, Math.ceil(s.model.contextWindow - planningLimit + a.fullExtractionTokens - a.mainBeforeTokens)));
   assert(a.suggestedReserveTokens < s.model.contextWindow);
   assert(limit >= 0);
+
+  const { suggestedReserveTokens, ...accounting } = a;
+  const last = { scope: "last-maintenance" as const, model: s.model, native: "pending" as const, observedAt: 0,
+    sessionId: s.binding.sessionId, leafId: s.binding.leafId,
+    before: { memory: s.memory, entries: [], messages: [], system: { text: "", tokens: 0 },
+      tools: { count: 0, names: [], tokens: 0, unknown: false, definitions: [] } },
+    accounting: { ...accounting, normalHeadroomSufficient: false } };
+  assert(maintenanceLines(last).includes("Normal-trigger headroom: insufficient"));
+  assert(maintenanceLines({ ...last, accounting: { ...last.accounting, suggestedReserveTokens } })
+    .includes(`Normal-trigger headroom: insufficient; suggest reserveTokens ≥ ${suggestedReserveTokens.toLocaleString("en-US")}`));
 });
+test("reserve advice compares A's window to B's minimum-reserve input limit and omits impossible settings", async () => {
+  const s = await input();
+  s.config.growthTokens = 4000;
+  s.active = [user("old", "Read source"), assistant("call", [{ type: "toolCall", id: "x", name: "read", arguments: {} }]),
+    tool("body", "x", "x".repeat(50000)), user("latest", "Continue")];
+  s.eligibleKeptEntryIds = ["latest"];
+  const model = { ...s.model, id: "maintenance", contextWindow: 30000, maxTokens: 4000 };
+  const budget = { ...s.config.extraction, outputTokens: 2000 };
+  s.extraction = { model, budget };
+  const wide = await maintain(s, async request => answer(undefined, request.model));
+  assert(wide.ok, wide.ok ? "" : wide.message);
+  const a = wide.observations.accounting!;
+  assert.equal(a.effectiveTrigger, s.config.triggerTokens);
+  assert.equal(a.suggestedReserveTokens, s.model.contextWindow - a.extractionInputLimit + a.fullExtractionTokens - a.planning!.before.visibleTokens);
+
+  model.contextWindow = 10800;
+  const narrow = await maintain(s, async request => answer(undefined, request.model));
+  assert(narrow.ok, narrow.ok ? "" : narrow.message);
+  assert.equal(narrow.candidate.firstKeptEntryId, wide.candidate.firstKeptEntryId);
+  assert.equal(narrow.observations.accounting!.mainBeforeTokens, a.mainBeforeTokens);
+  assert.equal(narrow.observations.accounting!.normalHeadroomSufficient, false);
+  assert.equal(narrow.observations.accounting!.suggestedReserveTokens, undefined);
+});
+
+test("reserve advice respects Pi's keep-recent bound with fractional retention", async () => {
+  const s = await input();
+  const settings = { reserveTokens: 36000, keepRecentTokens: 12000 };
+  const nunc = { rolling: { keepRecentFraction: 0.5 } };
+  s.config = engineConfig(nunc, s.model, settings);
+  assert.equal(s.config.keepRecentTokens, undefined);
+  s.active = [user("old", "Older task"), user("latest", "Continue")];
+  const model = { ...s.model, id: "maintenance", maxTokens: 2000 };
+  const budget = { ...s.config.extraction, outputTokens: 2000, outputAuto: false };
+  s.extraction = { model, budget };
+  const complete = responder();
+  const baseline = await maintain(s, complete);
+  assert(baseline.ok, baseline.ok ? "" : baseline.message);
+  const overhead = baseline.observations.accounting!.fullExtractionTokens - baseline.observations.accounting!.mainBeforeTokens;
+
+  for (const trigger of [4501, 12000, 12001]) {
+    model.contextWindow = trigger + budget.outputTokens + budget.safetyTokens + overhead;
+    const result = await maintain(s, complete);
+    assert(result.ok, result.ok ? "" : result.message);
+    const accounting = result.observations.accounting!;
+    assert.equal(accounting.normalHeadroomSufficient, false);
+    const reserveTokens = s.model.contextWindow - trigger;
+    if (trigger > settings.keepRecentTokens) {
+      assert.equal(accounting.suggestedReserveTokens, reserveTokens);
+      assert.equal(engineConfig(nunc, s.model, { ...settings, reserveTokens }).triggerTokens, trigger);
+    } else {
+      assert.equal(accounting.suggestedReserveTokens, undefined);
+      assert.throws(() => engineConfig(nunc, s.model, { ...settings, reserveTokens }), { code: "CONFIG" });
+    }
+  }
+});
+
 test("maintenance prompts and optional slot selection use organizing target rather than fractional reserve", async () => {
   const s = await input();
   const plan = memoryPlan(s.fixed, s.model, s.config);
@@ -79,13 +148,25 @@ test("final tail binds update/remove to exact current IDs, including empty M", a
   }
 });
 
+test("the extraction shortlist exposes exactly the 24 candidates advertised in the transcript tail", async () => {
+  const s = await input();
+  const candidates = Array.from({ length: 26 }, (_, index) => tool(`e${index}`, `c${index}`, "x".repeat(index === 25 ? 500 : 300)));
+  s.active = [user("old", "Older source"), ...candidates];
+  s.cleanupCandidateScope = candidates.map(({ entryId }) => ({ entryId, messageIndex: 0 })).reverse();
+  const built = extractionContext(s, 1, 8192, s.active, []);
+  assert.deepEqual(built.semanticCandidateScope.map(({ entryId }) => entryId), [...candidates.slice(0, 23), candidates[25]!].map(({ entryId }) => entryId));
+  const advertised = textBlocks(built).find(block => block.startsWith('{"cleanupCandidates":'));
+  assert.deepEqual(JSON.parse(advertised!).cleanupCandidates, built.semanticCandidateScope);
+  assert.equal(extractionContext(s, 0, 8192, s.active, []).semanticCandidateScope.length, 26, "cleanup-only requests do not retire history");
+});
+
 test("provenance varies only the final instruction and preserves cleanup position and ID suffix", async () => {
   const s = await input();
   s.memory = { version: 1, slots: [{ id: "s1", text: "A stable fact." }], nextId: 2 };
   s.config.toolResultCleanup = true;
   s.active.push({ entryId: "tool", sourceRole: "toolResult", messages: [{
     role: "toolResult", toolName: "read", toolCallId: "c1", isError: false,
-    content: [{ type: "text", text: "Evidence body" }], timestamp: 0,
+    content: [{ type: "text", text: "Evidence body".repeat(25) }], timestamp: 0,
   }] });
   s.cleanupCandidateScope = [{ entryId: "tool", messageIndex: 0 }];
   const before = textBlocks(extractionContext(s, 1, 8192, s.active, []));
@@ -93,7 +174,7 @@ test("provenance varies only the final instruction and preserves cleanup positio
   s.slotProvenance = { s1: { unmodifiedTurns: 5, unmodifiedCompactions: 2, originInActiveWindow: false } };
   const after = textBlocks(extractionContext(s, 1, 8192, s.active, []));
   assert.deepEqual(after.slice(0, -1), before.slice(0, -1), "F/M, B/K and cleanup candidate block stay byte-identical");
-  assert.deepEqual(JSON.parse(after.at(-2)!).cleanupCandidates, [{ entryId: "tool", messageIndex: 0, toolName: "read", toolCallId: "c1", textLength: 13 }]);
+  assert.deepEqual(JSON.parse(after.at(-2)!).cleanupCandidates, [{ entryId: "tool", messageIndex: 0, toolName: "read", toolCallId: "c1", textLength: 325 }]);
   assert(after.at(-1)!.includes(`Current M slot provenance: ${JSON.stringify(s.slotProvenance)}. Current M slot IDs:`));
   assert(after.at(-1)!.includes(suffix));
   s.slotProvenance = {};

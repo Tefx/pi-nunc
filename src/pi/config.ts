@@ -1,16 +1,28 @@
 import { readFileSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
-import type { Api, Model } from "@earendil-works/pi-ai";
-import { getAgentDir, SettingsManager } from "@earendil-works/pi-coding-agent";
+import type { Api, Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
+import { clampThinkingLevel } from "@earendil-works/pi-ai/compat";
+import { getAgentDir, SettingsManager, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { EngineConfig } from "../engine/index.js";
-import { omitsSerializedOutputCap, outputFloor } from "../engine/accounting.js";
-import { EngineError, validateConfig } from "../engine/validation.js";
+import { extractionOutputPlan, inputLimit, omitsSerializedOutputCap, outputFloor } from "../engine/accounting.js";
+import { maintenanceThinkingOptions } from "../engine/pi-model.js";
+import { EngineError, validateConfig, validateExtractionBudget } from "../engine/validation.js";
+
+const thinkingLevels: ReadonlySet<unknown> = new Set<ModelThinkingLevel>(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+
+export interface ExtractionConfig {
+  toolResults?: "auto" | "full";
+  headTailChars?: number;
+  outputTokens?: number | "auto";
+  model?: string;
+  thinking?: ModelThinkingLevel;
+}
 
 export interface NuncConfig {
   policyFile?: string;
   memory?: { fraction?: number; maxTokens?: number; targetTokens?: number; hardMaxTokens?: number };
   rolling?: { keepRecentFraction?: number; targetTokens?: number };
-  extraction?: { toolResults?: "auto" | "full"; headTailChars?: number; outputTokens?: number | "auto" };
+  extraction?: ExtractionConfig;
   budget?: { safetyTokens?: number; growthTokens?: number; extraMainInputTokens?: number; extraExtractionInputTokens?: number; inputLimit?: number; imageTokens?: number };
 }
 function object(value: unknown, keys: string[] | undefined, label: string): Record<string, unknown> {
@@ -18,17 +30,34 @@ function object(value: unknown, keys: string[] | undefined, label: string): Reco
   if (keys) for (const key of Object.keys(value)) if (!keys.includes(key)) throw new EngineError("CONFIG", `Unknown ${label}.${key}`);
   return value as Record<string, unknown>;
 }
+function extractionModelId(value: unknown): { provider: string; modelId: string } {
+  if (typeof value === "string") {
+    const slash = value.indexOf("/");
+    if (slash >= 0) {
+      const provider = value.slice(0, slash).trim();
+      const modelId = value.slice(slash + 1).trim();
+      if (provider && modelId) return { provider, modelId };
+    }
+  }
+  throw new EngineError("CONFIG", 'Invalid extraction.model: expected "<provider>/<model-id>"');
+}
+
+const configSections = {
+  memory: ["fraction", "maxTokens", "targetTokens", "hardMaxTokens"], rolling: ["keepRecentFraction", "targetTokens"],
+  extraction: ["toolResults", "headTailChars", "outputTokens", "model", "thinking"],
+  budget: ["safetyTokens", "growthTokens", "extraMainInputTokens", "extraExtractionInputTokens", "inputLimit", "imageTokens"],
+} satisfies Record<string, string[]>;
+
 export function parseConfig(value: unknown): NuncConfig {
   const root = object(value, ["policyFile", "memory", "rolling", "extraction", "budget"], "nunc");
   if (root.policyFile !== undefined && (typeof root.policyFile !== "string" || !root.policyFile.trim())) throw new EngineError("CONFIG", "policyFile must be a nonempty path");
-  const sections: Record<string, string[]> = {
-    memory: ["fraction", "maxTokens", "targetTokens", "hardMaxTokens"], rolling: ["keepRecentFraction", "targetTokens"], extraction: ["toolResults", "headTailChars", "outputTokens"],
-    budget: ["safetyTokens", "growthTokens", "extraMainInputTokens", "extraExtractionInputTokens", "inputLimit", "imageTokens"],
-  };
-  for (const [section, keys] of Object.entries(sections)) {
+  for (const [section, keys] of Object.entries(configSections)) {
     if (root[section] === undefined) continue;
     for (const [key, v] of Object.entries(object(root[section], keys, section))) {
-      const valid = key === "toolResults" ? v === "auto" || v === "full"
+      if (v === undefined) continue;
+      if (key === "model") { extractionModelId(v); continue; }
+      const valid = key === "thinking" ? thinkingLevels.has(v)
+        : key === "toolResults" ? v === "auto" || v === "full"
         : key === "outputTokens" && v === "auto" ? true
         : key === "fraction" ? typeof v === "number" && v >= 0 && v < 1
         : key === "keepRecentFraction" ? typeof v === "number" && v > 0 && v < 1
@@ -41,7 +70,7 @@ export function parseConfig(value: unknown): NuncConfig {
 export function readConfig(flag: unknown, cwd: string, settings: { projectNunc?: unknown; globalNunc?: unknown; projectTrusted?: boolean } = {}): { config: NuncConfig; configFile?: string } {
   if (flag === undefined) {
     const [global, project] = parseSettingsLayers(settings);
-    const { memoryTools: _memoryTools, toolResultCleanup: _cleanup, ...config } = { ...global, ...project };
+    const { memoryTools: _memoryTools, toolResultCleanup: _cleanup, ...config } = mergeSettingsConfig(global, project);
     if (config.policyFile !== undefined && !isAbsolute(config.policyFile)) config.policyFile = resolve(cwd, config.policyFile);
     return { config };
   }
@@ -55,6 +84,79 @@ export function readConfig(flag: unknown, cwd: string, settings: { projectNunc?:
     throw new EngineError("CONFIG", `Cannot load Nunc configuration: ${configFile}`, { cause });
   }
 }
+function configuredExtractionIdentity(config: NuncConfig, sessionModel?: Model<Api>) {
+  if (config.extraction?.model === undefined) return;
+  const identity = extractionModelId(config.extraction.model);
+  if (!sessionModel || identity.provider !== sessionModel.provider || identity.modelId !== sessionModel.id) return identity;
+}
+
+type ExtractionModelContext = Pick<ExtensionContext, "model"> & {
+  modelRegistry: Pick<ExtensionContext["modelRegistry"], "getAll">;
+};
+
+/** Resolve just the physical model, independently of thinking and budget validation. */
+export function resolveExtractionModel(config: NuncConfig, ctx: ExtractionModelContext): Model<Api> {
+  const identity = configuredExtractionIdentity(config, ctx.model);
+  const model = identity === undefined ? ctx.model : ctx.modelRegistry.getAll().find(candidate =>
+    candidate.provider === identity.provider && candidate.id === identity.modelId);
+  if (!model) throw new EngineError("CONFIG", identity ? `Unknown extraction model: ${identity.provider}/${identity.modelId}` : "No session model selected for extraction");
+  if (model.api === "pi-virtual") throw new EngineError("CONFIG", "Extraction requires a physical model, not a pi-virtual model");
+  return model;
+}
+
+function sharedBudget(config: NuncConfig) {
+  return { safetyTokens: config.budget?.safetyTokens ?? 1024, ...(config.budget?.inputLimit === undefined ? {} : { inputLimit: config.budget.inputLimit }) };
+}
+
+function makeExtractionBudget(config: NuncConfig, model: Model<Api>, uncapped: boolean, configuredOutput: number | "auto" | undefined): EngineConfig["extraction"] {
+  const outputAuto = typeof configuredOutput !== "number";
+  return { ...sharedBudget(config), outputTokens: outputAuto ? Math.min(8192, model.maxTokens) : configuredOutput,
+    ...(outputAuto ? { outputAuto: true } : {}), ...(uncapped ? { outputUncapped: true } : {}),
+    extraInputTokens: config.budget?.extraExtractionInputTokens ?? 0, toolResults: config.extraction?.toolResults ?? "auto", headTailChars: config.extraction?.headTailChars ?? 200 };
+}
+
+export function extractionBudget(config: NuncConfig, executionModel: Model<Api>, uncapped = omitsSerializedOutputCap(executionModel)): EngineConfig["extraction"] {
+  const budget = makeExtractionBudget(config, executionModel, uncapped, config.extraction?.outputTokens);
+  validateExtractionBudget(budget);
+  inputLimit(executionModel, budget);
+  return budget;
+}
+
+export interface ExtractionSelection {
+  model: Model<Api>;
+  thinking: ModelThinkingLevel | undefined;
+  budget: EngineConfig["extraction"];
+  configuredModel: string | undefined;
+  configuredThinking: ModelThinkingLevel | undefined;
+  inherited: boolean;
+}
+
+export function resolveExtractionSelection(config: NuncConfig, ctx: ExtractionModelContext & Pick<ExtensionContext, "thinkingLevel">): ExtractionSelection {
+  const selected = resolveExtractionModel(config, ctx);
+  const model = structuredClone(selected);
+  const configuredModel = config.extraction?.model;
+  const configuredThinking = config.extraction?.thinking;
+  const inherited = configuredThinking === undefined;
+  let thinking = configuredThinking ?? ctx.thinkingLevel;
+  let budget: EngineConfig["extraction"];
+  try {
+    budget = extractionBudget(config, model);
+  } catch (error) {
+    if (error instanceof EngineError && error.code === "CAPACITY") throw new EngineError("CONFIG", error.message, { cause: error });
+    throw error;
+  }
+  if (!inherited) {
+    maintenanceThinkingOptions(model, configuredThinking, budget.outputAuto ? extractionOutputPlan(model, budget).desired : budget.outputTokens, "explicit");
+  } else if (selected !== ctx.model) {
+    thinking = model.reasoning && thinking !== undefined ? clampThinkingLevel(model, thinking) : undefined;
+    // OpenAI-family raw adapters implement off by omitting the effort option.
+    // An empty options object on any other route means no raw thinking control.
+    const offByOmission = thinking === "off" && ["openai-completions", "openai-responses", "openai-codex-responses", "azure-openai-responses"].includes(model.api);
+    if (!offByOmission && Object.keys(maintenanceThinkingOptions(model, thinking, budget.outputTokens)).length === 0) thinking = undefined;
+  }
+  return { model, thinking, budget, configuredModel, configuredThinking, inherited };
+}
+
 export interface HostCompactionSettings { reserveTokens: number; keepRecentTokens: number }
 export function engineConfig(config: NuncConfig, model: Model<Api>, settings: HostCompactionSettings, uncapped = omitsSerializedOutputCap(model)): EngineConfig {
   const triggerTokens = model.contextWindow - settings.reserveTokens;
@@ -72,10 +174,11 @@ export function engineConfig(config: NuncConfig, model: Model<Api>, settings: Ho
       "google-generative-ai", "google-vertex", "mistral-conversations", "bedrock-converse-stream"].includes(model.api);
   const mainOutput = model.maxTokens;
   const mainReserve = Math.min(mainOutput, Math.max(outputFloor(model), settings.reserveTokens));
-  // Existing explicit values remain effective; /nunc explains legacy full-ceiling reserves.
-  const outputAuto = config.extraction?.outputTokens === undefined || config.extraction.outputTokens === "auto";
-  const outputTokens = outputAuto ? Math.min(8192, model.maxTokens) : config.extraction!.outputTokens as number;
-  const common = { safetyTokens: config.budget?.safetyTokens ?? 1024, ...(config.budget?.inputLimit === undefined ? {} : { inputLimit: config.budget.inputLimit }) };
+  // A separate execution model gets its own budget when resolved. Keep a
+  // session-compatible default here for callers that still need EngineConfig.
+  const extraction = configuredExtractionIdentity(config, model)
+    ? makeExtractionBudget(config, model, uncapped, undefined)
+    : extractionBudget(config, model, uncapped);
   const result: EngineConfig = {
     triggerTokens,
     memory: { fraction: config.memory?.fraction ?? 0.1, targetTokens: config.memory?.targetTokens ?? 8192,
@@ -85,9 +188,10 @@ export function engineConfig(config: NuncConfig, model: Model<Api>, settings: Ho
     ...(config.rolling?.targetTokens !== undefined ? { keepRecentTargetTokens: config.rolling.targetTokens }
       : config.rolling?.keepRecentFraction === undefined ? { keepRecentTargetTokens: settings.keepRecentTokens > 1 ? Math.max(1, settings.keepRecentTokens) : Math.min(32768, Math.max(1, Math.floor(triggerTokens * 0.15))) } : {}),
     ...(config.rolling?.keepRecentFraction === undefined ? { keepRecentTokens: settings.keepRecentTokens } : {}),
+    hostKeepRecentTokens: settings.keepRecentTokens,
     growthTokens: config.budget?.growthTokens ?? 1024,
-    main: { ...common, outputTokens: mainOutput, ...(nativeContextOutput ? { nativeOutputReserve: mainReserve } : {}), extraInputTokens: config.budget?.extraMainInputTokens ?? 0 },
-    extraction: { ...common, outputTokens, ...(outputAuto ? { outputAuto: true } : {}), ...(uncapped ? { outputUncapped: true } : {}), extraInputTokens: config.budget?.extraExtractionInputTokens ?? 0, toolResults: config.extraction?.toolResults ?? "auto", headTailChars: config.extraction?.headTailChars ?? 200 },
+    main: { ...sharedBudget(config), outputTokens: mainOutput, ...(nativeContextOutput ? { nativeOutputReserve: mainReserve } : {}), extraInputTokens: config.budget?.extraMainInputTokens ?? 0 },
+    extraction,
     ...(config.budget?.imageTokens === undefined ? {} : { imageTokens: config.budget.imageTokens }),
   };
   validateConfig(result);
@@ -98,6 +202,24 @@ export interface NuncSettings extends NuncConfig {
   /** Enables both memory tools, including selected-branch read-only history lookup; default false. */
   memoryTools?: boolean;
   toolResultCleanup?: boolean;
+}
+
+function definedFields<T extends object>(value: T): Partial<T> {
+  const fields: Partial<T> = { ...value };
+  for (const key in fields) {
+    if (Object.hasOwn(fields, key) && fields[key] === undefined) delete fields[key];
+  }
+  return fields;
+}
+
+/** Merge parsed settings from global and trusted project layers. */
+export function mergeSettingsConfig(global: NuncSettings, project: NuncSettings): NuncSettings {
+  const merged: NuncSettings = { ...definedFields(global), ...definedFields(project) };
+  for (const section of ["memory", "rolling", "extraction", "budget"] as const) {
+    const base = global[section], override = project[section];
+    if (base !== undefined || override !== undefined) merged[section] = { ...definedFields(base ?? {}), ...definedFields(override ?? {}) };
+  }
+  return merged;
 }
 
 export function loadSettingsManager(cwd: string, projectTrusted: boolean, agentDir = getAgentDir()): SettingsManager {

@@ -7,20 +7,20 @@ import { createEventBus, ModelRegistry, ModelRuntime, type ExtensionAPI, type Ex
 import { Type } from "typebox";
 import { estimateTextAndImageContentTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { bindHostSettings, contextSurface } from "pi-nunc/pi";
-import { emptyMemory, renderMemoryWithFallback, loadPolicy, type MaintenanceResult, type ToolResultCleanupResult } from "../../src/engine/index.js";
-import { maintenanceLines, lastMainLines } from "../../src/ui/status.js";
+import { emptyMemory, renderMemoryWithFallback, loadPolicy, maintain, type MaintenanceResult, type ToolResultCleanupResult } from "../../src/engine/index.js";
+import { detailsLines, maintenanceLines, lastMainLines } from "../../src/ui/status.js";
 import { join } from "node:path";
 import { historyPlanningEstimate, mainContext, memoryTokens, messageTokens, requestTokens, textTokens } from "../../src/engine/accounting.js";
 import { Admission, type AdmissionObservation } from "../../src/pi/admission.js";
 import { createContextSurface } from "../../src/pi/context.js";
-import { engineConfig } from "../../src/pi/config.js";
+import { engineConfig, resolveExtractionSelection, type NuncConfig } from "../../src/pi/config.js";
 import { applyLastUserTextAppend, createAppendExtension, SYNTHETIC_LAST_USER_APPEND, SYNTHETIC_LAST_USER_APPEND_B } from "./append-fixture.js";
 import { project } from "../../src/pi/projection.js";
 import { buildContextNodes } from "../../src/ui/context-tree.js";
-import { answer } from "../engine/fixtures.js";
+import { answer, input } from "../engine/fixtures.js";
 import { fixture, memoryPatch, surfacePort as port, preparedSurface as prepared, responsesSSE } from "./fixtures.js";
 
-const LONG = "Exact body 中文 🦉\n" + "z".repeat(4000);
+const LONG = "Exact body \u4e2d\u6587 🦉\n" + "z".repeat(4000);
 const HOOK_A = "HOOK_A_TEMP_INJECTION";
 const HOOK_B = "HOOK_B_TEMP_INJECTION";
 const QUEUED = "queued-D-not-in-layout";
@@ -46,6 +46,70 @@ test("empty tools and empty M fallback match actual request planning", async t =
   assert.equal(view.layout.planning?.tokens, expected);
   assert.equal(view.layout.heuristic.tokens, expected);
   assert(expected > requestTokens(mainContext(fixed, [], projected.active)));
+});
+
+test("context separates session, frozen maintenance execution, and target identities", async t => {
+  const h = await prepared(t);
+  const ctx = h.ctx();
+  const main = ctx.model!;
+  const target = h.f.faux.getModel("small");
+  assert(target);
+  const execution = fauxProvider({ api: "openai-completions", provider: "acme", models: [{ id: "extract", contextWindow: 48000, maxTokens: 4000 }] });
+  ctx.modelRegistry.registerProvider(execution.provider);
+  const engineInput = await input();
+  const settings = { reserveTokens: 36000, keepRecentTokens: 1 };
+  const config = engineConfig({}, main, settings);
+  let extraction: NonNullable<NuncConfig["extraction"]> = { model: "acme/extract", thinking: "off", outputTokens: 2000, toolResults: "full" };
+  const surface = createContextSurface({ pi: h.pi(), memory: h.memory(), fixed: () => engineInput.fixed,
+    config: () => config, extraction: context => resolveExtractionSelection({ extraction }, context) });
+  const selected = resolveExtractionSelection({ extraction }, ctx);
+  const current = surface.read(ctx).current;
+  assert.equal(current.model?.id, main.id);
+  assert.equal(current.budget.modelWindow, main.contextWindow);
+  assert.equal(current.budget.triggerTokens, config.triggerTokens);
+  assert.equal(current.budget.mainBeforeTokens, current.layout.planning?.tokens);
+  assert.deepEqual(current.extractionModel, { id: "extract", provider: "acme", api: "openai-completions" });
+  assert.equal(current.configuredExtractionModel, "acme/extract");
+  assert.equal(current.extractionThinking, "off");
+  assert.equal(current.configuredExtractionThinking, "off");
+  assert.equal(current.extractionThinkingInherited, false);
+  assert.equal(current.budget.extractionInputLimit, 48000 - 2000 - selected.budget.safetyTokens);
+  assert.equal(current.budget.extractionOutputCapTokens, 2000);
+
+  const { fixed, memory, active } = engineInput;
+  surface.beginMaintenance({ fixed, memory, active, ctx, model: main, config, reason: "manual", extraction: selected });
+  const result = await maintain({ ...engineInput, model: main, config, extraction: selected,
+    target: { model: target, config: engineConfig({}, target, settings) } }, async request => {
+    assert.equal(request.model.id, "extract");
+    return answer(undefined, request.model);
+  });
+  assert(result.ok, result.ok ? "" : result.message);
+  surface.noteEngine(result);
+  extraction = { model: "acme/extract", thinking: "high" };
+  const view = surface.read(ctx);
+  assert.match(view.current.extractionError ?? "", /thinking high is unsupported/);
+  const last = view.lastMaintenance!;
+  assert.equal(last.model.id, main.id);
+  assert.equal(last.modelWindow, main.contextWindow);
+  assert.deepEqual(last.extractionModel, current.extractionModel);
+  assert.equal(last.extractionThinking, "off", "the recorded attempt does not follow live settings");
+  assert.equal(last.extractionBudget?.extractionOutputTokens, 2000);
+  assert.equal(last.target?.modelId, target.id);
+  const report = detailsLines({ view, diagnostics: [] });
+  assert.match(report, /Main session model: nunc-pi-fixture\/large/);
+  assert.match(report, /Main projected input: \d+ · runway /);
+  assert.match(report, /Extraction unavailable: .*thinking high is unsupported/);
+  assert.match(report, /Maintenance execution model: acme\/extract · configured acme\/extract/);
+  assert.match(report, /Maintenance thinking: off · configured off/);
+  assert.match(report, /Target: nunc-pi-fixture\/small/);
+
+  surface.beginMaintenance({ fixed, memory, active, ctx, model: main, config, reason: "manual",
+    extraction: { extractionError: view.current.extractionError!, configuredModel: extraction.model!, configuredThinking: "high" } });
+  const failed = surface.read(ctx).lastMaintenance!;
+  assert.equal(failed.extractionBudget, undefined);
+  assert.equal(failed.target, undefined);
+  assert.equal(failed.mainPlan?.effectiveTrigger, current.budget.effectiveTrigger);
+  assert.match(maintenanceLines(failed).join("\n"), /Main before: [\d,]+ \/ input plan [\d,]+/);
 });
 
 test("current memory position becomes unknown after native edits lose the sent boundary correspondence", async t => {

@@ -32,7 +32,8 @@ export function omitsRouteOutputCap(model: Model<Api>, _registry: Pick<ModelRegi
 /** Public Pi complete: native authentication/transport remain host-owned.
  * Raw calls need API-specific thinking options; omitting them does not inherit
  * the session's thinking level. */
-export function piComplete(registry: Pick<ModelRegistry, "complete">, thinking?: ModelThinkingLevel): Complete {
+export function piComplete(registry: Pick<ModelRegistry, "complete">, thinking?: ModelThinkingLevel,
+  thinkingMode: "explicit" | "inherited" = "inherited"): Complete {
   return ({ model, context, outputTokens, signal }) => {
     if (hasRawSamplingParams(model.samplingParams) || hasRawSamplingParams(model.samplingParamsByThinkingLevel)) {
       throw new EngineError("CONFIG", "Raw model sampling overrides are unsupported for maintenance");
@@ -44,7 +45,7 @@ export function piComplete(registry: Pick<ModelRegistry, "complete">, thinking?:
       cacheRetention: "none",
       transport: "sse",
       sessionId: randomUUID(),
-      ...maintenanceThinkingOptions(model, thinking, outputTokens),
+      ...maintenanceThinkingOptions(model, thinking, outputTokens, thinkingMode),
       ...(["google-vertex", "google-generative-ai"].includes(model.api) ? {
         onPayload: (payload: unknown) => {
           if (!record(payload)) throw new EngineError("CONFIG", "Expected a Google payload object");
@@ -117,9 +118,19 @@ export function validateThinkingBudget(kind: "anthropic" | "google", budget: unk
     : `Google thinkingBudget must be -1 (automatic) or a nonnegative integer below maxOutputTokens (${outputTokens})`);
 }
 
-export function maintenanceThinkingOptions(model: Model<Api>, thinking: ModelThinkingLevel | undefined, outputTokens: number): Record<string, unknown> {
-  if (thinking === undefined || !["openai-completions", "openai-responses", "openai-codex-responses", "azure-openai-responses", "anthropic-messages", "google-generative-ai", "google-vertex"].includes(model.api)) return {};
-  if (clampThinkingLevel(model, thinking) !== thinking) throw new EngineError("CONFIG", `Maintenance thinking ${thinking} is unsupported by the current native model`);
+export function maintenanceThinkingOptions(model: Model<Api>, thinking: ModelThinkingLevel | undefined, outputTokens: number,
+  mode: "explicit" | "inherited" = "inherited"): Record<string, unknown> {
+  if (thinking === undefined) return {};
+  const google = model.api === "google-generative-ai" || model.api === "google-vertex";
+  const id = model.id.toLowerCase();
+  if (mode === "explicit" && thinking === "off" && google && id.includes("2.5-pro")) {
+    throw new EngineError("CONFIG", "Maintenance thinking off is unsupported by Gemini 2.5 Pro; it requires a positive thinking budget");
+  }
+  const rawSupported = google || ["openai-completions", "openai-responses", "openai-codex-responses", "azure-openai-responses", "anthropic-messages"].includes(model.api);
+  if (mode === "inherited" && !rawSupported) return {};
+  requireThat(rawSupported || thinking === "off", "CONFIG", `Maintenance thinking ${thinking} is unsupported by raw API ${model.api}`);
+  requireThat(clampThinkingLevel(model, thinking) === thinking, "CONFIG", `Maintenance thinking ${thinking} is unsupported by the current native model`);
+  if (!rawSupported) return {};
   if (model.api === "anthropic-messages") {
     if (thinking === "off") return { thinkingEnabled: false };
     const effort = model.thinkingLevelMap?.[thinking] ?? (thinking === "minimal" ? "low" : thinking);
@@ -133,19 +144,22 @@ export function maintenanceThinkingOptions(model: Model<Api>, thinking: ModelThi
     validateThinkingBudget("anthropic", thinkingBudgetTokens, outputTokens);
     return { thinkingEnabled: true, effort, thinkingBudgetTokens };
   }
-  if (model.api === "google-generative-ai" || model.api === "google-vertex") {
+  if (google) {
     if (thinking === "off") return { thinking: { enabled: false } };
     const level = (model.thinkingLevelMap?.[thinking] ?? thinking).toLowerCase();
     if (level !== "minimal" && level !== "low" && level !== "medium" && level !== "high" && level !== "xhigh") {
       throw new EngineError("CONFIG", `Unsupported Google thinking level mapping for ${model.provider}/${model.id}: ${thinking}`);
     }
-    const id = model.id.toLowerCase();
     const major = Number(/gemini(?:-live)?-(\d+)/.exec(id)?.[1]);
     const usesLevel = /gemini-3(?:\.\d+)?-(?:pro|flash)|gemma-?4/.test(id) || major >= 4 ||
       id === "gemini-flash-latest" || id === "gemini-flash-lite-latest";
     if (usesLevel) return { thinking: { enabled: true, level: level.toUpperCase() } };
     const budgets = { minimal: id.includes("2.5-flash-lite") ? 512 : 128, low: 2048, medium: 8192, high: id.includes("2.5-flash") ? 24576 : 32768 };
-    const budgetTokens = /2\.5-(?:pro|flash)/.test(id) ? budgets[level === "xhigh" ? "high" : level] : -1;
+    let budgetTokens = /2\.5-(?:pro|flash)/.test(id) ? budgets[level === "xhigh" ? "high" : level] : -1;
+    if (mode === "inherited" && budgetTokens >= outputTokens && budgetTokens !== -1) {
+      requireThat(outputTokens >= 2048, "CONFIG", "Clamping inherited Google thinkingBudget requires maxOutputTokens of at least 2048");
+      budgetTokens = Math.min(budgetTokens, outputTokens - 1024);
+    }
     validateThinkingBudget("google", budgetTokens, outputTokens);
     return { thinking: { enabled: true, budgetTokens } };
   }

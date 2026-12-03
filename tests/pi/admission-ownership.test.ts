@@ -135,6 +135,30 @@ test("maintenance admission carries its measured correction through native input
   assert.equal(main.stopReason, "stop"); assert.equal(e.faux.state.callCount, 2, "main uses its own unchanged admission estimate");
 });
 
+test("explicit maintenance wrapping owns the second provider without taking over its independent calls", async t => {
+  const e = await env(); t.after(() => e.admission.close(e.ctx));
+  const secondary = fauxProvider({ api: "openai-completions", provider: "secondary", models: [{ id: "extraction", contextWindow: 18000, maxTokens: 10000 }] });
+  secondary.setResponses([fauxAssistantMessage("Independent response"), fauxAssistantMessage("Maintenance response")]);
+  const model = secondary.getModel();
+  e.registry.registerProvider(secondary.provider);
+  e.admission.ensure(e.ctx, model);
+  assert.notEqual(e.registry.getRegisteredNativeProvider(model.provider), secondary.provider);
+  assert.equal(e.registry.getRegisteredNativeProvider(e.model.provider), e.held);
+  const request = { model, context: e.context, outputTokens: 9000, signal: e.options.signal };
+  const direct = piComplete(e.registry);
+  const complete = e.admission.complete(direct);
+  assert.equal((await direct(request) as AssistantMessage).stopReason, "stop");
+  assert.equal((await complete({ ...request, context: e.huge }) as AssistantMessage).stopReason, "error");
+  assert.equal((await complete(request) as AssistantMessage).stopReason, "stop");
+  assert.equal(secondary.state.callCount, 2);
+  assert.deepEqual(e.observations.map(o => [o.kind, o.outcome, o.code]), [
+    ["unknown", "delegate", undefined], ["maintenance", "reject", "CAPACITY"], ["maintenance", "delegate", undefined],
+  ]);
+  e.admission.close(e.ctx);
+  assert.equal(e.registry.getRegisteredNativeProvider(model.provider), secondary.provider);
+  assert.equal(e.registry.getRegisteredNativeProvider(e.model.provider), e.faux.provider);
+});
+
 test("native interposition preserves declarative per-model headers through Pi authentication and serialization", async t => {
   const e = await env();
   t.after(() => e.admission.close(e.ctx));

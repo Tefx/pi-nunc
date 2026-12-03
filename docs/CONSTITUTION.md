@@ -43,11 +43,11 @@ Ordinary requests retain the accepted stable layout and prefix boundaries. Windo
 
 ## 5. Calls and Resource Boundaries
 
-Do not add a separate compaction scheduler, per-turn memory scans, mandatory memory tool calls, or background review. Normal maintenance uses one existing opportunity on the current model. The accepted UI cleanup entry point uses at most one call; it does not retry on model failure or if cleanup reduces nothing.
+Do not add a separate compaction scheduler, per-turn memory scans, mandatory memory tool calls, or background review. Normal maintenance uses one existing opportunity. Extraction inherits the current model (`ctx.model`) and thinking (`ctx.thinkingLevel`) by default; Nunc has no default model override. Users may explicitly set `extraction.model` and `extraction.thinking` for maintenance and eligible UI cleanup without changing the main session's selection. UI cleanup uses at most one call and does not retry on model failure or if cleanup reduces nothing.
 
 Distinguish planning targets, explicit hard limits, actual API caps, and real costs. Heuristics are not tokenizer proofs, and unknown costs are not zero. Explicit limits and actual admission still apply; do not quietly drop user input or bypass capacity checks to send a request.
 
-Keep failures explicit: do not add JSON repair, model switching, automatic cap doubling, or recovery request loops. If a single maintenance response is invalid or truncated (`RESPONSE`), a deterministic mechanical window roll may prevent the session from stalling without rewriting existing `M` or making another model call. Preserve existing `M`, a legal cut for `K`, and lossless mechanical cleanup only; disclose the degraded result in the summary, carrier, and status footer. Other capacity and transport failures keep their existing handling and do not become general success guarantees.
+Keep failures explicit: do not add JSON repair, automatic model switching, cap doubling, or recovery request loops. If an explicit `extraction.model` or `extraction.thinking` fails validation, authentication, or execution, do not silently fall back to `ctx.model`, another model, another credential, or another thinking level. The eligible model-free mechanical roll below does not substitute an extraction request or count as successful extraction. Extraction-only failures must not disable valid main projection or independent memory reads and patches.
 
 ### Maintenance decoding and mechanical fallback boundary
 
@@ -62,6 +62,8 @@ The saved summary and model carrier explicitly warn that retired history was not
 Nunc does not currently provide a cross-session memory store, proactive history retrieval, external document writing, a general knowledge graph, a database of ground truth, permanent semantic dependency tracking, or automatic memory correction.
 
 Nunc does not own task management, model or credential management, or provider transport. It does not require other agent systems. Optional compatibility integration to account for actual host requests does not authorize choosing identities, scheduling other agents, or copying their state.
+
+Both settings-based and file-based extraction configuration must disclose compatibility limits, resource ownership, and data handling. Compatibility depends on the selected model, native API, thinking level, input types, and Pi-managed authentication; registry presence is not a compatibility or auth guarantee. Extraction uses the selected route's billing, cache behavior, and latency, independently of the main request. Pi and the provider own authentication, transport, billing and cache behavior; Nunc owns only its request construction, planning and reporting. Do not promise a price, cache hit, or latency saving. A different provider receives frozen F/M and the selected B/K transcript, including instructions, tool data, and native images when present. Configure a different provider only when its data-handling terms permit that transfer.
 
 These are current limits, not barriers to explicit future product requirements. Any new requirement must disclose changes in compatibility, resources, and behavior; existing fields and tests do not imply new promises.
 

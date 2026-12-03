@@ -4,6 +4,34 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { initTheme } from "@earendil-works/pi-coding-agent";
+import { KeybindingsManager, TUI_KEYBINDINGS, type TUI } from "@earendil-works/pi-tui";
+import { createContextSurface } from "../../src/pi/context.js";
+import { engineConfig, resolveExtractionSelection } from "../../src/pi/config.js";
+import { NuncOverlay } from "../../src/ui/overlay.js";
+import { preparedSurface } from "./fixtures.js";
+
+test("short F7 Context viewport can scroll from the main model to the extraction error", async t => {
+  initTheme();
+  const h = await preparedSurface(t);
+  const ctx = h.ctx();
+  const context = createContextSurface({ pi: h.pi(), memory: h.memory(), fixed: () => ({ systemPrompt: "", tools: [] }),
+    config: (_ctx, model) => engineConfig({}, model, { reserveTokens: 36000, keepRecentTokens: 1 }),
+    extraction: current => resolveExtractionSelection({ extraction: { model: "acme/missing" } }, current) });
+  const overlay = new NuncOverlay({ ctx, context, memory: h.memory(), theme: ctx.ui.theme,
+    keybindings: new KeybindingsManager(TUI_KEYBINDINGS), done() {},
+    tui: { terminal: { rows: 12, columns: 40 }, requestRender() {} } as TUI });
+  t.after(() => overlay.dispose());
+  overlay.handleInput("\t");
+  let transcript = "";
+  for (let page = 0; page < 12; page++) {
+    transcript += overlay.render(40).join("\n").replace(/\x1b\[[0-9;]*m/g, "") + "\n";
+    overlay.handleInput("\x1b[6~");
+  }
+  assert.match(transcript, /Main session model:/);
+  assert.match(transcript, /Extraction unavailable: Unknown/);
+  assert.match(transcript, /acme\/missing/);
+});
 
 test("stock TUI: F7 overlay, /nunc details, diagnostics, editing, and in-flight requests", { timeout: 120000 }, () => {
   const root = fileURLToPath(new URL("../../../", import.meta.url));

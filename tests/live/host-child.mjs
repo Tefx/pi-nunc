@@ -45,10 +45,10 @@ if (mode === "malformed") {
           process.stdout.write(`${JSON.stringify({ type: "response", id: message.id, command: "compact", success: false, error: process.argv[3] })}\n`);
           continue;
         }
-        const data = message.type === "get_state" ? { sessionId: mode === "utf8" ? "fixture-汉字-🧠" : "fixture-session", sessionFile, model: { provider: model.provider, id: model.id } } : {};
+        const data = message.type === "get_state" ? { sessionId: mode === "utf8" ? "fixture-\u6c49\u5b57-🧠" : "fixture-session", sessionFile, model: { provider: model.provider, id: model.id } } : {};
         const output = Buffer.from(`${JSON.stringify({ type: "response", id: message.id, success: true, data })}\n`);
         if (mode === "utf8") {
-          const split = output.indexOf(Buffer.from("汉")) + 1;
+          const split = output.indexOf(Buffer.from("\u6c49")) + 1;
           process.stdout.write(output.subarray(0, split));
           setTimeout(() => process.stdout.write(output.subarray(split)), 5);
         } else process.stdout.write(output);

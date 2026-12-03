@@ -10,7 +10,7 @@ Tests bind receipts/CLI imports to actual locked/installed versions, never a rel
 
 ## Explicit installation
 
-Ordinary clone, install, build and load use Node **>=22.19.0** and npm **>=11.5.1** on `PATH`. See the README quick start: `git clone https://github.com/tefx/pi-nunc.git`, `npm ci --ignore-scripts --no-audit --no-fund`, `npm run build`, then `node node_modules/@earendil-works/pi-coding-agent/dist/cli.js`. Those commands do not require a Homebrew-only Node or npm path.
+Ordinary clone, install, build and load use Node **>=22.19.0** and npm **>=11.5.1** on `PATH`. Follow the [README source quick start](../README.md#from-source) from a source checkout: `npm ci --ignore-scripts --no-audit --no-fund`, `npm run build`, then `node node_modules/@earendil-works/pi-coding-agent/dist/cli.js`. Those commands do not require a Homebrew-only Node or npm path.
 
 `scripts/check.mjs` validates `process.versions.node` and `npm --version` against `package.json` engines. It records actual observed versions in the check summary. Live preflight records the observed Node version in `Receipt.node` and its SHA-256 binding, so compatible upgrades invalidate earlier receipts. Installation remains an explicit separate command:
 
@@ -57,9 +57,20 @@ Task-retention comparison tests prepare their `current` arm at immutable main-hi
 
 ## Default inheritance and test isolation
 
-Product and real verification use Pi's effective native configuration/model/authentication. A standalone process resolves its own defaults; an invoking runtime forwards its current nonsecret selection to preserve unsaved startup/runtime choices. Tests use a fictional pre-existing native profile and named loopback/configuration overrides; they never inspect real auth. Isolate task sessions/cwd/files/output, without cloning agent/config/auth profiles. Saved settings/defaults and daily sessions remain untouched. Normal native credential refresh/persistence remains Pi-owned and is not subject to a byte-freeze promise.
+Product and real verification use Pi's effective native configuration/model/authentication by default. Keep the three roles separate: Role A is the main session's model, window, trigger and runway; Role B is the configured/effective extraction model and thinking with its own `extractionBudget`; Role C is the optional `compact-for` target forecast, not a dispatched request. A standalone process resolves its own defaults; an invoking runtime forwards its current nonsecret selection to preserve unsaved startup/runtime choices. Tests use a fictional pre-existing native profile and named loopback/configuration overrides; they never inspect real auth. Isolate task sessions/cwd/files/output, without cloning agent/config/auth profiles. Saved settings/defaults and daily sessions remain untouched. Normal native credential refresh/persistence remains Pi-owned and is not subject to a byte-freeze promise.
 
 The runner requires actual target, time/output/known-cost limits and scenarios; `maxCalls` and `maxTotalTokens` may be omitted or null. Defaults need no repeated catalog or approval text. Named overrides record a test reason and differences and affect only the invocation/new task state. Unknown billing stays null. Single-use/reconciliation checks and any configured call/token caps protect actual effects; there is no Nunc authentication preparation or refresh suite. Producer tests prove controlled mechanics; downstream runtime owns real authentication/model use and acceptance judges completeness.
+
+## Configurable extraction and payload-diet verification
+
+Use controlled native transports and distinct model windows/capabilities for these checks. Inspect dispatched payloads, commits, and observation surfaces; equal model names or scripted success alone cannot prove correct routing.
+
+- Check default `ctx.model` / `ctx.thinkingLevel` inheritance, field-wise trusted settings merge, CLI shadowing, a multi-slash registry ID, strict explicit thinking validation, inherited normalization, and rejection of `pi-virtual`. Distinguish provider, model, and route, not just the model ID. A broken explicit selection must not reach a fallback model or credential. Confirm main-turn projection and enabled `nunc_memory_read` / `nunc_memory_patch` still work.
+- Exercise distinct Role A/B/C identities and budgets in `CurrentContext`, `LastMaintenanceContext`, `/nunc details`, and F7 `Context`. Assert that `extractionError` affects only the extraction fields, main metrics and runway stay visible, and `suggestedReserveTokens === undefined` produces no numeric recommendation. For a target, prove full-source extraction on Role B and the separate Role C capacity gate, with no model switch.
+- Compare full and selected request data in engine checks: `transcript()` drops historical thinking but retains native images and tool associations. Test `"auto"` Stage 1 at the `retiringChars = max(1000, headTailChars)` threshold on pure-text B tool bodies, including intact K and mixed-media results. Force Stage 2 across B and K only with capacity/refusal pressure and a genuine size saving. Cover dropping optional candidate metadata, already-refused effective shapes, and zero-send failure when no shape fits. `"full"` and targeted extraction retain full tool bodies. There are no new public diet fields; neither stage changes the stored transcript or retained cut.
+- Test the top-24 advertised semantic scope against the full retained K mechanical scan. Reduced or unadvertised bodies are not authorized for semantic edits; a dropped list grants no semantic scope. F7 `prepareSave` forwards `semanticCandidateScope` for its full eligible cleanup-only request and saves valid M with a warning on extraction failure. Verify the saved revision and cleanup outcomes, not just the warning text.
+
+See [the engine contract](ENGINE.md), [request construction](DESIGN.md#5-tool-results-and-request-construction), and [UI accounting](UI.md#43-estimates-and-budgets). These are local mechanical checks, not evidence of real credentials, provider compatibility beyond the tested routes, cache hits, billing, latency gains, or retention quality.
 
 ## Evidence layers
 

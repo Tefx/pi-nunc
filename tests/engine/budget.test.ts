@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { mainContext, maintain, memoryTokens, observeUsage, requestTokens } from "../../src/engine/index.js";
 import { answer, input, responder, usage, user } from "./fixtures.js";
 import { estimateTextAndImageContentTokens } from "@earendil-works/pi-ai/utils/estimate";
-import { inputLimit, mainAdmissionLimit, messageTokens } from "../../src/engine/accounting.js";
+import { inputLimit, mainAdmissionLimit, memoryPlan, messageTokens } from "../../src/engine/accounting.js";
+import { validateConfig, validateExtractionBudget } from "../../src/engine/validation.js";
 
 test("image accounting uses Pi per-image estimates or an explicit override for user and tool messages", () => {
   const image = { type: "image" as const, data: "AAAA", mimeType: "image/png" };
@@ -38,6 +39,27 @@ test("accounts complete F/envelope/M/R and extraction controls, independent ceil
   assert(a.mainAfterTokens! < a.effectiveTrigger && a.growthTokens! >= 2000);
   assert.equal(result.observations.usage.contextInput, 175);
   assert.equal(result.observations.usage.totalTokens, 215); // reasoning is already included in output
+});
+
+test("Role B overrides only the extraction input plan, using its own automatic output reserve", async () => {
+  const { fixed, model, config, memory } = await input();
+  const base = memoryPlan(fixed, model, config, memory.slots, 10000);
+  assert.equal(base.extractionInputLimit, model.contextWindow - config.extraction.outputTokens - config.extraction.safetyTokens);
+  const execution = { model: { ...model, contextWindow: 16000, maxTokens: 6000 },
+    budget: { ...config.extraction, outputAuto: true, safetyTokens: 300 } };
+  validateExtractionBudget(execution.budget);
+  assert.deepEqual(memoryPlan(fixed, model, config, memory.slots, 10000, execution), { ...base, extractionInputLimit: 9700 });
+  execution.budget.outputAuto = false;
+  assert.deepEqual(memoryPlan(fixed, model, config, memory.slots, 10000, execution), { ...base, extractionInputLimit: 16000 - 4096 - 300 });
+});
+
+test("standalone extraction and full configuration enforce the same budget constraints", async () => {
+  const { config } = await input();
+  for (const override of [{ safetyTokens: 0 }, { inputLimit: 0 }, { outputLimit: 0 }, { headTailChars: 0 }, { nativeOutputReserve: 1024 }]) {
+    const extraction = { ...config.extraction, ...override };
+    assert.throws(() => validateExtractionBudget(extraction), { code: "CONFIG" });
+    assert.throws(() => validateConfig({ ...config, extraction }), { code: "CONFIG" });
+  }
 });
 
 test("default 0.5 retention fraction uses actual history below the trigger without altering memoryLimit", async () => {

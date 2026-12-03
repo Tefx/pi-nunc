@@ -1,6 +1,6 @@
 import type { ContextLayout, ContextMessage, ContextView, CurrentContext, LastMainContext, LastMaintenanceContext, ToolDefinitionView } from "../pi/context.js";
 import type { Slot, SlotProvenance } from "../engine/index.js";
-import { budgetLines, cleanupLines, firstLine, lastMainLines, maintenanceLines, memoryIndexLine, memoryOccupancy, planningLines, thousands, type DiagnosticNote } from "./status.js";
+import { budgetLines, cleanupLines, extractionLines, firstLine, lastMainLines, maintenanceLines, memoryIndexLine, memoryOccupancy, modelLabel, planningLines, thousands, type DiagnosticNote } from "./status.js";
 
 export interface CtxNode {
   id: string;
@@ -27,14 +27,16 @@ export function buildContextNodes(view: ContextView, diagnostics: readonly Diagn
 function scopeCurrent(current: CurrentContext, add: (node: CtxNode) => string): CtxNode {
   const children = [
     ...layoutChildren("current", current.layout, add, current.layout.memory?.slots),
-    add({ id: "current:budget", label: "Budget", preview: budgetPreview(current), children: [] }),
+    add({ id: "current:budget", label: "Budget", preview: budgetLines(current).join("\n"), children: [] }),
     add({ id: "current:counts", label: "Counts", preview: countsPreview(current.layout), children: [] }),
   ];
   return {
     id: "scope:current",
     label: "Current projection",
-    description: current.model ? `${current.model.provider}/${current.model.id}` : "no model",
+    description: `main ${modelLabel(current.model)}${current.extractionError === undefined ? "" : " · extraction unavailable"}`,
     preview: [
+      `Main session model: ${modelLabel(current.model)}`,
+      ...extractionLines(current),
       "Scope: current-path F/R/M projection, not request send order. F can be partial before a persisted declaration; later context/payload hooks are not included.",
       bars(current),
       current.occupied ? "Maintenance occupied" : "",
@@ -116,8 +118,9 @@ function scopeDiagnostics(notes: readonly DiagnosticNote[], add: (node: CtxNode)
 
 function scopeLastMaintenance(last: LastMaintenanceContext | undefined, add: (node: CtxNode) => string): CtxNode {
   if (!last) return { id: "scope:last-maintenance", label: "Last maintenance", description: "none", preview: "No records", children: [] };
+  const summary = maintenanceSummary(last);
   const children: string[] = [
-    add({ id: "maint:summary", label: "Observation", preview: maintenanceSummary(last), children: [] }),
+    add({ id: "maint:summary", label: "Observation", preview: summary, children: [] }),
     add({
       id: "maint:before",
       label: "Before",
@@ -166,8 +169,8 @@ function scopeLastMaintenance(last: LastMaintenanceContext | undefined, add: (no
   return {
     id: "scope:last-maintenance",
     label: "Last maintenance",
-    description: `${last.native}${last.engine ? `/${last.engine}` : ""}`,
-    preview: maintenanceSummary(last),
+    description: `${last.native}${last.engine ? `/${last.engine}` : ""}${last.extractionModel ? ` · execution ${modelLabel(last.extractionModel)}` : ""}`,
+    preview: summary,
     children,
   };
 }
@@ -346,10 +349,6 @@ function meter(value: number | null, cap: number | null): string {
 function tokenLabel(tokens: number | null | undefined, unknown: boolean): string {
   if (tokens === null || tokens === undefined) return "unknown";
   return unknown ? `${thousands(tokens)} + unknown` : `${thousands(tokens)} tok`;
-}
-
-function budgetPreview(current: CurrentContext): string {
-  return budgetLines(current).join("\n");
 }
 
 function countsPreview(layout: ContextLayout): string {

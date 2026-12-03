@@ -22,7 +22,7 @@ import {
 import { extractionContext, readSourceRecords, reduceToolBodies } from "../../src/engine/request.js";
 import { memoryPlan, requestTokens, mainPlanningEstimate } from "../../src/engine/accounting.js";
 import { activeUsageObservation } from "../../src/engine/calibration.js";
-import { disabledToolResultCleanup, messageTextContent } from "../../src/engine/cleanup.js";
+import { disabledToolResultCleanup, eligibleSemanticCandidates, messageTextContent, refKey } from "../../src/engine/cleanup.js";
 import { effectiveActive, project, sealDecisions } from "../../src/pi/projection.js";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { answer, input, responder, tool, user, assistant, sourceRecords } from "./fixtures.js";
@@ -34,13 +34,13 @@ for (const reduced of [false, true]) test(`capacity suppresses cleanup candidate
     tool("large-body", "big", "unreduced evidence ".repeat(1500)),
     user("current", "Keep current work"),
     assistant("small-call", [{ type: "toolCall", id: "small", name: "read", arguments: {} }]),
-    tool("small-body", "small", "x".repeat(450))];
+    tool("small-body", "small", `{ "evidence": "${"x".repeat(450)}" }`)];
   value.eligibleKeptEntryIds = ["current"];
   value.eligibleUsageEntryIds = [];
   value.cleanupCandidateScope = [{ entryId: "small-body", messageIndex: 0 }];
-  value.config.extraction.toolResults = "auto";
+  value.config.extraction.toolResults = reduced ? "auto" : "full";
   const plan = memoryPlan(value.fixed, value.model, value.config, value.memory.slots);
-  const candidate = reduced ? reduceToolBodies(value.active, value.config.extraction.headTailChars) : { source: value.active, omissions: [] };
+  const candidate = reduced ? reduceToolBodies(value.active, 1000, { cut: 3 }) : { source: value.active, omissions: [] };
   const withCandidates = extractionContext(value, 3, plan.organizingTarget, candidate.source, candidate.omissions);
   const without = extractionContext(value, 3, plan.organizingTarget, candidate.source, candidate.omissions, undefined, false);
   const tokens = requestTokens(without);
@@ -60,10 +60,61 @@ for (const reduced of [false, true]) test(`capacity suppresses cleanup candidate
   assert.equal(result.observations.requests, 1);
   assert.equal(result.observations.omissions.length, reduced ? 1 : 0);
   assert.equal(result.observations.accounting!.extractionTokens, tokens);
-  assert.equal(result.candidate.toolResultCleanup!.applied.length, 0);
+  assert.deepEqual(result.candidate.toolResultCleanup!.applied.map(({ kind, action, entryId }) => ({ kind, action, entryId })),
+    [{ kind: "mechanical", action: "compact_json", entryId: "small-body" }]);
   assert.equal(result.candidate.toolResultCleanup!.skipped.length, 1);
   assert.equal(result.candidate.toolResultCleanup!.skipped[0]!.reason, "not_in_candidate_scope");
-  assert.equal(messageText(result.candidate.kept.at(-1)!.messages[0]!), "x".repeat(450));
+  assert.equal(messageText(result.candidate.kept.at(-1)!.messages[0]!), `{ "evidence": "${"x".repeat(450)}" }`);
+});
+
+test("semantic candidates require complete text and savings over both UTF-16 floors", () => {
+  const longRef = { entryId: "long-id".repeat(35), messageIndex: 0 };
+  const markerLength = formatOmitMarker(longRef).length;
+  assert(markerLength > 256);
+  const mixed = tool("mixed", "mixed", "x".repeat(260));
+  const message = mixed.messages[0]; assert(message?.role === "toolResult");
+  message.content.push({ type: "image", data: "AAAA", mimeType: "image/png" });
+  const active = [tool("at-floor", "short", "x".repeat(256)), tool("astral", "astral", "\u{1F600}".repeat(129)),
+    tool(longRef.entryId, "long-id", "x".repeat(markerLength)), mixed,
+    tool("omitted", "omitted", "x".repeat(1000)), tool("unscoped", "unscoped", "x".repeat(260)), user("user", "x".repeat(260))];
+  const scope = new Set(active.filter(entry => entry.entryId !== "unscoped").map(entry => refKey({ entryId: entry.entryId, messageIndex: 0 })));
+  const { omissions } = reduceToolBodies([active[4]!], 150);
+  assert.equal(omissions.length, 1);
+  assert.deepEqual(eligibleSemanticCandidates(active, scope, omissions), [
+    { entryId: "astral", messageIndex: 0, toolName: "read", toolCallId: "astral", textLength: 258 },
+  ]);
+});
+
+test("semantic candidate cap selects the top 24 with earlier ties, then emits in branch order", () => {
+  const active = Array.from({ length: 26 }, (_, index) => tool(`e${index}`, `c${index}`, "x".repeat(index === 25 ? 400 : 300)));
+  const scope = active.map(entry => ({ entryId: entry.entryId, messageIndex: 0 })).reverse();
+  assert.equal(eligibleSemanticCandidates(active, scope).length, 26);
+  const candidates = eligibleSemanticCandidates(active, scope, [], { maxCount: 24 });
+  assert.deepEqual(candidates.map(candidate => candidate.entryId), [...active.slice(0, 23), active[25]!].map(entry => entry.entryId));
+});
+
+test("advertised semantic scope does not narrow retained mechanical cleanup or expand full scope", () => {
+  const args = { path: "notes.txt" };
+  const repeated = "Same original evidence. ".repeat(30);
+  const active = [assistant("first-call", [{ type: "toolCall", id: "first", name: "read", arguments: args }]), tool("keeper", "first", repeated),
+    assistant("repeat-call", [{ type: "toolCall", id: "repeat", name: "read", arguments: args }]), tool("repeat", "repeat", repeated),
+    tool("json", "json", `{ "body": "${"x".repeat(300)}" }`), tool("terminal", "terminal", "x\r\n".repeat(100)),
+    tool("advertised", "advertised", "evidence ".repeat(40)), tool("outside", "outside", "evidence ".repeat(40))];
+  const scope = active.slice(3, -1).map(entry => ({ entryId: entry.entryId, messageIndex: 0 }));
+  const semanticScope = eligibleSemanticCandidates(active, [{ entryId: "advertised", messageIndex: 0 }, { entryId: "outside", messageIndex: 0 }]);
+  const options: CleanupDecisionOptions = { active, retainedEntries: active, candidateScope: scope,
+    initialMemory: emptyMemory(), finalMemory: { version: 1, nextId: 2, slots: [{ id: "s1", text: "Saved evidence" }] },
+    semanticEdits: [{ entryId: "repeat", messageIndex: 0, action: "omit" },
+      { entryId: "json", messageIndex: 0, action: "replace", text: "summary" },
+      { entryId: "advertised", messageIndex: 0, action: "omit" }, { entryId: "outside", messageIndex: 0, action: "omit" }] };
+  const act = ({ applied }: ReturnType<typeof decideToolResultCleanup>) => applied.map(({ entryId, action }) => [entryId, action]);
+  const mechanical = [["repeat", "deduplicate"], ["json", "compact_json"], ["terminal", "clean_terminal"]];
+  const selected = decideToolResultCleanup({ ...options, semanticCandidateScope: new Set(semanticScope.map(refKey)) });
+  assert.deepEqual(act(selected), [...mechanical, ["advertised", "omit"]]);
+  assert.deepEqual(selected.skipped.map(({ entryId, reason }) => [entryId, reason]),
+    ["repeat", "json", "outside"].map(entryId => [entryId, "not_in_candidate_scope"]));
+  assert.deepEqual(act(decideToolResultCleanup({ ...options, semanticCandidateScope: [] })), mechanical);
+  assert.deepEqual(act(decideToolResultCleanup(options)), [["repeat", "omit"], ["json", "replace"], ["terminal", "clean_terminal"], ["advertised", "omit"]]);
 });
 
 function messageText(msg: ActiveEntry["messages"][number]): string {

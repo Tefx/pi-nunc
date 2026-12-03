@@ -5,6 +5,7 @@ export { loadPolicy, builtinPolicyPath } from "./policy.js";
 export { emptyMemory, renderMemoryWithFallback, formatMechanicalFallbackNotice, PATCH_RESPONSE_JSON_SCHEMA, renderMemory, legacyRenderMemory, memoryMessage, applyPatch, parsePatch, isMemoryUnchanged, RESPONSE_CONTRACT, type Patch, type PatchResult, type MemorySelectionBudget } from "./memory.js";
 export {
   decideToolResultCleanup,
+  eligibleSemanticCandidates,
   applyToolResultCleanup,
   formatOmitMarker,
   formatReplaceMarker,
@@ -14,5 +15,5 @@ export {
   type CleanupDecisionOptions,
 } from "./cleanup.js";
 export { hardMemoryLimit, memoryTarget, mainContext, memoryPlan, memoryTokens, messageTokens, requestTokens, messagePlanningEstimate, historyPlanningEstimate, mainPlanningEstimate, observeUsage } from "./accounting.js";
-export { legalCuts, EngineError, validateConfig, validateInterruptedToolBatch, validateMemory } from "./validation.js";
+export { legalCuts, EngineError, validateConfig, validateExtractionBudget, validateInterruptedToolBatch, validateMemory } from "./validation.js";
 export { validateExtractionResponseCapacity } from "./request.js";

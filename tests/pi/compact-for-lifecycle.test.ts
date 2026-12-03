@@ -1,5 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { writeFile } from "node:fs/promises";
+import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
+import { ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { fixture, memoryPatch } from "./fixtures.js";
 import { project } from "../../src/pi/projection.js";
 
@@ -33,6 +36,39 @@ test("a changed session branch cannot receive a stale targeted checkpoint", asyn
   assert.equal(manager.getLeafId(), first);
   assert.equal(manager.getEntries().filter(e => e.type === "compaction").length, 0);
   assert.deepEqual(manager.getEntries(), before);
+});
+
+for (const change of ["catalog model", "configured thinking", "provider error"] as const) test(`compact-for does not save or fall back after Role B ${change}`, async t => {
+  const reports: string[] = [];
+  const f = await fixture({ config: { extraction: { model: "acme/extract", thinking: "low" } },
+    bus: bus => bus.on("nunc:diagnostic", value => reports.push((value as { message: string }).message)) });
+  t.after(() => f.close());
+  const b = fauxProvider({ provider: "acme", api: "openai-completions",
+    models: [{ id: "extract", contextWindow: 48000, maxTokens: 4096, reasoning: true }] });
+  const registry = new ModelRegistry(f.modelRuntime);
+  registry.registerProvider(b.provider);
+  f.seed();
+  const manager = f.runtime.session.sessionManager;
+  const before = project(manager.buildContextEntries());
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  t.after(() => release.resolve());
+  b.setResponses([async context => {
+    entered.resolve(); await release.promise;
+    return change === "provider error" ? fauxAssistantMessage("", { stopReason: "error", errorMessage: "Extraction credentials refused" }) : memoryPatch(context);
+  }]);
+  const pending = f.runtime.session.prompt("/nunc compact-for nunc-pi-fixture/small");
+  await Promise.race([entered.promise, pending]);
+  assert.equal(b.state.callCount, 1);
+  if (change === "catalog model") registry.registerProvider({ ...b.provider,
+    getModels: () => b.provider.getModels().map(model => ({ ...model, contextWindow: model.contextWindow + 1000 })) });
+  if (change === "configured thinking") await writeFile(f.configFile, JSON.stringify({ ...f.config, extraction: { ...f.config.extraction, thinking: "medium" } }));
+  release.resolve(); await pending;
+  assert.equal(f.calls.length, 0);
+  assert.equal(b.state.callCount, 1);
+  assert.deepEqual(project(manager.buildContextEntries()), before);
+  assert.equal(manager.getBranch().filter(entry => entry.type === "compaction").length, 0);
+  assert(!reports.some(report => report.startsWith("Saved compaction")));
+  assert(reports.some(report => change === "provider error" ? report.includes("Extraction credentials refused") : report.includes("candidate discarded")));
 });
 
 test("target per-model settings are used and changing them during extraction rejects the candidate", async t => {

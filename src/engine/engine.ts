@@ -1,13 +1,13 @@
 import { performance } from "node:perf_hooks";
-import { hasRawSamplingParams, maintenanceWireOutputCap, rateLimited, retryMaintenanceComplete } from "./pi-model.js";
+import { hasRawSamplingParams, maintenanceThinkingOptions, maintenanceWireOutputCap, rateLimited, retryMaintenanceComplete } from "./pi-model.js";
 import { isContextOverflow, type AssistantMessage } from "@earendil-works/pi-ai";
-import { effectiveExtractionSource, sameRejectedRequest } from "./calibration.js";
+import { effectiveExtractionSource, extractionExecution } from "./calibration.js";
 import type { ActiveEntry, Complete, MaintenanceCandidate, MaintenanceInput, MaintenanceResult, Observations, RequiredObservation, ToolResultDecision } from "./types.js";
 import { applyPatch, renderMemory } from "./memory.js";
 import { decideToolResultCleanup, applyToolResultCleanup, disabledToolResultCleanup, projectCleanedMessage, retainedToolResultCleanup } from "./cleanup.js";
 import { mainAdmissionLimit, chooseCut, extractionOutputPlan, hardMemoryLimit, historyPlanningEstimate, mainPlanningEstimate, memoryPlan, memoryTokens, messagePlanningEstimate, observeUsage, unknownUsage } from "./accounting.js";
-import { extractionContext, planExtractionRequest, resolveExtractionRequest, validateExtractionResponseCapacity } from "./request.js";
-import { EngineError, integer, legalCuts, nonempty, record, requireThat, validateConfig, validateMemory } from "./validation.js";
+import { planExtractionRequest, resolveExtractionRequest, validateExtractionResponseCapacity } from "./request.js";
+import { EngineError, integer, legalCuts, nonempty, record, requireThat, validateConfig, validateExtractionBudget, validateMemory } from "./validation.js";
 
 function cancelled(signal: AbortSignal): void {
   requireThat(!signal.aborted, "CANCELLED", "Maintenance cancelled before candidate handoff");
@@ -78,6 +78,9 @@ export async function maintain(frozen: MaintenanceInput, complete: Complete): Pr
   try {
     cancelled(signal);
     validateConfig(frozen.config);
+    const execution = extractionExecution(frozen);
+    const { model: extractionModel, budget: extractionBudget } = execution;
+    if (frozen.extraction) validateExtractionBudget(extractionBudget);
     validateMemory(frozen.memory);
     requireThat(record(frozen.binding) && Object.values(frozen.binding).length === 3 && nonempty(frozen.binding.sessionId) && nonempty(frozen.binding.leafId) && nonempty(frozen.binding.generation), "INPUT", "Missing session/path/options binding");
     requireThat(record(frozen.fixed) && typeof frozen.fixed.systemPrompt === "string" && Array.isArray(frozen.fixed.tools), "INPUT", "Missing effective F projection");
@@ -87,8 +90,8 @@ export async function maintain(frozen: MaintenanceInput, complete: Complete): Pr
       toolNames.add(tool.name);
     }
     requireThat(record(frozen.policy) && nonempty(frozen.policy.builtin) && typeof frozen.policy.user === "string", "CONFIG", "Expected a loaded policy snapshot");
-    requireThat(record(frozen.model) && nonempty(frozen.model.id) && nonempty(frozen.model.provider) && nonempty(frozen.model.api) && Array.isArray(frozen.model.input) && frozen.model.input.includes("text"), "UNSUPPORTED_INPUT", "Current model cannot accept text maintenance input");
-    requireThat(!hasRawSamplingParams(frozen.model.samplingParams) && !hasRawSamplingParams(frozen.model.samplingParamsByThinkingLevel), "CONFIG", "Raw model samplingParams can override request/budget fields; use a model without raw payload overrides");
+    requireThat(record(extractionModel) && nonempty(extractionModel.id) && nonempty(extractionModel.provider) && nonempty(extractionModel.api) && Array.isArray(extractionModel.input) && extractionModel.input.includes("text"), "UNSUPPORTED_INPUT", "Extraction model cannot accept text maintenance input");
+    requireThat(!hasRawSamplingParams(extractionModel.samplingParams) && !hasRawSamplingParams(extractionModel.samplingParamsByThinkingLevel), "CONFIG", "Raw model samplingParams can override request/budget fields; use a model without raw payload overrides");
     let cuts = legalCuts(frozen.active);
     const activeIds = new Set(frozen.active.map(entry => entry.entryId));
     const eligibleKept = eligibleIds(frozen.eligibleKeptEntryIds, activeIds, "retained-boundary");
@@ -98,23 +101,23 @@ export async function maintain(frozen: MaintenanceInput, complete: Complete): Pr
     const disabled = config.toolResultCleanup === false;
     const savedCleanup = frozen.priorCleanup ?? [];
     const priorCleanup = disabled ? [] : savedCleanup;
-    requireThat(frozen.model.input.includes("image") || !frozen.active.some(entry => entry.messages.some(hasImage)),
-      "UNSUPPORTED_INPUT", "Current model does not accept native images; refusing silent removal");
+    requireThat(extractionModel.input.includes("image") || !frozen.active.some(entry => entry.messages.some(hasImage)),
+      "UNSUPPORTED_INPUT", "Extraction model does not accept native images; refusing silent removal");
     const fullSource = effectiveExtractionSource(frozen);
-    const executionPlan = memoryPlan(frozen.fixed, frozen.model, config, frozen.memory.slots,
-      historyPlanningEstimate(fullSource, frozen.model, config.imageTokens).tokens);
+    const mainPlan = memoryPlan(frozen.fixed, frozen.model, config, frozen.memory.slots,
+      historyPlanningEstimate(fullSource, frozen.model, config.imageTokens).tokens, execution);
     const target = frozen.target;
     if (target) {
       requireThat(record(target) && record(target.model) && nonempty(target.model.id) && nonempty(target.model.provider) &&
         nonempty(target.model.api) && Array.isArray(target.model.input), "CONFIG", "Invalid target model");
       validateConfig(target.config);
-      requireThat(config.extraction.toolResults === "full", "CONFIG", "Targeted compaction requires complete extraction sources");
+      requireThat(extractionBudget.toolResults === "full", "CONFIG", "Targeted compaction requires complete extraction sources");
       requireThat(target.model.input.includes("text"), "UNSUPPORTED_INPUT", "Target model cannot accept text");
     }
     const planningModel = target?.model ?? frozen.model, planningConfig = target?.config ?? config;
     const retentionPlan = target ? memoryPlan(frozen.fixed, planningModel, planningConfig, frozen.memory.slots,
-      historyPlanningEstimate(fullSource, planningModel, planningConfig.imageTokens).tokens) : executionPlan;
-    const { mainInputLimit, extractionInputLimit, effectiveTrigger, fixedTokens } = executionPlan;
+      historyPlanningEstimate(fullSource, planningModel, planningConfig.imageTokens).tokens, execution) : mainPlan;
+    const { mainInputLimit, extractionInputLimit, effectiveTrigger, fixedTokens } = mainPlan;
     const { memoryLimit, memoryReserveTokens, organizingTarget, keepTarget } = retentionPlan;
     if (target) {
       observations.target = { provider: target.model.provider, modelId: target.model.id,
@@ -149,19 +152,25 @@ export async function maintain(frozen: MaintenanceInput, complete: Complete): Pr
     const mainBeforeTokens = beforePlan.tokens;
     const mainBeforeVisibleTokens = beforePlan.visibleTokens;
     const extraction = planExtractionRequest(frozen, cut, organizingTarget, fullSource, extractionInputLimit);
-    const { selectedSource, includeCleanupCandidates, fullExtractionTokens, fullFeedback: feedback } = extraction;
+    const { fullExtractionTokens, fullFeedback: feedback } = extraction;
     const calibratedUndercountTokens = extraction.feedback.calibratedUndercountTokens;
     observations.omissions = extraction.omissions;
     // The trigger already uses provider tokens; shared main/extraction error cancels here.
     const triggerExtraUndercount = Math.max(0, feedback.maintenanceUndercountTokens - feedback.activeUndercountTokens);
     // Sustainable-trigger advice must never veto an executable current request.
     const normalExtractionAtTrigger = fullExtractionTokens + triggerExtraUndercount - mainBeforeVisibleTokens + effectiveTrigger;
-    const outputPlan = extractionOutputPlan(frozen.model, config.extraction);
+    const outputPlan = extractionOutputPlan(extractionModel, extractionBudget);
+    const extractionOverhead = fullExtractionTokens + triggerExtraUndercount - mainBeforeVisibleTokens;
+    const suggestedReserveTokens = Math.max(1, Math.ceil(frozen.model.contextWindow - extractionInputLimit + extractionOverhead));
+    // Lowering the trigger cannot remove current M, fixed framing or required growth,
+    // and Pi still requires the trigger to exceed its keepRecentTokens setting.
+    const minimumMainTrigger = Math.max(fixedTokens + memoryTokens(frozen.memory.slots, config.imageTokens) + config.growthTokens,
+      config.keepRecentTokens ?? 0, config.hostKeepRecentTokens ?? 0);
     const outputCapTokens = outputPlan.uncapped ? null : outputPlan.floor;
     observations.accounting = {
       estimator: "pi-heuristic", outputReserveTokens: outputPlan.floor, outputCapTokens, outputDesiredTokens: outputPlan.desired,
       normalHeadroomSufficient: normalExtractionAtTrigger <= extractionInputLimit,
-      suggestedReserveTokens: Math.max(1, Math.ceil(frozen.model.contextWindow - extractionInputLimit + fullExtractionTokens + triggerExtraUndercount - mainBeforeVisibleTokens)),
+      ...(frozen.model.contextWindow - suggestedReserveTokens > minimumMainTrigger ? { suggestedReserveTokens } : {}),
       inputExceededPlan: false, outputExceededPlan: false,
       fixedTokens, mainBeforeTokens, mainInputLimit, extractionInputLimit,
       effectiveTrigger, memoryLimit, memoryReserveTokens, organizingTarget, memoryHardLimit: hardMemoryLimit(config), memoryTargetExceeded: false,
@@ -171,25 +180,22 @@ export async function maintain(frozen: MaintenanceInput, complete: Complete): Pr
       extractionUncertainties: calibratedUndercountTokens > 0 ? ["maintenance-usage-undercount"] : [],
       normalExtractionAtTrigger, mainAfterTokens: null, memoryTokens: null, growthTokens: null,
     };
-    requireThat(!extraction.knownOverflow || config.extraction.toolResults !== "auto" || observations.omissions.length > 0,
-      "CAPACITY", "Provider already rejected this source; the single tool-body reduction made no omissions. Change source or capacity before explicit maintenance");
-    requireThat(observations.accounting.extractionPlanningTokens! <= extractionInputLimit, "CAPACITY", "Full extraction cannot fit; selected bounded handling is disabled or insufficient. No candidate is handed off");
-    const resolved = resolveExtractionRequest(frozen, cap => extractionContext(frozen, cut, organizingTarget, selectedSource, observations.omissions, cap, includeCleanupCandidates), selectedSource, observations.omissions);
+    requireThat(extraction.fits, "CAPACITY", "Full extraction cannot fit; selected bounded handling is disabled or insufficient. No candidate is handed off");
+    const resolved = resolveExtractionRequest(frozen, extraction);
     const context = resolved.context;
     Object.assign(observations.accounting, { outputReserveTokens: resolved.outputTokens, outputCapTokens: resolved.outputCapTokens,
       outputDesiredTokens: resolved.outputDesiredTokens, outputLimitedBy: resolved.outputLimitedBy,
       extractionTokens: resolved.extractionTokens, extractionInputLimit: resolved.extractionInputLimit,
       calibratedUndercountTokens: resolved.calibratedUndercountTokens, extractionPlanningTokens: resolved.extractionPlanningTokens });
     const mode = observations.omissions.length > 0 ? "reduced" : "full";
-    requireThat(!sameRejectedRequest(mode === "reduced" ? feedback.reduced : feedback.full, frozen.active, resolved), "CAPACITY",
-      `Provider already rejected the same ${mode} maintenance source and effective limits; no request dispatched. Change source, reduction or capacity before explicit maintenance`);
     cancelled(signal);
+    maintenanceThinkingOptions(extractionModel, frozen.thinking, resolved.outputTokens, frozen.extraction?.thinkingMode ?? "inherited");
     // Retry outside complete's single-use admission scope: every attempt gets a fresh ticket.
     const extractionComplete = retryMaintenanceComplete(request => {
       observations.requests++;
       return complete(request);
     });
-    const response = await withCancellation(() => extractionComplete({ model: frozen.model, context, outputTokens: resolved.outputTokens,
+    const response = await withCancellation(() => extractionComplete({ model: extractionModel, context, outputTokens: resolved.outputTokens,
       ...(resolved.calibratedUndercountTokens > 0 ? { calibratedUndercountTokens: resolved.calibratedUndercountTokens } : {}), signal }), signal);
     const wireCap = record(response) ? maintenanceWireOutputCap(response) : undefined;
     if (wireCap !== undefined) observations.accounting.outputCapTokens = wireCap;
@@ -199,7 +205,7 @@ export async function maintain(frozen: MaintenanceInput, complete: Complete): Pr
     }
     cancelled(signal);
     requireThat(record(response) && response.role === "assistant", "RESPONSE", "Expected an assistant response");
-    requireThat(response.model === frozen.model.id && response.provider === frozen.model.provider && response.api === frozen.model.api && (!response.responseModel || response.responseModel === frozen.model.id), "RESPONSE", "Maintenance response changed model/provider/API");
+    requireThat(response.model === extractionModel.id && response.provider === extractionModel.provider && response.api === extractionModel.api && (!response.responseModel || response.responseModel === extractionModel.id), "RESPONSE", "Maintenance response changed model/provider/API");
     const actualInputTokens = observations.usage.contextInput;
     if (actualInputTokens !== null && actualInputTokens > 0 && response.stopReason !== "aborted") {
       observations.maintenanceCalibration = { sourceEntryIds: frozen.active.map(entry => entry.entryId),
@@ -211,8 +217,9 @@ export async function maintain(frozen: MaintenanceInput, complete: Complete): Pr
     const usableOverflowResponse = response.stopReason === "error" || record(response.usage) &&
       integer(response.usage.input) && integer(response.usage.cacheRead) && integer(response.usage.output);
     const throttled = rateLimited(typeof response.errorMessage === "string" ? response.errorMessage : "", response);
-    if (response.stopReason !== "aborted" && !throttled && usableOverflowResponse && isContextOverflow(response as unknown as AssistantMessage, frozen.model.contextWindow)) {
-      observations.providerOverflow = { provider: frozen.model.provider, api: frozen.model.api, modelId: frozen.model.id, mode,
+    if (response.stopReason !== "aborted" && !throttled && usableOverflowResponse && isContextOverflow(response as unknown as AssistantMessage, extractionModel.contextWindow)) {
+      observations.refusal = extraction.refusal;
+      observations.providerOverflow = { provider: extractionModel.provider, api: extractionModel.api, modelId: extractionModel.id, mode,
         sourceEntryIds: frozen.active.map(entry => entry.entryId), estimatedInputTokens: resolved.extractionTokens,
         extractionInputLimit: resolved.extractionInputLimit, outputReserveTokens: resolved.outputTokens,
         reportedInputTokens: observations.usage.contextInput, errorMessage: typeof response.errorMessage === "string" ? response.errorMessage : undefined };
@@ -235,7 +242,8 @@ export async function maintain(frozen: MaintenanceInput, complete: Complete): Pr
     observations.required = applied.required;
     const cleanupResult = finishCleanup(decideToolResultCleanup({
       ...cleanupBasis,
-      candidateScope: includeCleanupCandidates ? frozen.cleanupCandidateScope : [],
+      candidateScope: frozen.cleanupCandidateScope,
+      semanticCandidateScope: extraction.semanticCandidateScope,
       finalMemory: applied.memory,
       keyToSlotMap: applied.keyToSlotMap,
       retainedKeys: applied.retainedKeys,

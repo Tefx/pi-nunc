@@ -374,7 +374,7 @@ test("native RPC decodes split multibyte UTF-8 and shutdown kills descendants af
     let pid: number | undefined;
     try {
       host = await openHost({ repository, input, selection: input.scenarios[0]!, caseRoot, modelTargets: input.resolvedModels!, deadline: Date.now() + 10000, signal: new AbortController().signal, testCommand: { command: process.execPath, args: [hostChild, mode] } });
-      if (mode === "utf8") assert.equal(host.sessionId, "fixture-汉字-🧠");
+      if (mode === "utf8") assert.equal(host.sessionId, "fixture-\u6c49\u5b57-🧠");
       else pid = Number(await readFile(join(caseRoot, "task/descendant.pid"), "utf8"));
       await host.close(); host = undefined;
       if (pid) await assertDead(pid);

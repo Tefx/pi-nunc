@@ -452,7 +452,7 @@ test("remapped submit and backslash fallback preserve compressed paste and liter
   const kb = new KeybindingsManager(TUI_KEYBINDINGS, { "tui.input.submit": "shift+enter", "tui.input.newLine": "enter" });
   setKeybindings(kb);
   try {
-    const pasted = Array.from({ length: 20 }, (_, i) => i === 19 ? "line 19 \\" : `中文 line ${i}`).join("\n");
+    const pasted = Array.from({ length: 20 }, (_, i) => i === 19 ? "line 19 \\" : `\u4e2d\u6587 line ${i}`).join("\n");
     for (const { submit, failure } of [
       { submit: "backslash", failure: undefined },
       { submit: "backslash", failure: "conflict" },
@@ -608,6 +608,7 @@ test("context Budget, Last maintenance accounting, Diagnostics, and warning summ
   const f = fixture();
   const notes: DiagnosticNote[] = [{ level: "warning", message: "Admission CAPACITY\nprivate body" }];
   let warning: string | undefined = "Admission CAPACITY\nprivate body";
+  let extractionError: string | undefined;
   const overlay = new NuncOverlay({
     ctx: f.ctx as never, memory: f.memory as never,
     diagnostics: () => ({ notes, ...(warning ? { warning } : {}) }),
@@ -615,6 +616,11 @@ test("context Budget, Last maintenance accounting, Diagnostics, and warning summ
       current: {
         scope: "current" as const, sessionId: "s", leafId: "l",
         model: { id: "m", provider: "p", api: "openai-completions" }, revision: "old",
+        configuredExtractionModel: "q/worker",
+        ...(extractionError !== undefined ? { extractionError } : {
+          extractionModel: { id: "worker", provider: "q", api: "openai-completions" },
+          extractionThinking: "low" as const, extractionThinkingInherited: true,
+        }),
         occupied: false, unconfirmed: false, contextLayout: { slotCount: 2, activeEntries: 0 },
         layout: {
           system: { text: "SYSTEM_BODY", tokens: 3 },
@@ -632,6 +638,9 @@ test("context Budget, Last maintenance accounting, Diagnostics, and warning summ
       lastMaintenance: {
         scope: "last-maintenance" as const, observedAt: 2, sessionId: "s", leafId: "l",
         model: { id: "m", provider: "p", api: "openai-completions" }, reason: "threshold", engine: "ok" as const, native: "saved" as const,
+        extractionModel: { id: "worker", provider: "q", api: "openai-completions" },
+        configuredExtractionModel: "q/worker", extractionThinking: "off" as const, configuredExtractionThinking: "off" as const,
+        target: { provider: "r", modelId: "small", inputLimit: 30000, plannedInputLimit: 22000, growthReserve: 2000, estimatedInputTokens: 12000, fits: true },
         before: {
           memory: f.view.memory, entries: [], messages: [],
           system: { text: "FROZEN_SYS", tokens: 1 },
@@ -651,6 +660,8 @@ test("context Budget, Last maintenance accounting, Diagnostics, and warning summ
   const root = clean(overlay.render(90));
   assert.match(root, /warning Admission CAPACITY/);
   assert.match(root, /Diagnostics/);
+  assert.match(root, /Main session model: p\/m/);
+  assert.match(root, /Maintenance execution model: q\/worker · configured q\/worker/);
   overlay.handleInput("\r");
   overlay.handleInput("\x1b[B");
   overlay.handleInput("\x1b[B");
@@ -663,16 +674,28 @@ test("context Budget, Last maintenance accounting, Diagnostics, and warning summ
   assert.match(budget, /Maintenance output cap: none/);
   assert.match(budget, /Safety: 0/);
   assert.doesNotMatch(budget, /no model/);
+  assert.match(budget, /Maintenance thinking: low · inherited from session/);
+  extractionError = "Unknown extraction model: q/worker";
+  overlay.sync();
+  const degraded = clean(overlay.render(90));
+  assert.match(degraded, /Main window: 10,000/);
+  assert.match(degraded, /Main H \/ trigger: 8,000/);
+  assert.match(degraded, /Extraction unavailable: Unknown extraction model: q\/worker/);
+  assert.doesNotMatch(degraded, /Maintenance input plan: 11,111/);
   overlay.handleInput("\x1b");
   overlay.handleInput("\x1b[B");
   overlay.handleInput("\x1b[B");
   const maint = clean(overlay.render(90));
+  assert.match(maint, /Main session model: p\/m/);
+  assert.match(maint, /Maintenance thinking: off · configured off/);
+  assert.match(maint, /Target: r\/small/);
   assert.match(maint, /Input estimate: full 45,000 → selected 30,000/);
   assert.match(maint, /Last-maintenance input plan: 40,000/);
   assert.doesNotMatch(maint, /Last-maintenance input plan: 11,111/);
   assert.doesNotMatch(maint, /Maintenance input plan: 11,111/);
   assert.match(maint, /Normal-trigger headroom: insufficient; suggest reserveTokens ≥ 20,000/);
-  assert.match(maint, /Over-plan records: input yes \/ output no/);
+  overlay.handleInput("\x1b[6~");
+  assert.match(clean(overlay.render(90)), /Over-plan records: input yes \/ output no/);
   assert.match(maint, /Native save: saved/);
   overlay.handleInput("\x1b[B");
   const diagRoot = clean(overlay.render(90));

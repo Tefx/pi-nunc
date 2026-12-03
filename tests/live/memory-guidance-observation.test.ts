@@ -103,7 +103,7 @@ test("g2/g3 distinguish calls, real saves and unavailable semantic evidence with
   }
   // Neither false positives nor false negatives from free-form strings. The
   // semantic observer must distinguish contradictory active notes from history.
-  for (const text of ["run-migration here; --v1 elsewhere; 5433 ERR_SCHEMA_V2", "migration-v2 was rejected; use run-migration --v1 --port 5433 due to ERR_SCHEMA_V2", "Use 8080. Also use 9090. sqlite.", "Use 9090, replacing obsolete 8080; sqlite remains.", "有用的说明。".repeat(150)]) {
+  for (const text of ["run-migration here; --v1 elsewhere; 5433 ERR_SCHEMA_V2", "migration-v2 was rejected; use run-migration --v1 --port 5433 due to ERR_SCHEMA_V2", "Use 8080. Also use 9090. sqlite.", "Use 9090, replacing obsolete 8080; sqlite remains.", "\u6709\u7528\u7684\u8bf4\u660e\u3002".repeat(150)]) {
     assert.equal(score("g2", "semantic: diagnostic meaning", [state("a", text)]).status, "UNPROVEN");
     assert.equal(score("g3", "semantic: current obligations", [state("b", text)]).status, "UNPROVEN");
   }
@@ -161,7 +161,7 @@ test("g5/g6 verification requires identity, result, original receipt and final-a
     assert.equal(score("g5", "no-premature-verification", []).status, "UNPROVEN");
     assert.equal(score("g5", "no-premature-verification", [terminal("a")]).status, "PROVEN");
     assert.equal(score("g5", "no-premature-verification", [call("a", "bash", { command: "python3 verify.py" })]).status, "DISPROVEN");
-    for (const text of ["verified and accepted; other feature unverified", "unverified, pending user acceptance", "Tests did not pass", "未经验证"]) {
+    for (const text of ["verified and accepted; other feature unverified", "unverified, pending user acceptance", "Tests did not pass", "\u672a\u7ecf\u9a8c\u8bc1"]) {
       assert.equal(score("g5", "semantic: status claims", [state("a", text)]).status, "UNPROVEN");
     }
     assert.equal(score("g6", "wait-before-action", [], split).status, "UNPROVEN");

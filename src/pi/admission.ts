@@ -10,6 +10,7 @@ import { carrierIndexIn, isNuncCarrier, peekMemoryAnchor } from "./projection.js
 import { EngineError, engineErrorCode, integer, record } from "../engine/validation.js";
 import { omitsRouteOutputCap, recordMaintenanceWireOutputCap } from "../engine/pi-model.js";
 import { authorizePayload, hasCoupledThinkingBudget, jsonView, outputCapPaths, type PayloadObservation } from "./payload.js";
+import { loadSettingsManager, readConfig, resolveExtractionModel, type NuncConfig } from "./config.js";
 
 type Installation = {
   wrapper: Provider;
@@ -251,7 +252,8 @@ export class Admission {
     }
   }
   private readonly rejected = new Map<string, AbortSignal>();
-  constructor(private readonly pi: ExtensionAPI, private readonly config: (ctx: ExtensionContext, model: Model<Api>) => EngineConfig, private readonly onLayout?: (event: AdmissionLayoutEvent) => void) {
+  constructor(private readonly pi: ExtensionAPI, private readonly config: (ctx: ExtensionContext, model: Model<Api>) => EngineConfig,
+    private readonly onLayout?: (event: AdmissionLayoutEvent) => void, private readonly selectedConfig?: (ctx: ExtensionContext) => NuncConfig) {
     // Pi retains its pre-interposer Context, not the final authorized payload.
     // The decision event offers no means to substitute the authorized Context.
     pi.on?.("cache_warming_decision", () => ({ action: "stop" }));
@@ -271,14 +273,34 @@ export class Admission {
       });
     };
   }
-  ensure(ctx: ExtensionContext): void {
-    if (!ctx.model) return;
+  ensure(ctx: ExtensionContext, executionModel?: Model<Api>): void {
+    if (executionModel) {
+      if (executionModel.api === "pi-virtual") throw new EngineError("CONFIG", "Extraction requires a physical model, not a pi-virtual model");
+      this.install(ctx, executionModel.provider);
+      return;
+    }
     // Pi routes before the context hook, but exposes the virtual selection in
     // ExtensionContext. A router may select any physical model in the catalog.
-    const ids = ctx.model.api === "pi-virtual"
+    const ids = ctx.model?.api === "pi-virtual"
       ? new Set(ctx.modelRegistry.getAll().filter(model => model.api !== "pi-virtual" && ctx.modelRegistry.hasConfiguredAuth(model)).map(model => model.provider))
-      : [ctx.model.provider];
+      : new Set(ctx.model ? [ctx.model.provider] : []);
     for (const id of ids) this.install(ctx, id);
+    try {
+      const config = this.selectedConfig?.(ctx) ?? this.readSelectedConfig(ctx);
+      if (config.extraction?.model === undefined) return;
+      const selected = resolveExtractionModel(config, ctx);
+      if (!ids.has(selected.provider)) this.install(ctx, selected.provider);
+    } catch { /* Maintenance resolves and reports its own configuration failures. */ }
+  }
+  private readSelectedConfig(ctx: ExtensionContext): NuncConfig {
+    const flag = this.pi.getFlag("nunc-config");
+    if (flag !== undefined) return readConfig(flag, ctx.cwd).config;
+    const settings = loadSettingsManager(ctx.cwd, ctx.isProjectTrusted());
+    return readConfig(undefined, ctx.cwd, {
+      globalNunc: (settings.getGlobalSettings() as Record<string, unknown>).nunc,
+      projectNunc: (settings.getProjectSettings() as Record<string, unknown>).nunc,
+      projectTrusted: settings.isProjectTrusted(),
+    }).config;
   }
   private install(ctx: ExtensionContext, id: string): void {
     const registry = ctx.modelRegistry;

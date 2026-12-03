@@ -283,7 +283,7 @@ test("stock loader, native session append, public read/patch, active projection 
   f.respond(() => fauxAssistantMessage("Existing memory sent"));
   await f.runtime.session.prompt("Use the saved M");
   const manager = f.runtime.session.sessionManager;
-  const body1 = "First completed result, exact original. ".repeat(50);
+  const body1 = "First completed result, exact original.".padEnd(256, ".");
   const body2 = "Newest result must stay complete. ".repeat(50);
   for (const [id, body] of [["c1", body1], ["c2", body2]] as const) {
     manager.appendMessage({ ...answer({}, f.faux.getModel()), stopReason: "toolUse",
@@ -298,17 +298,19 @@ test("stock loader, native session append, public read/patch, active projection 
   const first = { entryId: refs[0]!.entryId, messageIndex: 0 };
   const second = { entryId: refs[1]!.entryId, messageIndex: 0 };
   const read = JSON.parse((await readTool.execute("eligible", {}, undefined, undefined, ctx)).content[0].text);
-  assert.deepEqual(read.cleanupCandidates.map((c: { entryId: string }) => c.entryId), [first.entryId]);
+  assert.equal(read.cleanupCandidates, undefined, "256-character bodies are not advertised for semantic cleanup; newest K stays unadvertised");
   assert.equal(JSON.stringify(read).includes(body1), false);
   const original = JSON.parse((await readTool.execute("original", { originals: [first, { entryId: "missing", messageIndex: 0 }] }, undefined, undefined, ctx)).content[0].text);
   assert.equal(original.originals[0].text, body1);
   assert.match(original.originals[1].error, /unavailable/);
   const edited = await patchTool.execute("save", { expectedRevision: read.revision,
+    semanticCandidateScope: [], suppressCleanup: true,
     update: [{ id: read.slots[0].id, text: "Updated continuation note." }],
     toolResultEdits: [{ ...first, action: "replace", text: "First result consumed, location remains recoverable." }] }, undefined, undefined, ctx);
   assert.equal(edited.isError, undefined, JSON.stringify(edited));
   const saved = JSON.parse(edited.content[0].text);
-  assert.deepEqual(saved.toolResultCleanup.applied.map((d: { entryId: string }) => d.entryId), [first.entryId]);
+  assert.deepEqual(saved.toolResultCleanup.applied.map((d: { entryId: string }) => d.entryId), [first.entryId],
+    "model-tool ingress ignores UI-only controls and uses the full eligible K scope");
   const projected = project(manager.buildContextEntries());
   assert.equal(projected.cleanup.length, 1);
   const savedLeaf = manager.getLeafId()!;

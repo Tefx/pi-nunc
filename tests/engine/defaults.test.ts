@@ -1,9 +1,11 @@
 import { test } from "node:test";
+import type { Context } from "@earendil-works/pi-ai";
 import assert from "node:assert/strict";
 import { maintain } from "../../src/engine/engine.js";
-import { chooseCut, memoryPlan, observeUsage, requestTokens } from "../../src/engine/accounting.js";
+import { chooseCut, extractionOutputPlan, inputLimit, memoryPlan, observeUsage, requestTokens } from "../../src/engine/accounting.js";
 import { validateExtractionResponseCapacity } from "../../src/engine/index.js";
-import { extractionContext, resolveExtractionRequest } from "../../src/engine/request.js";
+import { piComplete } from "../../src/engine/pi-model.js";
+import { extractionContext, planExtractionRequest, reduceToolBodies, resolveExtractionRequest } from "../../src/engine/request.js";
 import { engineConfig, parseConfig } from "../../src/pi/config.js";
 import { answer, input, user } from "./fixtures.js";
 
@@ -47,6 +49,36 @@ test("complete frozen source, IDs, tools, media, wrapping and extras determine a
     else { assert(result.ok, result.ok ? "" : result.message); assert.equal(calls, 1); assert.equal(result.observations.accounting!.outputReserveTokens, Math.min(32768, s.model.maxTokens, headroom)); assert.equal(result.observations.omissions.length, 0); }
   }
 });
+test("maintenance validates explicit thinking after the automatic output cap resolves", async () => {
+  const s = await input();
+  s.model = { ...s.model, api: "google-generative-ai", provider: "google", id: "gemini-2.5-flash", reasoning: true,
+    contextWindow: 25000, maxTokens: 65536 };
+  s.active = [user("old", "Older task"), user("latest", "Continue")];
+  s.config = engineConfig({}, s.model, { reserveTokens: 4000, keepRecentTokens: 0 });
+  s.thinking = "high";
+  const extraction = { model: s.model, budget: s.config.extraction };
+  const rejected = await maintain({ ...s, extraction: { ...extraction, thinkingMode: "explicit" } },
+    async () => assert.fail("an incompatible resolved cap must not invoke complete"));
+  assert(!rejected.ok);
+  assert.equal(rejected.code, "CONFIG");
+  assert.equal(rejected.observations.requests, 0);
+  assert.equal(rejected.observations.accounting?.outputDesiredTokens, 32768);
+  const cap = rejected.observations.accounting!.outputReserveTokens;
+  assert(cap >= 8192 && cap < 24576);
+
+  const complete = piComplete({ complete: async (model, _context, options) => {
+    assert.equal(options?.maxTokens, cap);
+    assert(options && "thinking" in options);
+    assert.deepEqual(options.thinking, { enabled: true, budgetTokens: cap - 1024 });
+    return answer(undefined, model);
+  } }, s.thinking);
+  for (const inherited of [s, { ...s, extraction: { ...extraction, thinkingMode: "inherited" as const } }]) {
+    const result = await maintain(inherited, complete);
+    assert(result.ok, result.ok ? "" : result.message);
+    assert.equal(result.observations.requests, 1);
+  }
+});
+
 test("capability, independent input/output limits, explicit numbers and uncapped native route retain their meanings", async () => {
   const s = await automatic();
   const build = (cap: number) => extractionContext(s, 2, 8192, s.active, [], cap);
@@ -87,13 +119,33 @@ test("six-digit model capability retains the bounded automatic cap and explicit 
   assert(r.extractionTokens + r.outputTokens + s.config.extraction.safetyTokens <= s.model.contextWindow);
   assert.deepEqual(s.active, before);
 });
+test("resolving a measured request refreshes the reserve without rebuilding or recounting its messages", async () => {
+  const s = await automatic();
+  const model = { ...s.model, id: "maintenance", contextWindow: 25000 };
+  const budget = { ...s.config.extraction, extraInputTokens: 260 };
+  s.extraction = { model, budget };
+  let builds = 0, counts = 0;
+  const plan = planExtractionRequest(s, 2, 8192, s.active, inputLimit(model, extractionOutputPlan(model, budget).budget), {
+    extractionContext: (...args) => { builds++; return extractionContext(...args); }, reduceToolBodies,
+  }, (context, imageTokens) => { counts++; return requestTokens(context, imageTokens); });
+  const resolved = resolveExtractionRequest(s, plan);
+  assert.equal(resolved.context.messages, plan.context.messages);
+  assert.equal(resolved.extractionTokens, requestTokens(resolved.context) + budget.extraInputTokens);
+  assert.equal(resolved.outputLimitedBy, "window");
+  assert.match(plan.context.systemPrompt!, /Serialized output cap: 32768 tokens/);
+  assert(resolved.context.systemPrompt!.includes(`Serialized output cap: ${String(resolved.outputTokens).padStart(5, "0")} tokens`));
+  assert.equal(builds, 1); assert.equal(counts, 1);
+});
+
 test("caller-added UI cleanup instruction is counted before resolving cap", async () => {
   const s = await automatic(); const normal = resolveExtractionRequest(s, cap => extractionContext(s, 2, 8192, s.active, [], cap));
   s.model.contextWindow = normal.extractionTokens + 1024 + 10000;
+  let augmentedMessages: Context["messages"] | undefined;
   const extra = resolveExtractionRequest(s, cap => {
     const ctx = extractionContext(s, 2, 8192, s.active, [], cap);
-    ctx.messages.push({ role: "user", content: "exact proposed M / cleanup only".repeat(100), timestamp: 0 }); return ctx;
+    ctx.messages.push({ role: "user", content: "exact proposed M / cleanup only".repeat(100), timestamp: 0 }); augmentedMessages = ctx.messages; return ctx;
   });
+  assert.equal(extra.context.messages, augmentedMessages);
   assert(extra.outputTokens < 10000); assert(extra.outputTokens >= 8192);
   assert.throws(() => validateExtractionResponseCapacity(s, extra, observeUsage({ ...answer().usage, output: extra.outputTokens + 1 })),
     { code: "CAPACITY" }, "UI cleanup uses its own serialized cap, even below the native model limit");

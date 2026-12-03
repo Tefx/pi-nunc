@@ -17289,7 +17289,7 @@ phases:
       PROVEN; findings=[]).'
 - id: nunc-configurable-extraction-and-payload-diet
   name: Configurable Maintenance Model/Thinking & Compaction Payload/Candidate Optimization
-  status: pending
+  status: done
   gate: npm run build and npm run check:ci (including tsc, bundle, unpacked tarball
     import & missing-policy negative-control smoke, and full engine + pi suites) pass
     with zero errors; public repo hygiene scan confirms zero CJK characters and zero
@@ -17432,7 +17432,7 @@ phases:
   - id: nunc-configurable-extraction-and-payload-diet.engine-substrate
     name: Engine types, thinking validation/clamping, Role B accounting & semantic/mechanical
       cleanup split
-    status: pending
+    status: done
     description: '```yaml
 
       step_type: implementation
@@ -17541,10 +17541,32 @@ phases:
     - src/engine/cleanup.ts
     - src/ui/status.ts
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-03T13:51:58.123111Z'
+    done_at: '2026-12-03T13:59:02.624037+00:00'
+    evidence: 'Artifact:
+
+      - Commit: 698a32b on main (fast-forwarded from vectl/engine-substrate; worktree
+      and branch removed)
+
+
+      Verification:
+
+      - Run: node node_modules/typescript/bin/tsc --project tsconfig.json && node
+      --test dist/tests/engine/pi-model.test.js dist/tests/engine/cleanup.test.js
+      dist/tests/engine/budget.test.js dist/tests/engine/consolidation-context.test.js
+      -> 106 passed, 0 failed; full tests/engine/*.test.js + tests/pi/overlay-contract.test.js
+      -> 320 passed, 0 failed.
+
+
+      Spec link:
+
+      - nunc-configurable-extraction-and-payload-diet.engine-substrate ([T1], [V1],
+      [A1], [M1], [C1], [U0])'
   - id: nunc-configurable-extraction-and-payload-diet.engine-diet-and-routing
     name: Two-stage payload diet, thinking exclusion, stage-aware cross-model calibration
       & three-role maintain()
-    status: pending
+    status: done
     description: '```yaml
 
       step_type: implementation
@@ -17668,10 +17690,34 @@ phases:
     depends_on:
     - nunc-configurable-extraction-and-payload-diet.engine-substrate
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-03T13:59:11.981461Z'
+    done_at: '2026-12-03T14:20:33.979376+00:00'
+    evidence: 'Artifact:
+
+      - Commit: 27214b8 on main (fast-forwarded from vectl/engine-diet-and-routing;
+      worktree and branch removed)
+
+
+      Verification:
+
+      - Run: env -u NODE_OPTIONS npm run check:engine -> 301 passed, 0 failed (18
+      files); node --test dist/tests/live/scenarios.test.js dist/tests/live/calibration.test.js
+      -> 17 passed, 0 failed; node node_modules/typescript/bin/tsc --project tsconfig.json
+      -> exit 0; git diff --check clean.
+
+      - Note: Supplemental Pi suite run observed 3 pre-diet assertions in out-of-scope
+      tests/pi/maintenance-calibration.test.ts (handed forward to extension-entrypoint-wiring).
+
+
+      Spec link:
+
+      - nunc-configurable-extraction-and-payload-diet.engine-diet-and-routing ([R1],
+      [R2], [R3], [K1], [E1], [P1])'
   - id: nunc-configurable-extraction-and-payload-diet.pi-config-and-admission
     name: Pi config parsing/merging, decoupled extractionBudget, resolveExtractionSelection
       & dual-provider Admission
-    status: pending
+    status: done
     description: '```yaml
 
       step_type: implementation
@@ -17784,10 +17830,31 @@ phases:
     depends_on:
     - nunc-configurable-extraction-and-payload-diet.engine-diet-and-routing
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-03T14:20:42.572611Z'
+    done_at: '2026-12-03T14:30:51.063320+00:00'
+    evidence: 'Artifact:
+
+      - Commit: rebased and fast-forwarded from 00b06b5 (vectl/pi-config-and-admission)
+      onto main; worktree and branch removed
+
+
+      Verification:
+
+      - Run: node node_modules/typescript/bin/tsc --project tsconfig.json -> exit
+      0; node --test dist/tests/pi/config.test.js dist/tests/pi/admission.test.js
+      dist/tests/pi/admission-ownership.test.js dist/tests/pi/manual-memory.test.js
+      -> 146 passed, 0 failed; git diff --check clean.
+
+
+      Spec link:
+
+      - nunc-configurable-extraction-and-payload-diet.pi-config-and-admission ([CFG1],
+      [CFG2], [CFG3], [RES1], [ADM1], [MAN1])'
   - id: nunc-configurable-extraction-and-payload-diet.context-and-ui-diagnostics
     name: Context attribution, degraded extraction diagnostics & /nunc details + F7
       Context tab UI
-    status: pending
+    status: done
     description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
       ```\n[REQUIRES_SKILL: contract-and-simplicity]\n\n## Deliver\n- `[CTX1] src/pi/context.ts`\
       \ & `src/pi/index.ts`: Extend `CurrentContext`, `ContextBudget`, `LastMaintenanceContext`,\
@@ -17844,10 +17911,33 @@ phases:
     depends_on:
     - nunc-configurable-extraction-and-payload-diet.pi-config-and-admission
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-03T14:30:59.261768Z'
+    done_at: '2026-12-03T14:44:34.674350+00:00'
+    evidence: 'Artifact:
+
+      - Commit: fast-forwarded from 39eb8f0 (vectl/context-and-ui-diagnostics) onto
+      main; worktree and branch removed
+
+
+      Verification:
+
+      - Run: node node_modules/typescript/bin/tsc --project tsconfig.json -> exit
+      0; node --test dist/tests/pi/context-view.test.js dist/tests/pi/reporting.test.js
+      dist/tests/pi/overlay.test.js dist/tests/pi/overlay-contract.test.js dist/tests/pi/ui-panel.test.js
+      -> 106 passed, 0 failed (including stock TUI); related consolidation-context,
+      compact-for, elastic-memory, and ui-cleanup-update tests -> 32 passed, 0 failed;
+      git diff --check clean.
+
+
+      Spec link:
+
+      - nunc-configurable-extraction-and-payload-diet.context-and-ui-diagnostics ([CTX1],
+      [UI1], [UI2], [UI3])'
   - id: nunc-configurable-extraction-and-payload-diet.extension-entrypoint-wiring
     name: Extension entrypoint wiring, degraded isolation & closed-loop Pi integration
       tests
-    status: pending
+    status: done
     description: "```yaml\nstep_type: implementation\nrepo_change_policy: modifies_repo\n\
       ```\n[REQUIRES_SKILL: contract-and-simplicity]\n\n## Deliver\n- `[W1] src/index.ts`:\
       \ Wire `resolveExtractionSelection` and `extractionBudget` across `session_before_compact`,\
@@ -17911,10 +18001,33 @@ phases:
     depends_on:
     - nunc-configurable-extraction-and-payload-diet.context-and-ui-diagnostics
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-03T14:44:44.961447Z'
+    done_at: '2026-12-03T15:00:46.325491+00:00'
+    evidence: 'Artifact:
+
+      - Commit: fast-forwarded from 713e14d (vectl/extension-entrypoint-wiring) onto
+      main; worktree and branch removed
+
+
+      Verification:
+
+      - Run: env -u NODE_OPTIONS npm run build -> exit 0; node --test dist/tests/pi/lifecycle.test.js
+      dist/tests/pi/cleanup-integration.test.js dist/tests/pi/ui-cleanup-update.test.js
+      dist/tests/pi/compact-for.test.js dist/tests/pi/compact-for-lifecycle.test.js
+      dist/tests/pi/maintenance-calibration.test.js dist/tests/pi/active-memory.test.js
+      dist/tests/pi/context-view.test.js dist/tests/pi/reporting.test.js -> 176 passed,
+      0 failed; git diff --check clean.
+
+
+      Spec link:
+
+      - nunc-configurable-extraction-and-payload-diet.extension-entrypoint-wiring
+      ([W1], [W2], [W3])'
   - id: nunc-configurable-extraction-and-payload-diet.docs-constitution-and-surface
     name: Constitutional §5-§6, README, Pi adapter, UI, Design & Development documentation
       parity
-    status: pending
+    status: done
     description: '```yaml
 
       step_type: implementation
@@ -18002,10 +18115,31 @@ phases:
     depends_on:
     - nunc-configurable-extraction-and-payload-diet.engine-diet-and-routing
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-03T14:20:42.572750Z'
+    done_at: '2026-12-03T14:26:48.520224+00:00'
+    evidence: 'Artifact:
+
+      - Commit: rebased and fast-forwarded from c92e7fb (vectl/docs-constitution-and-surface)
+      onto main; worktree and branch removed
+
+
+      Verification:
+
+      - Run: hygiene check across docs/{CONSTITUTION,PI,UI,DESIGN,DEVELOPMENT}.md
+      and README.md -> passed (0 CJK, 0 private paths/hosts/usernames); git diff --check
+      clean; all 69 relative Markdown links verified and locked Constitution anchor
+      #4-cleanup-dependencies-and-original-reading preserved.
+
+
+      Spec link:
+
+      - nunc-configurable-extraction-and-payload-diet.docs-constitution-and-surface
+      ([D1], [D2], [D3])'
   - id: nunc-configurable-extraction-and-payload-diet.docs-engine-and-diet
     name: Engine, extraction diet, capacity/calibration, cleanup, policy, fallback
       & live docs parity
-    status: pending
+    status: done
     description: '```yaml
 
       step_type: implementation
@@ -18099,10 +18233,31 @@ phases:
     depends_on:
     - nunc-configurable-extraction-and-payload-diet.engine-diet-and-routing
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-03T14:20:42.572846Z'
+    done_at: '2026-12-03T14:26:06.249124+00:00'
+    evidence: 'Artifact:
+
+      - Commit: fast-forwarded from b65099e (vectl/docs-engine-and-diet) onto main;
+      worktree and branch removed
+
+
+      Verification:
+
+      - Run: hygiene check across docs/{ENGINE,EXTRACTION,CAPACITY,TOOL-RESULT-CLEANUP,POLICY,MAINTENANCE-SCHEMA-AND-FALLBACK,NATIVE-OPENAI,LIVE}.md
+      -> passed (0 CJK, 0 private paths/hosts/usernames); git diff --check clean;
+      34 outgoing and 42 incoming relative links and anchors verified with existing
+      headings preserved.
+
+
+      Spec link:
+
+      - nunc-configurable-extraction-and-payload-diet.docs-engine-and-diet ([D4],
+      [D5], [D6])'
   - id: nunc-configurable-extraction-and-payload-diet.gate
     name: 'Phase acceptance gate: full CI, tarball smoke, public hygiene & contract
       closure'
-    status: pending
+    status: done
     description: "```yaml\nstep_type: gate\nrepo_change_policy: no_repo_change\n```\n\
       \n## Deliver\n- Terminal FULL phase acceptance gate emitting `gate.report.v2`\
       \ for `nunc-configurable-extraction-and-payload-diet`.\n- Verify all contract\
@@ -18110,23 +18265,27 @@ phases:
       \ Build & full CI verification: `npm run build` and `npm run check:ci` (covering\
       \ `tsc`, `scripts/bundle.mjs`, unpacked `npm pack` tarball import + missing\
       \ `policies/default.md` negative-control smoke, and complete `engine` + `pi`\
-      \ test suites).\n  2. Public repository hygiene: zero CJK characters and zero\
-      \ private local paths, usernames, or hostnames across `README.md`, `docs/**`,\
-      \ `policies/**`, `src/**`, `tests/**`, and the `nunc-configurable-extraction-and-payload-diet`\
-      \ phase in `plan.yaml`; `git status --porcelain` is clean; zero one-off ledger/spec\
-      \ files added under `docs/` or `.scratch/`; all historical `done` phases remain\
-      \ untouched.\n  3. Constitutional & config compliance: §5-§6 rules, disclosures\
-      \ adjacent to both `settings.json` and `--nunc-config`, zero new public diet\
-      \ config fields (`retiringHeadTailChars` absent), field-level `mergeSettingsConfig`,\
-      \ CLI shadowing, decoupled `extractionBudget`, no silent model fallback on explicit\
-      \ extraction failure.\n  4. Three-Role A/B/C routing & degraded isolation: `resolveExtractionSelection`,\
-      \ explicit vs inherited thinking rules + Gemini 2.5 budget clamp, `Admission.ensure`\
-      \ dual-provider wrapping & main-turn error isolation, frozen staleness re-checks,\
-      \ `/nunc details` & F7 `Context` tab attribution.\n  5. Payload diet, calibration,\
-      \ cleanup & zero-alloc reuse: `thinking` exclusion in `transcript()`, Stage\
-      \ 1 (`B`-only `> 4 * retiringChars`) -> candidate drop -> Stage 2 (`B + K` strict-reduction\
-      \ guard), cross-model `activeUsageObservation` & stage-aware refusal matching,\
-      \ `suggestedReserveTokens` (`undefined` when unachievable), `eligibleSemanticCandidates`\
+      \ test suites).\n  2. Public repository hygiene (`PUBLIC_REPO_HYGIENE`): verifies\
+      \ zero literal CJK characters and zero private local paths, usernames, or hostnames\
+      \ across `README.md`, `docs/**`, `policies/**`, `src/**`, `tests/**`, and the\
+      \ `nunc-configurable-extraction-and-payload-diet` phase in `plan.yaml` while\
+      \ Unicode runtime tests remain intact via `\\uXXXX` escapes; `git status --porcelain`\
+      \ is clean; zero one-off ledger/spec files added under `docs/` or `.scratch/`;\
+      \ all historical `done` phases remain untouched.\n  3. Constitutional & config\
+      \ compliance: §5-§6 rules, disclosures adjacent to both `settings.json` and\
+      \ `--nunc-config`, zero new public diet config fields (`retiringHeadTailChars`\
+      \ absent), field-level `mergeSettingsConfig`, CLI shadowing, decoupled `extractionBudget`,\
+      \ no silent model fallback on explicit extraction failure.\n  4. Three-Role\
+      \ A/B/C routing & degraded isolation: `resolveExtractionSelection`, explicit\
+      \ vs inherited thinking rules + Gemini 2.5 auto-cap desired/resolved-cap validation\
+      \ & budget clamp, `Admission.ensure` dual-provider wrapping & main-turn error\
+      \ isolation, frozen staleness re-checks, Role C target preservation on Role\
+      \ B preflight failure, `/nunc details` & F7 `Context` tab attribution.\n  5.\
+      \ Payload diet, calibration, cleanup & zero-alloc reuse: `thinking` exclusion\
+      \ in `transcript()`, Stage 1 (`B`-only `> 4 * retiringChars`) -> candidate drop\
+      \ -> Stage 2 (`B + K` strict-reduction guard), cross-model `activeUsageObservation`\
+      \ & prompt/stage-aware refusal matching (`promptDigest`), `suggestedReserveTokens`\
+      \ (`undefined` when unachievable or blocked by `hostKeepRecentTokens`), `eligibleSemanticCandidates`\
       \ (`> 256` floor, compaction top-24 vs uncapped F7/`nunc_memory_read`), `semanticCandidateScope`\
       \ vs full-`K` lossless mechanical cleanup, zero-alloc UTF-16 code-point slicing,\
       \ and measured `Context` reuse.\n\n## Implementation Notes (Non-Binding)\n-\
@@ -18148,7 +18307,282 @@ phases:
     - src/pi/config.ts
     - scripts/check.mjs
     depends_on:
-    - nunc-configurable-extraction-and-payload-diet.extension-entrypoint-wiring
+    - nunc-configurable-extraction-and-payload-diet.repair-pi-entrypoint-and-hygiene
     - nunc-configurable-extraction-and-payload-diet.docs-constitution-and-surface
     - nunc-configurable-extraction-and-payload-diet.docs-engine-and-diet
     agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2026-12-03T15:34:13.226162Z'
+    done_at: '2026-12-03T15:40:03.209342+00:00'
+    evidence: 'Artifact:
+
+      - Gate report: /tmp/nunc-gate-report-903d6486.json (binding /var/folders/ys/2d4sgty550d0jzkc5j76lm340000gn/T/nunc-gate-delta-binding-o_bsrwqx.json,
+      target git:903d64867f6389e5e8e70f2537bfbecbac6d60d9)
+
+
+      Verification:
+
+      - Run: python3 ~/.pi/agent/scripts/review_report_validator.py --kind gate --binding
+      /var/folders/ys/2d4sgty550d0jzkc5j76lm340000gn/T/nunc-gate-delta-binding-o_bsrwqx.json
+      /tmp/nunc-gate-report-903d6486.json -> exit 0, valid=true, binding_checked=true,
+      evidence_disposition=POSITIVE_GATE_EVIDENCE (21/21 PROVEN, 0 disproven, 0 unproven).
+
+      - Run: env -u NODE_OPTIONS npm run build && env -u NODE_OPTIONS npm run check:ci
+      -> exit 0 (906 passed, 0 failed, 2 skipped; unpacked tarball import + missing-policy
+      negative control passed); supplemental live/scenario/calibration suites 44 passed,
+      0 failed; literal CJK & private-identifier hygiene scan across 178 scoped surfaces
+      -> 0 violations.
+
+
+      Spec link:
+
+      - nunc-configurable-extraction-and-payload-diet.gate'
+  - id: nunc-configurable-extraction-and-payload-diet.repair-engine-and-config
+    name: 'Gate repair (Wave 1): Gemini auto-cap thinking, prompt-bound refusal identity,
+      host reserve legality & engine CJK hygiene'
+    status: done
+    description: '```yaml
+
+      step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      ```
+
+
+      ## Deliver
+
+      - [F3a] `src/pi/config.ts:resolveExtractionSelection`, `src/engine/types.ts:MaintenanceInput`,
+      `src/engine/engine.ts:maintain` — When thinking is explicit (`!inherited`) and
+      `budget.outputAuto === true`, selection-time validation uses `extractionOutputPlan(model,
+      budget).desired` instead of the `8192` floor (allowing supported Gemini 2.5
+      `high`/`medium` levels while still rejecting invalid levels and `off` on Gemini
+      2.5 Pro). Add `thinkingMode?: "explicit" | "inherited"` to `MaintenanceInput["extraction"]`
+      and validate `maintenanceThinkingOptions(extractionModel, effectiveThinking,
+      resolved.outputTokens, thinkingMode)` in `maintain()` after `resolveExtractionRequest`
+      resolves the output cap and before dispatch.
+
+      - [F4] `src/engine/types.ts`, `src/engine/calibration.ts`, `src/engine/request.ts`,
+      `docs/CAPACITY.md` — Bind rendered prompt / organizing target into refusal identity
+      (`promptDigest` computed from `systemPrompt` excluding trailing `outputInstructions`,
+      wired through `validRefusal`, `sameRejectedRequest`, and `maintenanceCalibrationRecord`)
+      so identical effective prompts still block while changing `organizingTarget`
+      (e.g., `8192 -> 8000`) or prompt framing does not suppress a viable distinct
+      request; update `docs/CAPACITY.md`.
+
+      - [F5] `src/engine/types.ts:EngineConfig`, `src/engine/validation.ts`, `src/pi/config.ts:engineConfig`,
+      `src/engine/engine.ts:minimumMainTrigger` — Add optional `hostKeepRecentTokens?:
+      number` to `EngineConfig`, populate it from `settings.keepRecentTokens` in `engineConfig()`,
+      and include `Math.max(fixed + M + growth, config.keepRecentTokens ?? 0, config.hostKeepRecentTokens
+      ?? 0)` in `minimumMainTrigger` so `suggestedReserveTokens` is omitted (`undefined`)
+      whenever every reserve satisfying Role B would be rejected by `engineConfig`.
+
+      - [F2a] `tests/engine/memory-update.test.ts`, `tests/pi/config.test.ts` — Convert
+      literal CJK test string at `tests/engine/memory-update.test.ts:51` to UTF-16
+      `\uXXXX` escapes (preserving identical runtime CJK string and coverage) and
+      translate the comment at `tests/pi/config.test.ts:242` to English.
+
+      - Seam contract (`delta s|_boundary = 0`): `MaintenanceInput["extraction"]`
+      accepts optional `thinkingMode?: "explicit" | "inherited"` so Wave 2 (`src/index.ts`)
+      can pass explicit vs inherited mode cleanly without breaking existing callers.
+
+
+      ## Implementation Notes (Non-Binding)
+
+      - `[REQUIRES_SKILL: contract-and-simplicity]`
+
+      - Keep legacy v1 persisted `MaintenanceCalibrationRecord` entries loadable when
+      `promptDigest` is absent.
+
+      - Add discriminating regressions in `tests/engine/*.test.ts` and `tests/pi/config.test.ts`
+      for explicit Gemini 2.5 auto-cap selection + post-resolution `maintain()` validation,
+      `promptDigest` refusal differentiation across `organizingTarget` changes vs
+      repeated identical prompts, `hostKeepRecentTokens` legality ceiling omitting
+      `suggestedReserveTokens`, and runtime CJK parity via `\uXXXX` escapes.
+
+
+      ## Boundary
+
+      - Owner: `software-engineer`
+
+      - `scope.allowed_paths`: `src/engine/types.ts`, `src/engine/validation.ts`,
+      `src/engine/calibration.ts`, `src/engine/request.ts`, `src/engine/engine.ts`,
+      `src/pi/config.ts`, `docs/CAPACITY.md`, `tests/engine/*.test.ts`, `tests/pi/config.test.ts`
+
+      - `scope.blocked_paths`: `plan.yaml`, `package.json`, `tsconfig.json`
+
+      - Rollback class: git revert / worktree discard.
+
+
+      ## Admit
+
+      - `node node_modules/typescript/bin/tsc --project tsconfig.json && env -u NODE_OPTIONS
+      npm run check:engine && node --test dist/tests/pi/config.test.js` passes with
+      zero errors; zero literal CJK characters remain in modified files.
+
+
+      ## Recovery
+
+      - On verification failure, fix within `allowed_paths` and re-run targeted verification;
+      never edit `plan.yaml` or out-of-scope files.'
+    verification: node node_modules/typescript/bin/tsc --project tsconfig.json &&
+      env -u NODE_OPTIONS npm run check:engine && node --test dist/tests/pi/config.test.js
+    refs:
+    - src/engine/types.ts
+    - src/engine/validation.ts
+    - src/engine/calibration.ts
+    - src/engine/request.ts
+    - src/engine/engine.ts
+    - src/pi/config.ts
+    - docs/CAPACITY.md
+    - tests/engine/memory-update.test.ts
+    - tests/pi/config.test.ts
+    depends_on:
+    - nunc-configurable-extraction-and-payload-diet.extension-entrypoint-wiring
+    - nunc-configurable-extraction-and-payload-diet.docs-engine-and-diet
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-03T15:12:34.970223Z'
+    done_at: '2026-12-03T15:20:36.717873+00:00'
+    evidence: 'Artifact:
+
+      - Commit: fast-forwarded from edb24fa28937427ed5f44ef889b0814cca0ee126 (vectl/repair-engine-and-config)
+      onto main; worktree and branch removed; codegraph synced.
+
+
+      Verification:
+
+      - Run: node node_modules/typescript/bin/tsc --project tsconfig.json && env -u
+      NODE_OPTIONS npm run check:engine && node --test dist/tests/pi/config.test.js
+      -> passed (18 engine test files, 43/43 Pi config tests); git diff --check and
+      literal CJK scan passed across all 12 changed files.
+
+
+      Spec link:
+
+      - nunc-configurable-extraction-and-payload-diet.repair-engine-and-config ([F3a],
+      [F4], [F5], [F2a])'
+  - id: nunc-configurable-extraction-and-payload-diet.repair-pi-entrypoint-and-hygiene
+    name: 'Gate repair (Wave 2): Pi entrypoint thinking/target wiring, calibration
+      test & remaining CJK hygiene'
+    status: done
+    description: '```yaml
+
+      step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      ```
+
+
+      ## Deliver
+
+      - [F3b] `src/index.ts` — Forward `thinkingMode: selection.inherited ? "inherited"
+      : "explicit"` in `extraction` to `maintain(...)`, and validate `maintenanceThinkingOptions(selection.model,
+      selection.thinking, resolved.outputTokens, selection.inherited ? "inherited"
+      : "explicit")` in `prepareUiCleanup` after `resolveExtractionRequest` resolves
+      the output cap and before `admission.ensure` / dispatch.
+
+      - [F6] `src/pi/context.ts:MaintenanceStart,maintenanceStart`, `src/index.ts`
+      — Add optional `target?: Observations["target"]` to `MaintenanceStart` and copy
+      it into `LastMaintenanceContext` in `maintenanceStart`. In `src/index.ts`, match
+      an incoming `/nunc compact-for` intent before `contextView.beginMaintenance(...)`
+      so accepted Role C `target` (`estimatedInputTokens: null, fits: false`, `plannedInputLimit`,
+      `growthReserve`) survives extraction resolution/preflight failures and renders
+      in `LastMaintenanceContext`, `/nunc details`, and F7 `Context` tab without inventing
+      targets for ordinary compactions or rejected commands.
+
+      - [F1] `tests/pi/maintenance-calibration.test.ts:263-322` — Independently derive
+      the expected Stage 1 rebound correction in the checkpoint/restart test from
+      `saved.measurement` and the Stage 1 reduced `survivingSelected` (`mainPlanningEstimate`),
+      asserting persistence, additive raw-vs-planned accounting, and rendered output
+      instead of hardcoding `115`.
+
+      - [F2b] `tests/live/{defensive-controls.test.ts,host-child.mjs,memory-guidance-observation.test.ts}`,
+      `tests/pi/{compat,context-view,manual-memory,overlay-contract,overlay}.test.ts`,
+      `tests/scenarios/tool-result-cleanup-inputs.json` — Convert all remaining literal
+      CJK strings to UTF-16 `\uXXXX` escapes (preserving identical runtime strings
+      and full Unicode regression coverage with zero literal CJK in tracked source).
+
+
+      ## Implementation Notes (Non-Binding)
+
+      - `[REQUIRES_SKILL: contract-and-simplicity]`
+
+      - Add closed-loop Pi regressions in `tests/pi/{ui-cleanup-update,compact-for,reporting}.test.ts`
+      verifying `prepareUiCleanup` post-resolution thinking validation, `thinkingMode`
+      forwarding to `maintain(...)`, and Role C `target` preservation across Role
+      B preflight failures (with negative controls for ordinary compactions and rejected
+      `/nunc compact-for` commands).
+
+      - Ensure `tests/scenarios/tool-result-cleanup-inputs.json` remains valid JSON
+      using standard `\uXXXX` escapes that parse to identical runtime Unicode strings.
+
+
+      ## Boundary
+
+      - Owner: `software-engineer`
+
+      - `scope.allowed_paths`: `src/pi/context.ts`, `src/index.ts`, `tests/pi/maintenance-calibration.test.ts`,
+      `tests/pi/compact-for.test.ts`, `tests/pi/reporting.test.ts`, `tests/pi/ui-cleanup-update.test.ts`,
+      `tests/pi/manual-memory.test.ts`, `tests/pi/compat.test.ts`, `tests/pi/context-view.test.ts`,
+      `tests/pi/overlay.test.ts`, `tests/pi/overlay-contract.test.ts`, `tests/live/defensive-controls.test.ts`,
+      `tests/live/host-child.mjs`, `tests/live/memory-guidance-observation.test.ts`,
+      `tests/scenarios/tool-result-cleanup-inputs.json`
+
+      - `scope.blocked_paths`: `plan.yaml`, `package.json`, `tsconfig.json`
+
+      - Rollback class: git revert / worktree discard.
+
+
+      ## Admit
+
+      - `env -u NODE_OPTIONS npm run build && env -u NODE_OPTIONS npm run check:ci
+      && node --test dist/tests/live/scenarios.test.js dist/tests/live/calibration.test.js`
+      passes with zero errors; zero literal CJK characters remain across tracked `README.md`,
+      `docs/**`, `policies/**`, `src/**`, and `tests/**`.
+
+
+      ## Recovery
+
+      - On verification failure, fix within `allowed_paths` and re-run verification;
+      never edit `plan.yaml` or out-of-scope files.'
+    verification: env -u NODE_OPTIONS npm run build && env -u NODE_OPTIONS npm run
+      check:ci && node --test dist/tests/live/scenarios.test.js dist/tests/live/calibration.test.js
+    refs:
+    - src/pi/context.ts
+    - src/index.ts
+    - tests/pi/maintenance-calibration.test.ts
+    - tests/pi/compact-for.test.ts
+    - tests/pi/reporting.test.ts
+    - tests/pi/ui-cleanup-update.test.ts
+    - tests/live/defensive-controls.test.ts
+    - tests/live/host-child.mjs
+    - tests/live/memory-guidance-observation.test.ts
+    - tests/scenarios/tool-result-cleanup-inputs.json
+    depends_on:
+    - nunc-configurable-extraction-and-payload-diet.repair-engine-and-config
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-03T15:20:42.821079Z'
+    done_at: '2026-12-03T15:34:07.051521+00:00'
+    evidence: 'Artifact:
+
+      - Commit: fast-forwarded from 4430ffea04ed49e78aa14969bc8ef657ff76dbe0 (vectl/repair-pi-entrypoint-and-hygiene)
+      onto main; worktree and branch removed; codegraph synced.
+
+
+      Verification:
+
+      - Run: env -u NODE_OPTIONS npm run build && env -u NODE_OPTIONS npm run check:ci
+      && node --test dist/tests/live/scenarios.test.js dist/tests/live/calibration.test.js
+      -> passed (npm run build ok; npm run check:ci 906 passed, 2 skipped, 0 failed
+      across 64 files including tarball smoke; scenarios+calibration 17 passed, 0
+      failed); zero literal CJK across README.md, docs/**, policies/**, src/**, tests/**;
+      git diff --check clean.
+
+
+      Spec link:
+
+      - nunc-configurable-extraction-and-payload-diet.repair-pi-entrypoint-and-hygiene
+      ([F3b], [F6], [F1], [F2b])'

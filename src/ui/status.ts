@@ -20,7 +20,7 @@ export const DIAGNOSTIC_LIMIT = 20;
 
 const COMPLETIONS = [
   { value: "details", label: "details", description: "Complete memory, budget, maintenance, and diagnostic report" },
-  { value: "compact-for", label: "compact-for", description: "Compact with the current model for a target model; does not switch models" },
+  { value: "compact-for", label: "compact-for", description: "Compact for a target model without switching the session model" },
 ] as const;
 
 export function commandCompletions(prefix: string, models: readonly { provider: string; id: string; name: string; contextWindow: number }[] = []): { value: string; label: string; description: string }[] | null {
@@ -91,16 +91,42 @@ export function planningLines(estimate: PlanningEstimate, label = "Retention pla
   ];
 }
 
+export function modelLabel(model: CurrentContext["model"]): string {
+  return model ? `${model.provider}/${model.id}` : "no model";
+}
+
+export function extractionLines(context: CurrentContext | LastMaintenanceContext): string[] {
+  const lines = [];
+  if (context.extractionModel || context.extractionError !== undefined) {
+    const configuredModel = context.configuredExtractionModel ?? (context.extractionModel ? "session default" : undefined);
+    lines.push(`Maintenance execution model: ${context.extractionModel ? modelLabel(context.extractionModel) : "unresolved"}${configuredModel === undefined ? "" : ` · configured ${configuredModel}`}`);
+    const thinking = context.extractionThinking ?? (context.extractionError !== undefined ? "unresolved" : "not set");
+    const source = context.configuredExtractionThinking !== undefined ? ` · configured ${context.configuredExtractionThinking}`
+      : context.extractionThinkingInherited ? " · inherited from session" : "";
+    lines.push(`Maintenance thinking: ${thinking}${source}`);
+  }
+  if (context.extractionError !== undefined) lines.push(`Extraction unavailable: ${context.extractionError}`);
+  return lines;
+}
+
+function extractionBudgetLines(b: NonNullable<LastMaintenanceContext["extractionBudget"]>, noModel: boolean): string[] {
+  return [
+    `Maintenance input plan: ${quantity(b.extractionInputLimit, noModel)}`,
+    `Maintenance output ${b.extractionOutputAuto ? "minimum reserve" : "reserve"}: ${quantity(b.extractionOutputTokens, noModel)}${b.extractionOutputDesiredTokens !== undefined ? ` · desired ${thousands(b.extractionOutputDesiredTokens)}` : ""}`,
+    `Maintenance output cap: ${capLabel(b.extractionOutputCapKnown, b.extractionOutputCapTokens, noModel, b.extractionOutputAuto ? "resolved per complete request" : "not observed")}`,
+  ];
+}
+
 export function budgetLines(current: CurrentContext): string[] {
   const noModel = current.model === null;
   const b = current.budget;
   return [
-    `Model: ${current.model ? `${current.model.provider}/${current.model.id}` : "no model"}`,
-    `Model window: ${quantity(b.modelWindow, noModel)}`,
-    `H / trigger: ${quantity(b.triggerTokens, noModel)}`,
+    `Main session model: ${modelLabel(current.model)}`,
+    `Main window: ${quantity(b.modelWindow, noModel)}`,
+    `Main H / trigger: ${quantity(b.triggerTokens, noModel)}${b.effectiveTrigger === undefined || b.effectiveTrigger === b.triggerTokens ? "" : ` · effective ${thousands(b.effectiveTrigger)}`}`,
+    ...(b.mainBeforeTokens === undefined ? [] : [`Main projected input: ${thousands(b.mainBeforeTokens)}${b.effectiveTrigger === undefined ? "" : ` · runway ${thousands(b.effectiveTrigger - b.mainBeforeTokens)}`} (estimate)`]),
     `Main admission: ${quantity(b.mainAdmissionLimit, noModel)}`,
     `Memory/input plan: ${quantity(b.plannedInputLimit, noModel)}`,
-    `Maintenance input plan: ${quantity(b.extractionInputLimit, noModel)}`,
     `M occupancy / organizing target: ${memoryOccupancy(current)}`,
     `M planning limit: ${quantity(b.memoryLimit, noModel)} (historical F estimate)`,
     `M planning reserve: ${quantity(b.memoryReserveTokens ?? null, noModel)} (includes current M)`,
@@ -108,11 +134,13 @@ export function budgetLines(current: CurrentContext): string[] {
     "Active patches reject growth beyond target/explicit hard limit; automatic maintenance retains required over target.",
     `Current history tools: ${current.layout.tools.unknown ? "partial/unknown" : "persisted declarations"}; last actual request is separate`,
     `Main output reserve: ${quantity(b.outputReserveTokens, noModel)}`,
-    `Maintenance output ${b.extractionOutputAuto ? "minimum reserve" : "reserve"}: ${quantity(b.extractionOutputTokens, noModel)}${b.extractionOutputDesiredTokens !== undefined ? ` · desired ${thousands(b.extractionOutputDesiredTokens)}` : ""}`,
     `Main output cap: ${capLabel(b.outputCapKnown, b.outputCapTokens, noModel, "not observed")}`,
-    `Maintenance output cap: ${capLabel(b.extractionOutputCapKnown, b.extractionOutputCapTokens, noModel, b.extractionOutputAuto ? "resolved per complete request" : "not observed")}`,
-    "Maintenance output includes reasoning and JSON wrapping; a planning reserve is not an uncapped API limit.",
     `Safety: ${quantity(b.safetyTokens, noModel)}`,
+    ...extractionLines(current),
+    ...(current.extractionError === undefined ? [
+      ...extractionBudgetLines(b, noModel && !current.extractionModel),
+      "Maintenance output includes reasoning and JSON wrapping; a planning reserve is not an uncapped API limit.",
+    ] : []),
     ...(current.layout.planning ? planningLines(current.layout.planning) : []),
   ];
 }
@@ -121,7 +149,10 @@ export function maintenanceLines(last: LastMaintenanceContext | undefined): stri
   if (!last) return ["No maintenance record in this context."];
   const engine = last.engine ?? (last.native === "pending" ? "pending" : "not observed");
   const lines = [
-    `Model: ${last.model.provider}/${last.model.id} (${last.model.api})`,
+    `Main session model: ${modelLabel(last.model)} (${last.model.api})`,
+    ...(last.modelWindow === undefined ? [] : [`Main window: ${thousands(last.modelWindow)}`]),
+    ...extractionLines(last),
+    ...(last.target ? [`Target: ${last.target.provider}/${last.target.modelId}`] : []),
     `Observed: ${new Date(last.observedAt).toISOString()}`,
     `Scope: last-maintenance · ${last.reason ?? "unknown reason"}`,
     `Engine: ${engine} · native ${last.native}${last.invalidated ? " · invalidated" : ""}`,
@@ -141,17 +172,26 @@ export function maintenanceLines(last: LastMaintenanceContext | undefined): stri
   if (last.fallback && last.native === "saved") lines.push(`Mechanical fallback: active (${last.fallback.code}: ${last.fallback.message})`);
   if (last.target) {
     const t = last.target;
-    lines.push(`Target: ${t.provider}/${t.modelId} · projected input ${t.estimatedInputTokens === null ? "unknown" : thousands(t.estimatedInputTokens)} · planning limit ${thousands(t.plannedInputLimit)} · growth ${thousands(t.growthReserve)} · ${t.fits ? "fits projection" : "not established"}`,
+    lines.push(`Target projected input: ${t.estimatedInputTokens === null ? "unknown" : thousands(t.estimatedInputTokens)} · planning limit ${thousands(t.plannedInputLimit)} · growth ${thousands(t.growthReserve)} · ${t.fits ? "fits projection" : "not established"}`,
       "Target projection uses frozen prompt/tools; later actual requests still require admission. No model switch.");
+  }
+  const mainPlan = last.accounting ?? last.mainPlan;
+  if (mainPlan) {
+    lines.push(`Main before: ${thousands(mainPlan.mainBeforeTokens)} / input plan ${thousands(mainPlan.mainInputLimit)} · effective trigger ${thousands(mainPlan.effectiveTrigger)}${last.accounting ? "" : " (estimate)"}`);
+  }
+  if (!last.accounting && last.extractionBudget && last.extractionError === undefined) {
+    lines.push(...extractionBudgetLines(last.extractionBudget, false));
   }
   if (last.accounting) {
     const a = last.accounting;
-    lines.push(
+    if (last.extractionError === undefined) lines.push(
       `Input estimate: full ${thousands(a.fullExtractionTokens)} → selected ${thousands(a.extractionTokens)}`,
       ...((a.calibratedUndercountTokens ?? 0) > 0 ? [`Maintenance calibration: +${thousands(a.calibratedUndercountTokens!)} → planned ${thousands(a.extractionPlanningTokens ?? a.extractionTokens + a.calibratedUndercountTokens!)} (prior maintenance usage; uncertain)`] : []),
       `Last-maintenance input plan: ${thousands(a.extractionInputLimit)}`,
       `Maintenance output: planned reserve ${thousands(a.outputReserveTokens)} · serialized cap ${a.outputCapTokens === null ? "none" : thousands(a.outputCapTokens)} (reasoning + JSON included)${a.outputDesiredTokens !== undefined ? ` · desired ${thousands(a.outputDesiredTokens)}${a.outputLimitedBy !== undefined ? ` · limit ${a.outputLimitedBy}` : ""}` : ""}`,
-      `Normal-trigger headroom: ${a.normalHeadroomSufficient ? "sufficient" : "insufficient; suggest reserveTokens ≥ " + thousands(a.suggestedReserveTokens)}`,
+      `Normal-trigger headroom: ${a.normalHeadroomSufficient ? "sufficient" : a.suggestedReserveTokens == null ? "insufficient" : "insufficient; suggest reserveTokens ≥ " + thousands(a.suggestedReserveTokens)}`,
+      ...(!a.normalHeadroomSufficient && a.suggestedReserveTokens === undefined
+        ? ["No reserveTokens recommendation within a viable main trigger."] : []),
       `Over-plan records: input ${a.inputExceededPlan ? "yes" : "no"} / output ${a.outputExceededPlan ? "yes" : "no"}`,
     );
     if (a.mainAfterTokens != null && a.growthTokens != null) lines.push(`Candidate post-compaction runway: input ${thousands(a.mainAfterTokens)} / trigger ${thousands(a.effectiveTrigger)} · growth ${thousands(a.growthTokens)}${a.growthTokens < 0.35 * a.effectiveTrigger ? " · narrow" : ""} (forecast, not a native save)`);

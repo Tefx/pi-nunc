@@ -14,8 +14,7 @@ test("loads actual built-in UTF-8 asset, resolves optional policy against config
   const builtin = await loadPolicy();
   assert.equal(builtin.builtin, await readFile(builtinPolicyPath, "utf8")); // loading bytes is the mechanical asset contract
   assert.equal(builtin.user, "");
-  await mkdir(".scratch", { recursive: true });
-  const dir = await mkdtemp(resolve(".scratch/policy-"));
+  const dir = await mkdtemp(resolve(tmpdir(), "nunc-user-policy-"));
   try {
     await writeFile(resolve(dir, "user.md"), "Preserve exact units.");
     const first = await loadPolicy({ policyFile: "user.md", configFile: resolve(dir, "config.json") });

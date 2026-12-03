@@ -23,7 +23,7 @@ import {
 import type { ContextSurface, ContextView } from "../pi/context.js";
 import { unknownBudget } from "../pi/context.js";
 import type { MemorySurface, MemoryView } from "../pi/manual.js";
-import type { Memory } from "../engine/index.js";
+import type { Memory, ToolResultRef } from "../engine/index.js";
 import { memoryTokens } from "../engine/accounting.js";
 import { revisionApplies } from "../pi/projection.js";
 import { formatSlotProvenance, buildContextNodes, CONTEXT_ROOT_IDS, type CtxNode } from "./context-tree.js";
@@ -38,6 +38,13 @@ type Modal = RestingModal
   | { kind: "saving"; controller: AbortController; source: RestingModal };
 type Layer = Modal["kind"];
 
+interface PreparedSave {
+  edits?: unknown;
+  semanticCandidateScope?: ToolResultRef[];
+  warning?: string;
+  stale?: boolean;
+}
+
 export interface OverlayHost {
   tui: TUI;
   theme: Theme;
@@ -50,7 +57,7 @@ export interface OverlayHost {
   onFailure?: (message: string) => void;
   onSuccess?: (view: MemoryView) => void;
   onWarning?: (message: string, view: MemoryView) => void;
-  prepareSave?: (ctx: ExtensionContext, proposal: Memory, signal: AbortSignal) => Promise<{ edits?: unknown; warning?: string; stale?: boolean }>;
+  prepareSave?: (ctx: ExtensionContext, proposal: Memory, signal: AbortSignal) => Promise<PreparedSave>;
 }
 
 const ANSI_RESET = "\x1b[0m";
@@ -491,7 +498,7 @@ export class NuncOverlay implements Focusable {
     // Pi clears submitted editor text; keep the draft through cancellation or failure.
     if (draftOnFail !== undefined) this.editor?.setText(draftOnFail);
     this.host.tui.requestRender();
-    let prepared: { edits?: unknown; warning?: string; stale?: boolean } = {};
+    let prepared: PreparedSave = {};
     try { prepared = await this.host.prepareSave?.(this.host.ctx, proposal, controller.signal) ?? {}; }
     catch (error) { prepared = { warning: `Cleanup failed: ${error instanceof Error ? error.message : String(error)}` }; }
     if (this.closed || controller.signal.aborted || this.modal.kind !== "saving" || this.modal.controller !== controller) return;
@@ -503,6 +510,7 @@ export class NuncOverlay implements Focusable {
     try {
       const result = this.host.memory.patch(this.host.ctx, { ...patchParams(),
         ...(prepared.edits === undefined ? {} : { toolResultEdits: prepared.edits }),
+        ...(prepared.semanticCandidateScope === undefined ? {} : { semanticCandidateScope: prepared.semanticCandidateScope }),
         ...(prepared.warning ? { suppressCleanup: true } : {}) }, controller.signal);
       this.finishCommit(result, nextSlotId, draftOnFail, prepared.warning);
     } catch (error) {

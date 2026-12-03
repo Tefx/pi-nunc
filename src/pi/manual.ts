@@ -38,6 +38,8 @@ export interface MemoryPatchParams {
   update?: Array<{ id: string; text: string }>;
   remove?: string[];
   toolResultEdits?: unknown;
+  /** Candidates advertised by the UI extraction; omitted for direct memory patches. */
+  semanticCandidateScope?: ToolResultRef[];
   /** UI failure path: save legal M without unconfirmed cleanup. */
   suppressCleanup?: boolean;
 }
@@ -121,7 +123,7 @@ export function createMemorySurface(options: {
       if (signal?.aborted) return fail("cancelled", "Memory patch cancelled before commit", current);
       if (current.status.unconfirmed) return fail("unconfirmed", UNCONFIRMED_MESSAGE, current);
       if (current.status.occupied) return fail("occupied", "Maintenance has not finished native commit; draft was not saved", current);
-      if (!record(params) || !keys(params, ["expectedRevision", "add", "update", "remove", "toolResultEdits", "suppressCleanup"])) {
+      if (!record(params) || !keys(params, ["expectedRevision", "add", "update", "remove", "toolResultEdits", "semanticCandidateScope", "suppressCleanup"])) {
         return fail("invalid", "Invalid patch parameters: unexpected field", current);
       }
       if (typeof params.expectedRevision !== "string") {
@@ -182,6 +184,7 @@ export function createMemorySurface(options: {
         keyToSlotMap,
         retainedKeys: new Set([...nextMemory.slots.map(s => s.id), ...keyToSlotMap.keys()]),
         semanticEdits: params.toolResultEdits,
+        semanticCandidateScope: params.semanticCandidateScope,
         priorCleanup: before.cleanup,
         disabled: !opportunity.enabled,
       }) : { applied: [], skipped: [] };

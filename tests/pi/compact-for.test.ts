@@ -1,10 +1,13 @@
 import { test } from "node:test";
+import { writeFile } from "node:fs/promises";
 import assert from "node:assert/strict";
-import { fauxProvider } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
+import { ModelRegistry, SettingsManager } from "@earendil-works/pi-coding-agent";
+import { bindHostSettings } from "pi-nunc/pi";
 import { CombinedAutocompleteProvider } from "@earendil-works/pi-tui";
 import { fixture, memoryPatch, preparedSurface } from "./fixtures.js";
 import { project } from "../../src/pi/projection.js";
-import { sourceRecords } from "../engine/fixtures.js";
+import { answer, sourceRecords } from "../engine/fixtures.js";
 
 const commandOf = (f: Awaited<ReturnType<typeof fixture>>) => f.runtime.services.resourceLoader.getExtensions().extensions
   .flatMap(e => [...e.commands.values()]).find(c => c.name === "nunc")!;
@@ -73,6 +76,126 @@ test("compact-for saves once using the current model, preserves full sources, an
   await f.runtime.session.prompt("/nunc details");
   assert(notes.at(-1)!.includes("Target: nunc-pi-fixture/small"));
   assert(notes.at(-1)!.includes("native saved"));
+});
+
+test("compact-for plans with Role C but uses independently wrapped Role B and full retiring tool bodies", async t => {
+  const notes: string[] = [];
+  const { f, ctx, context, pi } = await preparedSurface(t, { configFlag: false,
+    bus: bus => bus.on("nunc:diagnostic", value => notes.push((value as { message: string }).message)) });
+  const extraction = fauxProvider({ provider: "acme", api: "openai-completions",
+    models: [{ id: "extract", contextWindow: 32000, maxTokens: 4096, reasoning: true }] });
+  const registry = new ModelRegistry(f.modelRuntime);
+  registry.registerProvider(extraction.provider);
+  const settings = { compaction: f.settings.getCompactionSettings(),
+    nunc: { extraction: { model: "acme/extract", thinking: "low", outputTokens: 4096 } } };
+  bindHostSettings(pi().events, SettingsManager.inMemory(settings));
+  f.runtime.session.setThinkingLevel("medium");
+  const main = f.runtime.session.model!;
+  const manager = f.runtime.session.sessionManager;
+  manager.appendMessage({ role: "user", content: "Read the source before continuing.", timestamp: 0 });
+  manager.appendMessage({ ...answer({}, main), stopReason: "toolUse",
+    content: [{ type: "toolCall", id: "old-read", name: "read", arguments: {} }] });
+  const body = "Full retiring evidence. ".repeat(400);
+  const bodyId = manager.appendMessage({ role: "toolResult", toolCallId: "old-read", toolName: "read", isError: false,
+    content: [{ type: "text", text: body }], timestamp: 1 });
+  f.seed();
+  f.respond(() => fauxAssistantMessage("Continue on the unchanged main model."));
+  await f.runtime.session.prompt("Use the source and keep working.");
+  assert.notEqual(registry.getRegisteredNativeProvider("acme"), extraction.provider, "bound host settings wrap Role B on a main turn");
+  assert.equal(f.calls.length, 1);
+  let retiringText: unknown, effort: unknown;
+  extraction.setResponses([(request, options, _state, model) => {
+    assert.equal(model.id, "extract");
+    effort = options && "reasoningEffort" in options ? options.reasoningEffort : undefined;
+    const source = sourceRecords(request).find(row => row.entryId === bodyId);
+    assert.equal(source?.region, "B");
+    retiringText = source?.messages[0]?.content;
+    return memoryPatch(request);
+  }]);
+  await f.runtime.session.prompt("/nunc compact-for nunc-pi-fixture/small");
+  const result = f.events.at(-1)?.result;
+  assert(result?.ok, result && !result.ok ? result.message : "No successful maintenance result");
+  assert.deepEqual(retiringText, [{ type: "text", text: body }]);
+  assert.equal(effort, "low");
+  assert.equal(f.calls.length, 1, "neither extraction nor target planning calls Role A");
+  assert.equal(extraction.state.callCount, 1);
+  assert.equal(result.observations.target?.modelId, "small");
+  assert.deepEqual(result.observations.omissions, []);
+  const view = context().read(ctx());
+  assert.equal(view.lastMaintenance?.extractionModel?.id, "extract");
+  assert.equal(view.lastMaintenance?.extractionThinking, "low");
+  assert.equal(view.lastMaintenance?.extractionThinkingInherited, false);
+  assert.equal(view.lastMaintenance?.target?.modelId, "small");
+  assert.equal(view.lastMaintenance?.native, "saved");
+  assert.deepEqual(f.runtime.session.model, main);
+  await f.runtime.session.prompt("/nunc details");
+  const report = notes.at(-1)!;
+  assert.match(report, /Main session model: nunc-pi-fixture\/large/);
+  assert.match(report, /Maintenance execution model: acme\/extract/);
+  assert.match(report, /Maintenance thinking: low.*configured low/);
+  assert.match(report, /Target: nunc-pi-fixture\/small/);
+  assert.match(report, /native saved/);
+});
+
+test("native compaction validates explicit thinking inside maintain and clamps inherited thinking at the same cap", async t => {
+  const { f } = await preparedSurface(t);
+  const modelId = "gemini-2.5-flash";
+  const extraction = fauxProvider({ provider: "acme", api: "google-generative-ai",
+    models: [{ id: modelId, contextWindow: 39000, maxTokens: 32768, reasoning: true }] });
+  new ModelRegistry(f.modelRuntime).registerProvider(extraction.provider);
+  f.runtime.session.setThinkingLevel("high");
+  f.seed();
+  const manager = f.runtime.session.sessionManager;
+  const before = manager.getEntries();
+  const route = { model: `acme/${modelId}` };
+  await writeFile(f.configFile, JSON.stringify({ ...f.config, extraction: { ...route, thinking: "high" } }));
+  await assert.rejects(f.runtime.session.compact(), /cancel/i);
+  const explicit = f.events.at(-1)?.result;
+  assert(explicit && !explicit.ok);
+  assert.equal(explicit.code, "CONFIG");
+  assert.match(explicit.message, /Google thinkingBudget.*below maxOutputTokens/);
+  assert.equal(explicit.observations.requests, 0, "maintain must reject before calling its completion seam");
+  assert.equal(extraction.state.callCount, 0);
+  assert.deepEqual(manager.getEntries(), before);
+  const cap = explicit.observations.accounting?.outputReserveTokens;
+  assert(cap && cap >= 8192 && cap < 24576);
+  assert.equal(explicit.observations.accounting?.outputLimitedBy, "window");
+
+  await writeFile(f.configFile, JSON.stringify({ ...f.config, extraction: route }));
+  extraction.setResponses([(request, options) => {
+    assert.partialDeepStrictEqual(options, { maxTokens: cap, thinking: { enabled: true, budgetTokens: cap - 1024 } });
+    return memoryPatch(request);
+  }]);
+  await f.runtime.session.compact();
+  assert.equal(f.events.at(-1)?.result.ok, true);
+  assert.equal(extraction.state.callCount, 1);
+  assert.equal(manager.getEntries().filter(entry => entry.type === "compaction").length, 1);
+});
+
+test("a mismatched native marker does not claim or report a compact-for target", async t => {
+  const notes: string[] = [];
+  const { f, ctx, context } = await preparedSurface(t, { extras: [{ name: "compact-marker-driver", factory(pi) {
+    pi.registerCommand("wrong-marker", { description: "Deliver a mismatched native compaction marker", async handler(args, ctx) {
+      await commandOf(f).handler(args, { ...ctx, compact(options) {
+        void f.runtime.session.compact("different native marker").then(options?.onComplete, options?.onError);
+      } });
+    } });
+    pi.events.on("nunc:diagnostic", value => notes.push((value as { message: string }).message));
+  } }] });
+  f.seed();
+  const manager = f.runtime.session.sessionManager, before = manager.getEntries();
+  await f.runtime.session.prompt("/wrong-marker compact-for nunc-pi-fixture/small");
+  assert(notes.some(note => /Targeted compaction invocation changed or was already consumed/.test(note)));
+  const last = context().read(ctx()).lastMaintenance;
+  assert.equal(last?.code, "CANCELLED");
+  assert.equal(last?.target, undefined);
+  assert.deepEqual(manager.getEntries(), before);
+  assert.equal(f.calls.length, 0);
+
+  f.respond(memoryPatch);
+  await f.runtime.session.prompt("/nunc compact-for nunc-pi-fixture/small");
+  assert.equal(f.calls.length, 1, "the rejected invocation released its intent");
+  assert.equal(context().read(ctx()).lastMaintenance?.target?.fits, true);
 });
 
 test("a later native handler cannot confirm Nunc's superseded compact-for candidate", async t => {

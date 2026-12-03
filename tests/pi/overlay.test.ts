@@ -7,7 +7,9 @@ initTheme();
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { NuncOverlay, type OverlayHost } from "../../src/ui/overlay.js";
 import { NuncUi } from "../../src/ui/index.js";
-import type { MemoryFreeze } from "../../src/pi/manual.js";
+import { createMemorySurface, type MemoryFreeze } from "../../src/pi/manual.js";
+import { project } from "../../src/pi/projection.js";
+import { answer } from "../engine/fixtures.js";
 import { UNLOAD_LIMIT, lastMainLines } from "../../src/ui/status.js";
 import { buildContextNodes } from "../../src/ui/context-tree.js";
 import { memoryTokens } from "../../src/engine/accounting.js";
@@ -43,6 +45,35 @@ async function prepared(t: { after: (fn: () => Promise<void>) => void }, prepare
   });
   return { f, overlay, ...captured };
 }
+
+test("F7 save preserves an explicitly empty semantic scope while mechanical cleanup still uses K", { timeout: 5000 }, async t => {
+  const { f, ctx, pi, context } = await prepared(t);
+  const host = ctx();
+  const manager = f.runtime.session.sessionManager;
+  const appendResult = (id: string, path: string, text: string) => {
+    manager.appendMessage({ ...answer({}, f.faux.getModel()), stopReason: "toolUse",
+      content: [{ type: "toolCall", id, name: "read", arguments: { path } }] });
+    return { entryId: manager.appendMessage({ role: "toolResult", toolCallId: id, toolName: "read", isError: false,
+      content: [{ type: "text", text }], timestamp: 2 }), messageIndex: 0 };
+  };
+  const unique = appendResult("unique", "unique.txt", "Distinct evidence. ".repeat(40));
+  const keeper = appendResult("keeper", "shared.txt", "Repeated evidence. ".repeat(40));
+  const duplicate = appendResult("duplicate", "shared.txt", "Repeated evidence. ".repeat(40));
+  const committed = Promise.withResolvers<void>();
+  const memory = createMemorySurface({ pi: pi(), config: () => ({}),
+    cleanup: () => ({ enabled: true, scope: [unique, keeper, duplicate] }), onCommitted: () => committed.resolve() });
+  const overlay = new NuncOverlay({ ctx: host, memory, context: context(), tui: mockTui(), theme: host.ui.theme,
+    keybindings: new KeybindingsManager(TUI_KEYBINDINGS), done() {},
+    prepareSave: async (_ctx, proposal) => ({ semanticCandidateScope: [],
+      edits: [{ ...unique, action: "omit", memoryRefs: [proposal.slots[0]!.id] }] }) });
+  t.after(() => overlay.dispose());
+  for (const key of ["\r", " new note", "\r"]) overlay.handleInput(key);
+  await committed.promise;
+  const saved = project(manager.buildContextEntries());
+  assert.match(saved.memory.slots[0]!.text, /new note/);
+  assert.deepEqual(saved.cleanup.map(({ entryId, kind, action }) => ({ entryId, kind, action })),
+    [{ entryId: duplicate.entryId, kind: "mechanical", action: "deduplicate" }]);
+});
 
 test("overlay browse lists slots, searches id/text, and keeps empty-match distinct", async t => {
   const { overlay } = await prepared(t);
@@ -448,7 +479,7 @@ test("real Theme surface keeps ANSI complete and every row within terminal width
     keybindings: new KeybindingsManager(TUI_KEYBINDINGS), done() {} });
   t.after(() => overlay.dispose());
   const original = memory().read(ctx());
-  assert(memory().replace(ctx(), original.revision, original.memory.slots[0]!.id, "ANSI reset \x1b[0m bg \x1b[49m compound \x1b[39;49m zero \x1b[0;39m padded \x1b[00m empty \x1b[m color \x1b[48;2;0;49;0mGREEN\x1b[49m with 中文 and **markdown**.").ok);
+  assert(memory().replace(ctx(), original.revision, original.memory.slots[0]!.id, "ANSI reset \x1b[0m bg \x1b[49m compound \x1b[39;49m zero \x1b[0;39m padded \x1b[00m empty \x1b[m color \x1b[48;2;0;49;0mGREEN\x1b[49m with \u4e2d\u6587 and **markdown**.").ok);
   overlay.sync();
   const rawPreview = overlay.render(120).join("\n");
   for (const reset of ["\x1b[0m", "\x1b[49m", "\x1b[39;49m", "\x1b[0;39m", "\x1b[00m", "\x1b[m"]) {
