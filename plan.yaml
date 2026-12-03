@@ -19856,7 +19856,7 @@ phases:
       reviewer: gate-reviewer
   - id: nunc-readiness-and-capacity-warnings.tui-surface-audit
     name: TUI footer, overlay narrow-width layout, and completion surface audit
-    status: claimed
+    status: done
     description: "step_type: review\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Audit TUI surface and visual/layout conformance across src/ui/status.ts, src/ui/overlay.ts,\
       \ src/ui/index.ts, and docs/UI.md:\n  (1) Compact footer 6-tier strict precedence\
@@ -19901,7 +19901,33 @@ phases:
     agent: uiux-auditor
     claimed_by: uiux-auditor
     claimed_at: '2026-12-03T20:57:01.220866Z'
-    done_at: '2026-12-03T20:36:27.685018+00:00'
+    done_at: '2026-12-03T21:07:51.479991+00:00'
+    evidence: 'Verifier: uiux-auditor (verifier.report.v2, POSITIVE_EVIDENCE, validator_exit_status:
+      0, target_ref: git:de3573700e3dda6118e431140ba892624c7cbd7c, report: uiux-report-delta3.json)
+
+
+      Verification:
+
+      - F3-FOOTER-6-TIER-PRECEDENCE: PROVEN (all 6 tiers + semantic tones including
+      🧠 !0·cap; 4 ordinary-turn hot paints across admission and message_end).
+
+      - OVERLAY-NARROW-WIDTH-HEADER-PRIORITY: PROVEN (src/ui/overlay.ts unchanged
+      since 0acd7bc5; 90x5/7/8/9/10/12 controls, Saving.../cancel, preview tails,
+      compact hidden-search suspension).
+
+      - OVERLAY-UNIFIED-WARNING-AND-HISTORY-ONLY-DIAGNOSTICS: PROVEN (footer, F7 overlay,
+      and /nunc details agree across static capacity advice, route fault, projection
+      advisory, Unavailable sync failure, and recovery).
+
+      - MODEL-COMPLETIONS-64COL-BELOW-TRIGGER: PROVEN ("below trigger · " at start
+      of description at 64 cols, default/unknown unprefixed, order/values/labels preserved,
+      Tab accepts without submit).
+
+      - BUDGET-LINES-STATIC-VS-LAST-MAINTENANCE: PROVEN (static deficit shown only
+      when inverted, measured headroom/runway under Last maintenance).
+
+      - DOCS-UI-PARITY-ENGLISH: PROVEN (docs/UI.md unchanged since 0acd7bc5, 8/8 relative
+      links resolved, zero Han/local paths).'
     rejection_reason: Sanitize host-local temp report path in completion evidence
       for public repository hygiene and confirm src/ui remains unaffected.
     rejection_history:
