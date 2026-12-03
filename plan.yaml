@@ -19609,7 +19609,7 @@ phases:
   - id: nunc-readiness-and-capacity-warnings.lifecycle-health-and-wiring
     name: Three-way health channel wiring, latch elimination, lifecycle hooks, completions
       hoisting, and docs
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ contract-and-simplicity]\n\nDeliver:\n- [F1]+[F2]+[S1]+[S2] src/index.ts,\
       \ src/ui/index.ts: Delete sticky latches headroomWarned, runwayWarned, and PendingCompaction.warned\
@@ -19726,6 +19726,8 @@ phases:
     depends_on:
     - nunc-readiness-and-capacity-warnings.tui-footer-overlay-and-completions
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-03T19:21:46.516106Z'
   - id: nunc-readiness-and-capacity-warnings.runtime-and-ci-verification
     name: Full CI suite, tarball smoke, public doc hygiene, and live Pi 1.7.0 runtime
       verification
