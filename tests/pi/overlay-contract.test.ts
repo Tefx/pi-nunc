@@ -109,6 +109,67 @@ test("search cursor keys repaint without changing the filtered query", () => {
   }
 });
 
+test("compact browse ignores hidden search input and keeps slots selectable", () => {
+  for (const rows of [5, 7, 8, 9]) {
+    const f = fixture({ rows });
+    const render = () => clean(f.overlay.render(90));
+    assert.doesNotMatch(render(), /Search/);
+    f.overlay.handleInput("unmatched");
+    const shown = render();
+    assert.doesNotMatch(shown, /No matching slots/);
+    assert.match(shown, /→ s1/);
+    assert.match(shown, /Ready · Current warning: none/);
+    assert.match(shown, /escape close/);
+    if (rows >= 8) assert.match(shown, /^│ s1 +│$/m, "a separate preview row is visible");
+    f.overlay.handleInput("\r");
+    assert.equal(f.overlay.layerName, "edit");
+    assert.equal(f.overlay.draftText(), "original saved text");
+    f.overlay.dispose();
+  }
+});
+
+test("resizing browse suspends a filter and restores the unchanged query when search returns", () => {
+  const terminal = { rows: 24, columns: 90 };
+  const f = fixture({ tui: { terminal, requestRender() {} } as TUI });
+  const render = () => clean(f.overlay.render(90));
+  f.overlay.handleInput("unmatched");
+  const filtered = render();
+  assert.match(filtered, /Search unmatched/);
+  assert.match(filtered, /No matching slots/);
+
+  terminal.rows = 9;
+  f.overlay.handleInput("-ignored"); // A resize can arrive before the next paint.
+  const compact = render();
+  assert.doesNotMatch(compact, /Search|No matching slots/);
+  assert.match(compact, /→ s1/);
+  f.overlay.handleInput("\x1b[B");
+  assert.equal(f.overlay.selectedSlotId(), "s2");
+
+  terminal.rows = 24;
+  assert.equal(render(), filtered);
+  f.overlay.handleInput("\x15");
+  assert.doesNotMatch(render(), /No matching slots/);
+  assert.equal(f.overlay.selectedSlotId(), "s2");
+  f.overlay.dispose();
+});
+
+test("a compact error banner suspends Context search without resizing", () => {
+  const f = fixture({ rows: 10 });
+  const render = () => clean(f.overlay.render(90));
+  f.overlay.handleInput("\t");
+  f.overlay.handleInput("unmatched");
+  assert.match(render(), /Search unmatched[\s\S]*No matches/);
+  f.overlay.sync({ error: "Inspector failed\nTry again" });
+  f.overlay.handleInput("-ignored");
+  const compact = render();
+  assert.doesNotMatch(compact, /Search|No matches/);
+  assert.match(compact, /Current projection/);
+  assert.match(compact, /Unavailable[\s\S]*Inspector failed[\s\S]*escape back\/close/);
+  f.overlay.sync();
+  assert.match(render(), /Search unmatched *│[\s\S]*No matches/);
+  f.overlay.dispose();
+});
+
 test("remapped search navigation repaints and moves the native Input cursor", () => {
   const old = getKeybindings();
   const kb = new KeybindingsManager(TUI_KEYBINDINGS, {

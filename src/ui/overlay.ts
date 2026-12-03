@@ -139,6 +139,8 @@ export class NuncOverlay implements Focusable {
   private done: (() => void) | undefined;
   private _focused = true;
   private listHeight = 4;
+  private listQuery = "";
+  private renderedWidth: number | undefined;
   private nodes = new Map<string, CtxNode>();
 
   constructor(host: OverlayHost) {
@@ -270,16 +272,22 @@ export class NuncOverlay implements Focusable {
     this.host.tui.requestRender();
   }
 
-  render(width: number): string[] {
-    const renderWidth = Math.max(1, Math.floor(width));
+  private frameLayout() {
+    const renderWidth = this.renderedWidth ?? Math.max(1, this.host.tui.terminal?.columns ?? 80);
     const rows = Number.isFinite(this.host.tui.terminal?.rows) ? this.host.tui.terminal.rows : 24;
     const maxAllowed = Math.max(0, Math.min(Math.floor(rows * 0.9), rows - 2));
-    if (maxAllowed === 0) return [];
     const framed = renderWidth >= 8 && maxAllowed >= 5;
     const withShadow = renderWidth >= 10 && maxAllowed >= 11;
     const boxWidth = withShadow ? renderWidth - 1 : renderWidth;
     const contentWidth = framed ? boxWidth - 4 : renderWidth;
     const innerBudget = maxAllowed - (framed ? 2 : 0) - (withShadow ? 1 : 0);
+    return { framed, withShadow, boxWidth, contentWidth, innerBudget };
+  }
+
+  render(width: number): string[] {
+    this.renderedWidth = Math.max(1, Math.floor(width));
+    const { framed, withShadow, boxWidth, contentWidth, innerBudget } = this.frameLayout();
+    if (innerBudget === 0) return [];
     const active = this.modal.kind === "saving" ? this.modal.source : this.modal;
     const inner = active.kind === "edit" ? this.renderEditor(contentWidth, innerBudget)
       : active.kind === "confirm-delete" || active.kind === "confirm-discard" ? this.renderConfirm(active, contentWidth, innerBudget)
@@ -303,7 +311,7 @@ export class NuncOverlay implements Focusable {
         const popped = this.contextPath.pop();
         this.preferredContextId = popped;
         this.previewOffset = 0;
-        this.rebuildList();
+        this.rebuildList("");
         this.host.tui.requestRender();
         return;
       }
@@ -316,10 +324,13 @@ export class NuncOverlay implements Focusable {
       this.contextPath = [];
       this.previewOffset = 0;
       this.error = undefined;
-      this.rebuildList();
+      this.rebuildList("");
       this.host.tui.requestRender();
       return;
     }
+    const { contentWidth, innerBudget } = this.frameLayout();
+    const { searchVisible } = this.browseLayout(contentWidth, innerBudget);
+    this.syncBrowseList(searchVisible);
     if (matchesKey(data, Key.ctrl("d"))) {
       if (this.tab === "slots" && this.list.getSelectedItem()) {
         this.transition({ kind: "confirm-delete", revision: this.memoryView.revision, slotId: this.list.getSelectedItem()!.value });
@@ -347,11 +358,12 @@ export class NuncOverlay implements Focusable {
       this.host.tui.requestRender();
       return;
     }
+    if (!searchVisible) return;
     const before = this.search.getValue();
     this.search.handleInput(data);
     if (this.search.getValue() !== before) {
       this.previewOffset = 0;
-      this.rebuildList();
+      this.syncBrowseList(searchVisible);
       this.host.tui.requestRender();
     } else if ((["tui.editor.cursorLeft", "tui.editor.cursorRight", "tui.editor.cursorLineStart", "tui.editor.cursorLineEnd", "tui.editor.cursorWordLeft", "tui.editor.cursorWordRight"] as const).some(id => this.hit(data, id))) {
       this.host.tui.requestRender();
@@ -409,7 +421,7 @@ export class NuncOverlay implements Focusable {
       this.previewOffset = 0;
       this.search.setValue("");
       this.contextPath = [];
-      this.rebuildList();
+      this.rebuildList("");
       this.host.tui.requestRender();
       return;
     }
@@ -417,7 +429,7 @@ export class NuncOverlay implements Focusable {
       this.contextPath = [...this.contextPath, node.id];
       this.search.setValue("");
       this.previewOffset = 0;
-      this.rebuildList();
+      this.rebuildList("");
       this.host.tui.requestRender();
     }
   }
@@ -637,8 +649,18 @@ export class NuncOverlay implements Focusable {
     return this.host.keybindings.matches(data, id);
   }
 
-  private rebuildList(): void {
-    const items = this.tab === "slots" ? this.slotItems() : this.contextItems();
+  private syncBrowseList(searchVisible: boolean, listHeight = this.listHeight): void {
+    const query = searchVisible ? this.search.getValue().trim().toLowerCase() : "";
+    if (query !== this.listQuery) this.previewOffset = 0;
+    if (query !== this.listQuery || listHeight !== this.listHeight) {
+      this.listHeight = listHeight;
+      this.rebuildList(query);
+    }
+  }
+
+  private rebuildList(query = this.listQuery): void {
+    this.listQuery = query;
+    const items = this.tab === "slots" ? this.slotItems(query) : this.contextItems(query);
     const previous = this.list.getSelectedItem()?.value;
     const selected = this.tab === "slots"
       ? (this.preferredSlot ?? previous)
@@ -650,8 +672,7 @@ export class NuncOverlay implements Focusable {
     else if (this.tab === "slots" && items.length > 0) this.preferredSlot = items[0]!.value;
   }
 
-  private slotItems(): SelectItem[] {
-    const query = this.search.getValue().trim().toLowerCase();
+  private slotItems(query: string): SelectItem[] {
     return this.memoryView.memory.slots
       .filter(slot => !query || slot.id.toLowerCase().includes(query) || slot.text.toLowerCase().includes(query))
       .map(slot => {
@@ -661,12 +682,11 @@ export class NuncOverlay implements Focusable {
       });
   }
 
-  private contextItems(): SelectItem[] {
+  private contextItems(query: string): SelectItem[] {
     this.nodes = this.contextView ? buildContextNodes(this.contextView, this.host.diagnostics?.().notes ?? []) : new Map();
     while (this.contextPath.length && !this.nodes.has(this.contextPath.at(-1)!)) this.contextPath.pop();
     const parent = this.contextPath.at(-1);
     const ids = parent ? this.nodes.get(parent)!.children : CONTEXT_ROOT_IDS;
-    const query = this.search.getValue().trim().toLowerCase();
     return ids.map(id => this.nodes.get(id)).filter((node): node is CtxNode => {
       if (!node) return false;
       if (!query) return true;
@@ -702,8 +722,7 @@ export class NuncOverlay implements Focusable {
     };
   }
 
-  private renderBrowse(contentWidth: number, innerBudget: number): string[] {
-    const theme = this.host.theme;
+  private browseLayout(contentWidth: number, innerBudget: number) {
     const diagnostics = this.host.diagnostics?.();
     const warning = diagnostics?.warning ?? this.health?.activeWarningSummary ?? diagnostics?.projectionAdvisory;
     const localError = this.inspectorError ?? this.error;
@@ -713,11 +732,18 @@ export class NuncOverlay implements Focusable {
     const warningInBanner = warning !== undefined && warning === localError && innerBudget >= 6
       && (firstLine(warning) !== warning || visibleWidth(this.statusLine(warning, operational, projected, true)) > contentWidth);
     const banner = warningInBanner || localError !== warning ? localError : undefined;
-    const compact = innerBudget <= (banner ? 6 : 4);
-    const status = this.statusLine(warningInBanner ? "see below" : warning, operational, projected, compact);
-    const header = compact ? [`[${this.tab === "slots" ? "Slots" : "Context"}] · ${status}`] : [this.tabLine(), status];
     // A separate error banner gets two rows before the optional search field.
-    if (innerBudget >= (banner ? 8 : 6)) {
+    const searchVisible = innerBudget >= (banner ? 8 : 6);
+    return { warning: warningInBanner ? "see below" : warning, operational, projected, banner, searchVisible };
+  }
+
+  private renderBrowse(contentWidth: number, innerBudget: number): string[] {
+    const theme = this.host.theme;
+    const { warning, operational, projected, banner, searchVisible } = this.browseLayout(contentWidth, innerBudget);
+    const compact = innerBudget <= (banner ? 6 : 4);
+    const status = this.statusLine(warning, operational, projected, compact);
+    const header = compact ? [`[${this.tab === "slots" ? "Slots" : "Context"}] · ${status}`] : [this.tabLine(), status];
+    if (searchVisible) {
       const filterPrefix = "Search ";
       const inputWidth = Math.max(1, contentWidth - visibleWidth(filterPrefix));
       header.push(`${filterPrefix}${this.search.render(inputWidth)[0] ?? ""}`);
@@ -729,10 +755,7 @@ export class NuncOverlay implements Focusable {
       : this.hintLine());
     const dividerHeight = room - error.length >= 5 ? 1 : 0;
     const listHeight = Math.max(1, Math.min(8, Math.floor(innerBudget / 3), room - error.length - dividerHeight - 1));
-    if (this.listHeight !== listHeight) {
-      this.listHeight = listHeight;
-      this.rebuildList();
-    }
+    this.syncBrowseList(searchVisible, listHeight);
     const empty = this.emptyLine();
     const list = empty ? [theme.fg("warning", empty)] : this.list.render(contentWidth).slice(0, listHeight);
     while (list.length < listHeight) list.push("");
@@ -823,7 +846,7 @@ export class NuncOverlay implements Focusable {
       if (!this.list.getSelectedItem()) return "No matching slots";
       return undefined;
     }
-    if (!this.list.getSelectedItem()) return this.search.getValue().trim() ? "No matches" : "No records";
+    if (!this.list.getSelectedItem()) return this.listQuery ? "No matches" : "No records";
     return undefined;
   }
 
