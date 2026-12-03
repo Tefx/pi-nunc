@@ -19457,7 +19457,7 @@ phases:
   - id: nunc-readiness-and-capacity-warnings.tui-footer-overlay-and-completions
     name: Compact footer disambiguation, overlay header priority, static budget lines,
       and completion prefixes
-    status: pending
+    status: claimed
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -19577,6 +19577,8 @@ phases:
     depends_on:
     - nunc-readiness-and-capacity-warnings.readiness-engine-and-context
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-03T19:14:14.328928Z'
   - id: nunc-readiness-and-capacity-warnings.lifecycle-health-and-wiring
     name: Three-way health channel wiring, latch elimination, lifecycle hooks, completions
       hoisting, and docs
