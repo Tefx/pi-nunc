@@ -1,4 +1,5 @@
 import type { LastMainContext } from "../../src/pi/context.js";
+import type { HostSettingsBinding } from "../../src/pi/index.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { commandCompletions, compactFooter, COMMAND_USAGE, firstLine, lastMainLines } from "../../src/ui/status.js";
@@ -122,6 +123,45 @@ test("hot footer uses health without reading memory or building a Context layout
   assert.equal(status, normal);
   assert.equal(reads, 1, "ordinary history growth must not rebuild the memory projection just to paint");
   assert.equal(ui.recentDiagnostics().length, 1);
+});
+
+test("message-end and admission paints do not clone config or the physical extraction model", async t => {
+  initTheme();
+  const { f, ctx, pi } = await preparedSurface(t, { configFlag: false });
+  const session = f.runtime.session;
+  const route = { model: "nunc-pi-fixture/large", models: ["session"], memory: { targetTokens: 2000 } };
+  const bind: HostSettingsBinding = install => install({ readSettings: () => ({
+    compaction: f.settings.getCompactionSettings(), blockImages: false, nunc: route,
+  }) });
+  pi().events.emit("nunc:host-settings", bind);
+  const paints = { messageEnd: 0, admission: 0 };
+  const paintStack = () => new Error().stack ?? "";
+  await session.bindExtensions({ mode: "tui", uiContext: { ...ctx().ui, setStatus(key) {
+    const stack = paintStack();
+    if (key !== "nunc" || !stack.includes("NuncUi.paintFooter") || stack.includes("NuncUi.refresh")) return;
+    if (stack.includes("Admission.observe")) paints.admission++;
+    else paints.messageEnd++;
+  } } });
+  const clone = globalThis.structuredClone;
+  const manager = session.sessionManager;
+  const build = manager.buildContextEntries.bind(manager);
+  let clones = 0, layoutInputs = 0;
+  // The full turn still clones for unrelated host, admission, and refresh work.
+  const cloneSpy = t.mock.method(globalThis, "structuredClone", <T>(value: T, options?: StructuredSerializeOptions) => {
+    if (paintStack().includes("NuncUi.paintFooter")) clones++;
+    return clone(value, options);
+  });
+  const buildSpy = t.mock.method(manager, "buildContextEntries", () => {
+    if (paintStack().includes("NuncUi.paintFooter")) layoutInputs++;
+    return build();
+  });
+  const stackLimit = Error.stackTraceLimit;
+  Error.stackTraceLimit = 40;
+  try { await session.prompt("Paint the footer for an ordinary turn"); }
+  finally { Error.stackTraceLimit = stackLimit; cloneSpy.mock.restore(); buildSpy.mock.restore(); }
+  assert(paints.messageEnd > 0 && paints.admission > 0, JSON.stringify(paints));
+  assert.equal(layoutInputs, 0);
+  assert.equal(clones, 0);
 });
 
 test("model completion annotates physical candidates without reordering or hiding unknown budgets", async t => {

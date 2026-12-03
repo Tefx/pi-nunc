@@ -137,8 +137,16 @@ export default function nunc(pi: ExtensionAPI): void {
       return { ...selected, ...(routingError ? { routingError } : {}) };
     }
   };
+  const sessionOverride = (ctx: ExtensionContext) => getSessionModelOverride(ctx.sessionManager, ctx.sessionManager.getSessionId());
+  const extractionFailure = (error: unknown, override: string | null | undefined,
+    selected?: ReturnType<typeof selectedConfig>): ExtractionContextSelection => {
+    const selector = override ?? selected?.config.model;
+    return { extractionError: errorMessage(error),
+      ...(override != null ? { source: "override" } : selected ? { source: selector === undefined ? "default" : "config" } : {}),
+      ...(selector === undefined ? {} : { configuredModel: selector, selector }) };
+  };
   const describeExtraction = (ctx: ExtensionContext, selected?: ReturnType<typeof selectedConfig>,
-    override: string | null | undefined = getSessionModelOverride(ctx.sessionManager, ctx.sessionManager.getSessionId())): ExtractionContextSelection => {
+    override: string | null | undefined = sessionOverride(ctx), { cloneModel = false } = {}): ExtractionContextSelection => {
     try {
       selected ??= selectedConfig(ctx);
       if (override == null && selected.routingError) {
@@ -148,13 +156,8 @@ export default function nunc(pi: ExtensionAPI): void {
       // The resolver reads the saved override when given a session manager.
       const routeContext = override === null ? { model: ctx.model, modelRegistry: ctx.modelRegistry,
         ...(ctx.thinkingLevel === undefined ? {} : { thinkingLevel: ctx.thinkingLevel }) } : ctx;
-      return resolveExtractionSelection(selected.config, routeContext, override ?? undefined);
-    } catch (error) {
-      const selector = override ?? selected?.config.model;
-      return { extractionError: errorMessage(error),
-        ...(override != null ? { source: "override" } : selected ? { source: selector === undefined ? "default" : "config" } : {}),
-        ...(selector === undefined ? {} : { configuredModel: selector, selector }) };
-    }
+      return resolveExtractionSelection(selected.config, routeContext, override ?? undefined, { cloneModel });
+    } catch (error) { return extractionFailure(error, override, selected); }
   };
   let lastCleanupSetting: boolean | undefined;
   const cleanupEnabled = (ctx: ExtensionContext) => resolveToolResultCleanup(mainSettings(getHostSettings(ctx)));
@@ -176,8 +179,11 @@ export default function nunc(pi: ExtensionAPI): void {
     const s = getHostSettings(ctx, model);
     return { compaction: s.compaction, blockImages: s.blockImages };
   };
-  const configFor = (ctx: ExtensionContext, model: Model<Api>) =>
-    mainEngineConfig(selectedConfig(ctx).config, model, settings(ctx, model).compaction);
+  const configFor = (ctx: ExtensionContext, model: Model<Api>) => {
+    const host = getHostSettings(ctx);
+    return mainEngineConfig(selectedConfig(ctx, host).config, model,
+      (model === ctx.model ? host : getHostSettings(ctx, model)).compaction);
+  };
   const supported = (ctx: ExtensionContext) => {
     assertPiContextCompatibility(ctx);
     if (!ctx.sessionManager.getSessionFile()) throw new EngineError("CONFIG", "Persistent sessions only; start Pi without --no-session");
@@ -368,7 +374,18 @@ export default function nunc(pi: ExtensionAPI): void {
   const contextView = createContextSurface({
     pi, memory, fixed,
     config: configFor,
-    extraction: describeExtraction,
+    planning: ctx => {
+      try {
+        const host = getHostSettings(ctx);
+        const selected = selectedConfig(ctx, host);
+        const extraction = describeExtraction(ctx, selected);
+        if (ctx.model) {
+          try { return { extraction, config: mainEngineConfig(selected.config, ctx.model, host.compaction) }; }
+          catch { /* Main planning failure does not hide extraction readiness. */ }
+        }
+        return { extraction };
+      } catch (error) { return { extraction: extractionFailure(error, sessionOverride(ctx)) }; }
+    },
   });
   const prepareUiCleanup = async (ctx: ExtensionContext, proposal: Memory, signal: AbortSignal): Promise<{ edits?: unknown; semanticCandidateScope?: ToolResultRef[]; warning?: string; stale?: boolean }> => {
     if (signal.aborted) return { stale: true };
@@ -388,7 +405,7 @@ export default function nunc(pi: ExtensionAPI): void {
     const sourceEntryIds = new Set(entries.map(entry => entry.id));
     const host = structuredClone(getHostSettings(ctx));
     const selected = selectedConfig(ctx, host);
-    const selection = describeExtraction(ctx, selected);
+    const selection = describeExtraction(ctx, selected, undefined, { cloneModel: true });
     if ("extractionError" in selection) {
       return { warning: `Cleanup skipped (${selection.extractionError}); memory can still be saved with original results` };
     }
@@ -800,7 +817,7 @@ export default function nunc(pi: ExtensionAPI): void {
           if ("error" in cleanupSetting) throw cleanupSetting.error;
           const selected = selectedConfig(ctx), host = settings(ctx);
           config = mainEngineConfig(selected.config, model, event.preparation.settings);
-          extraction = describeExtraction(ctx, selected);
+          extraction = describeExtraction(ctx, selected, undefined, { cloneModel: true });
           return { selected, host, config, selection: extraction, enabled: cleanupSetting.enabled };
         } finally {
           contextView.beginMaintenance({ ctx, model, fixed: f, memory: projected.memory, active: projected.active, reason: event.reason,
@@ -994,7 +1011,8 @@ export default function nunc(pi: ExtensionAPI): void {
         const selector = modelMatch[1]!;
         const selected = selectedConfig(ctx);
         const canonical = selector === "default" ? null : parseModelSelector(selector).canonical;
-        const selection = canonical === null ? describeExtraction(ctx, selected, null) : resolveExtractionSelection(selected.config, ctx, canonical);
+        const selection = canonical === null ? describeExtraction(ctx, selected, null)
+          : resolveExtractionSelection(selected.config, ctx, canonical, { cloneModel: false });
         if ("extractionError" in selection) throw new EngineError("CONFIG", modelReport(selection));
         admission.ensure(ctx, selection.model);
         if (canonical === null) clearSessionModelOverride(manager, sessionId);

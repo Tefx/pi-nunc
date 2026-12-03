@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { historyPlanningEstimate, mainContext, memoryTokens, messageTokens, requestTokens, textTokens } from "../../src/engine/accounting.js";
 import { Admission, type AdmissionObservation } from "../../src/pi/admission.js";
 import { createContextSurface } from "../../src/pi/context.js";
+import type { HostSettingsBinding } from "../../src/pi/index.js";
 import { engineConfig, resolveExtractionSelection, type NuncConfig } from "../../src/pi/config.js";
 import { applyLastUserTextAppend, createAppendExtension, SYNTHETIC_LAST_USER_APPEND, SYNTHETIC_LAST_USER_APPEND_B } from "./append-fixture.js";
 import { project } from "../../src/pi/projection.js";
@@ -62,6 +63,7 @@ test("context separates session, frozen maintenance execution, and target identi
   let routing: NuncConfig = { model: "acme/extract:off", extraction: { outputTokens: 2000, toolResults: "full" } };
   const surface = createContextSurface({ pi: h.pi(), memory: h.memory(), fixed: () => engineInput.fixed,
     config: () => config, extraction: context => resolveExtractionSelection(routing, context) });
+  const hostModel = ctx.modelRegistry.getAll().find(model => model.provider === "acme" && model.id === "extract")!;
   const selected = resolveExtractionSelection(routing, ctx);
   const current = surface.read(ctx).current;
   assert.equal(current.model?.id, main.id);
@@ -80,11 +82,18 @@ test("context separates session, frozen maintenance execution, and target identi
 
   const { fixed, memory, active } = engineInput;
   surface.beginMaintenance({ fixed, memory, active, ctx, model: main, config, reason: "manual", extraction: selected });
-  const result = await maintain({ ...engineInput, model: main, config, extraction: selected,
-    target: { model: target, config: engineConfig({}, target, settings) } }, async request => {
-    assert.equal(request.model.id, "extract");
-    return answer(undefined, request.model);
-  });
+  // Later catalog changes must not leak into the attempt or its provider request.
+  const hostInput = [...hostModel.input];
+  hostModel.input.length = 0;
+  let result: MaintenanceResult;
+  try {
+    result = await maintain({ ...engineInput, model: main, config, extraction: selected,
+      target: { model: target, config: engineConfig({}, target, settings) } }, async request => {
+      assert.equal(request.model.id, "extract");
+      assert.deepEqual(request.model.input, hostInput);
+      return answer(undefined, request.model);
+    });
+  } finally { hostModel.input.push(...hostInput); }
   assert(result.ok, result.ok ? "" : result.message);
   surface.noteEngine(result);
   routing = { model: "acme/extract:high" };
@@ -149,6 +158,31 @@ test("static trigger deficit is only reported when both resolved budgets establi
   assert.match(surface.readHealth(ctx).routeFault ?? "", /Unknown extraction model/);
   routing.model = "nunc-pi-fixture/small";
   assert.equal(surface.read({ ...ctx, model: undefined }).current.budget.staticTriggerBudgetDeficit, undefined);
+});
+
+test("readHealth shares one live settings read without cloning or building a layout", async t => {
+  const h = await prepared(t, { configFlag: false });
+  const ctx = h.ctx();
+  let reads = 0;
+  const nunc = { model: "nunc-pi-fixture/large", budget: { extraExtractionInputTokens: 40_000 } };
+  const bind: HostSettingsBinding = install => install({ readSettings: () => {
+    reads++;
+    return { compaction: h.f.settings.getCompactionSettings(), blockImages: false, nunc };
+  } });
+  h.pi().events.emit("nunc:host-settings", bind);
+  const surface = h.context();
+  reads = 0;
+  const builds = t.mock.method(ctx.sessionManager, "buildContextEntries");
+  const clones = t.mock.method(globalThis, "structuredClone");
+  try {
+    const health = surface.readHealth!(ctx);
+    assert.equal(health.routeFault, undefined);
+    assert.equal(health.headroomAdvisory?.source, "static");
+    nunc.budget.extraExtractionInputTokens = 0;
+    assert.equal(surface.readHealth!(ctx).capacityAdvisory, false, "the next read observes live settings");
+    assert.deepEqual({ reads, builds: builds.mock.callCount(), clones: clones.mock.callCount() },
+      { reads: 2, builds: 0, clones: 0 });
+  } finally { clones.mock.restore(); builds.mock.restore(); }
 });
 
 test("committed headroom and runway survive newer attempts and bind to independent live inputs", async t => {

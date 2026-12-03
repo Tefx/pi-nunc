@@ -96,7 +96,8 @@ export function parseConfig(value: unknown): NuncConfig {
   if (root.policyFile !== undefined && (typeof root.policyFile !== "string" || !root.policyFile.trim())) throw new EngineError("CONFIG", "policyFile must be a nonempty path");
   for (const [section, keys] of Object.entries(configSections)) {
     if (root[section] === undefined) continue;
-    for (const [key, v] of Object.entries(object(root[section], keys, section))) {
+    const fields = { ...object(root[section], keys, section) };
+    for (const [key, v] of Object.entries(fields)) {
       if (v === undefined) continue;
       const valid = key === "toolResults" ? v === "auto" || v === "full"
         : key === "outputTokens" && v === "auto" ? true
@@ -105,8 +106,9 @@ export function parseConfig(value: unknown): NuncConfig {
         : typeof v === "number" && Number.isSafeInteger(v) && (key.startsWith("extra") ? v >= 0 : v > 0);
       if (!valid) throw new EngineError("CONFIG", `Invalid ${section}.${key}`);
     }
+    root[section] = fields;
   }
-  return structuredClone(root) as NuncConfig; // Every allowed field is checked above.
+  return root as NuncConfig; // The canonical model list and validated scalar sections are already detached.
 }
 export function readConfig(flag: unknown, cwd: string, settings: { projectNunc?: unknown; globalNunc?: unknown; projectTrusted?: boolean } = {}): { config: NuncConfig; configFile?: string } {
   if (flag === undefined) {
@@ -217,9 +219,11 @@ export interface ExtractionSelection {
   inherited: boolean;
 }
 
-export function resolveExtractionSelection(config: NuncConfig, ctx: ExtractionModelContext & Pick<ExtensionContext, "thinkingLevel">, overrideSelector?: string): ExtractionSelection {
+/** By default detach the model for maintenance; cloneModel: false borrows it for synchronous inspection only. */
+export function resolveExtractionSelection(config: NuncConfig, ctx: ExtractionModelContext & Pick<ExtensionContext, "thinkingLevel">,
+  overrideSelector?: string, { cloneModel = true }: { cloneModel?: boolean } = {}): ExtractionSelection {
   const selection = resolvePhysicalSelection(config, ctx, overrideSelector);
-  const model = structuredClone(selection.model);
+  const model = cloneModel ? structuredClone(selection.model) : selection.model;
   const { configuredThinking } = selection;
   const inherited = configuredThinking === undefined;
   let thinking = configuredThinking ?? ctx.thinkingLevel;

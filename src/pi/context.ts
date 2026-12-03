@@ -262,10 +262,12 @@ export function createContextSurface(options: {
   fixed: (ctx: ExtensionContext) => FixedContext;
   /** Session planning config. Keep obtainable when extraction selection fails. */
   config: (ctx: ExtensionContext, model: Model<Api>) => EngineConfig;
-  /** Return an error record to preserve requested settings, or let the resolver throw. */
+  /** Inspect the live selection without retaining or mutating its model. */
   extraction?: (ctx: ExtensionContext) => ExtractionContextSelection;
+  /** When settings are shared, resolve both sides from one live read. */
+  planning?: (ctx: ExtensionContext) => { config?: EngineConfig; extraction: ExtractionContextSelection };
 }): ContextObserver {
-  const resolveExtraction = options.extraction;
+  const { extraction: resolveExtraction, planning } = options;
   const state: {
     lastMain?: LastMainContext;
     lastMaintenance?: LastMaintenanceContext;
@@ -277,8 +279,15 @@ export function createContextSurface(options: {
   const checkOwner = (ctx: ExtensionContext) => {
     if (owner && owner !== ctx.sessionManager) throw new Error("Context surface belongs to a different session");
   };
-  const currentExtraction = (ctx: ExtensionContext, config: EngineConfig | undefined) => resolveExtraction
-    ? describeExtraction(() => resolveExtraction(ctx)) : describeDefaultExtraction(ctx, ctx.model, config);
+  const readPlanning = (ctx: ExtensionContext) => {
+    if (planning) {
+      const { config, extraction } = planning(ctx);
+      return { config, extraction: describeExtraction(() => extraction) };
+    }
+    const config = ctx.model ? readConfig(options, ctx, ctx.model) : undefined;
+    const extraction = resolveExtraction ? describeExtraction(() => resolveExtraction(ctx)) : describeDefaultExtraction(ctx, ctx.model, config);
+    return { config, extraction };
+  };
   const surface: ContextObserver = {
     read(ctx, snapshot) {
       checkOwner(ctx);
@@ -290,7 +299,7 @@ export function createContextSurface(options: {
       const file = ctx.sessionManager.getSessionFile();
       const sessionModel = ctx.model;
       const model = sessionModel ? identity(sessionModel) : null;
-      const config = sessionModel ? readConfig(options, ctx, sessionModel) : undefined;
+      const { config, extraction } = readPlanning(ctx);
       const imageTokens = config?.imageTokens;
       const extraInputTokens = config?.main.extraInputTokens ?? 0;
       let budget = unknownBudget(memory.budget.tokens, memory.budget.unknown);
@@ -302,7 +311,6 @@ export function createContextSurface(options: {
           budget.memoryUnknown = true;
         }
       } else if (sessionModel) budget.memoryUnknown = true;
-      const extraction = currentExtraction(ctx, config);
       Object.assign(budget, extraction.budget);
       const deficit = staticTriggerDeficit(budget.effectiveTrigger, config, extraction);
       if (deficit) budget.staticTriggerBudgetDeficit = deficit;
@@ -334,9 +342,7 @@ export function createContextSurface(options: {
     },
     readHealth(ctx, memory) {
       checkOwner(ctx);
-      const model = ctx.model;
-      const config = model ? readConfig(options, ctx, model) : undefined;
-      const extraction = currentExtraction(ctx, config);
+      const { config, extraction } = readPlanning(ctx);
       return contextHealth(ctx, memory, config, extraction, state.lastCommittedMaintenance);
     },
     observeAdmission(event) {
