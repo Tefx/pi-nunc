@@ -19829,7 +19829,7 @@ phases:
       reviewer: gate-reviewer
   - id: nunc-readiness-and-capacity-warnings.tui-surface-audit
     name: TUI footer, overlay narrow-width layout, and completion surface audit
-    status: done
+    status: rejected
     description: "step_type: review\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Audit TUI surface and visual/layout conformance across src/ui/status.ts, src/ui/overlay.ts,\
       \ src/ui/index.ts, and docs/UI.md:\n  (1) Compact footer 6-tier strict precedence\
@@ -19875,38 +19875,13 @@ phases:
     claimed_by: uiux-auditor
     claimed_at: '2026-12-03T20:30:45.877128Z'
     done_at: '2026-12-03T20:36:27.685018+00:00'
-    evidence: 'Verifier: uiux-auditor (verifier.report.v2, POSITIVE_EVIDENCE, validator_exit_status:
-      0, target_ref: git:0acd7bc5a4f11dac4d0561efaf14d7b34163ad58)
-
-      Report: /var/folders/ys/2d4sgty550d0jzkc5j76lm340000gn/T/nunc-verify-KunjGC/uiux-report-delta2.json
-      (prior baseline: uiux-report-delta.json @ 9f49e2ba)
-
-
-      Verification:
-
-      - F3-FOOTER-6-TIER-PRECEDENCE: PROVEN (all 6 tiers + semantic tones including
-      🧠 !0·cap).
-
-      - OVERLAY-NARROW-WIDTH-HEADER-PRIORITY: PROVEN (TUI-01 and TUI-DELTA-01 closed;
-      90x5/90x7/90x8/90x9/90x10/90x12 controls, Saving.../cancel, preview tails, compact
-      browse suspending hidden search input & filter, 90x24 <-> 90x9 resize restoration,
-      and 90x10 compact error-banner search suspension).
-
-      - OVERLAY-UNIFIED-WARNING-AND-HISTORY-ONLY-DIAGNOSTICS: PROVEN (TUI-02 projection-only
-      capacity parity, TUI-03 Unavailable sync failure + recovery, TUI-04 single-copy
-      post-commit warning per frame with retained Diagnostics).
-
-      - MODEL-COMPLETIONS-64COL-BELOW-TRIGGER: PROVEN ("below trigger · " at start
-      of description at 64 cols, default unprefixed, order/values/labels preserved,
-      Tab accepts without submit).
-
-      - BUDGET-LINES-STATIC-VS-LAST-MAINTENANCE: PROVEN (static deficit shown only
-      when inverted, measured headroom/runway under Last maintenance).
-
-      - DOCS-UI-PARITY-ENGLISH: PROVEN (docs/UI.md matches shipped UI, 8/8 relative
-      links resolved, zero Han/local paths).
-
-      - Source overlay-contract test suite: 38 passed, 0 failed, 0 skipped.'
+    rejection_reason: Sanitize host-local temp report path in completion evidence
+      for public repository hygiene and confirm src/ui remains unaffected.
+    rejection_history:
+    - reason: Sanitize host-local temp report path in completion evidence for public
+        repository hygiene and confirm src/ui remains unaffected.
+      timestamp: '2026-12-03T20:56:47.524075+00:00'
+      reviewer: gate-reviewer
   - id: nunc-readiness-and-capacity-warnings.gate
     name: Phase FULL acceptance gate
     status: pending
