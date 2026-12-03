@@ -20205,7 +20205,7 @@ phases:
       restoration on resize back to normal height.'
   - id: nunc-readiness-and-capacity-warnings.gate-remediation
     name: Eliminate structuredClone from parseConfig and hot footer health paint paths
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ contract-and-simplicity]\n\nDeliver:\n- [GATE-S2-HOT-PAINT-MODEL-CLONE] Eliminate\
       \ structuredClone from hot footer paints and read-only health/config inspection\
@@ -20269,6 +20269,8 @@ phases:
     depends_on:
     - nunc-readiness-and-capacity-warnings.overlay-hidden-search-fix
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-03T20:51:32.778668Z'
   - id: nunc-readiness-and-capacity-warnings.gate-reverification
     name: Post-remediation CI, hot-paint structuredClone, and phase diff hygiene verification
     status: pending
