@@ -18586,3 +18586,493 @@ phases:
 
       - nunc-configurable-extraction-and-payload-diet.repair-pi-entrypoint-and-hygiene
       ([F3b], [F6], [F1], [F2b])'
+- id: nunc-model-command-and-presets
+  name: Top-Level Nunc Model Config, Presets, and /nunc model Command
+  status: pending
+  gate: Top-level nunc.model and nunc.models replace unpublished extraction.model
+    and extraction.thinking with zero duplicate aliases; /nunc model supports inspection,
+    session-scoped WeakMap reload-safe switching, default reset, fail-closed pre-commit
+    admission, and Tab completions; Context/UI/docs reflect session override vs configured
+    vs session default; npm run build, npm run check:ci (including unpacked npm pack
+    tarball smoke), doc link/anchor checks, and zero-CJK/zero-private-path hygiene
+    scans all pass.
+  context: "Motivation & Downward-Projection Consolidation (Pi_down):\nBefore cutting\
+    \ the next npm release after 0.4.0, replace the unpublished extraction.model /\
+    \ extraction.thinking configuration pair with a unified top-level model selector\
+    \ surface and an interactive /nunc model session-switching command with pre-configured\
+    \ candidate completions:\n- Remove extraction.model and extraction.thinking completely\
+    \ (zero duplicate config aliases; extraction returns to its 0.4.0 payload-budget\
+    \ keys toolResults, headTailChars, outputTokens only, rejecting extraction.model\
+    \ and extraction.thinking as unknown keys).\n- Promote maintenance/cleanup model\
+    \ selection to top-level NuncConfig.model?: string and NuncConfig.models?: string[]\
+    \ (identical across settings.json: nunc and --nunc-config JSON).\n- Add /nunc\
+    \ model [<selector> | default] for inspecting or switching the current session's\
+    \ maintenance/cleanup model with instant Tab completion over pre-configured nunc.models\
+    \ candidates.\n\nBinding Contracts (MUST):\n1. Unified Selector Grammar (\"<provider>/<model-id>[:<thinking>]\"\
+    \ | \"session[:<thinking>]\"):\n   - Accepted in nunc.model, nunc.models[], and\
+    \ /nunc model <selector>:\n     * \"session\": follow current ctx.model and inherit\
+    \ ctx.thinkingLevel.\n     * \"session:<thinking>\": follow current ctx.model\
+    \ with explicit maintenance thinking in {\"off\", \"minimal\", \"low\", \"medium\"\
+    , \"high\", \"xhigh\", \"max\"}. Any other suffix after \"session:\" fails static\
+    \ validation with EngineError(\"CONFIG\", ...).\n     * \"<provider>/<model-id>\"\
+    \ or \"<provider>/<model-id>:<thinking>\": split <provider> at the first \"/\"\
+    ; trim surrounding whitespace on provider and rest; reject empty provider, empty\
+    \ model ID, missing \"/\", whitespace inside provider or model/thinking token,\
+    \ or empty colon segments (\"openai/model:\", \"openai/:low\").\n   - Two-Stage\
+    \ Colon Disambiguation at catalog resolution time (resolveExtractionModel / resolveExtractionSelection\
+    \ against ctx.modelRegistry.getAll(), preserving real catalog colons such as openrouter/org/model:free,\
+    \ amazon-bedrock/anthropic.model-v1:0, ollama/qwen3:32b, and openrouter/org/model:free:low):\n\
+    \     1) Exact match candidate.provider === provider && candidate.id === rest\
+    \ -> { model: candidate, configuredThinking: undefined }.\n     2) Otherwise inspect\
+    \ the last \":\" in rest (base = rest.slice(0, lastColon), suffix = rest.slice(lastColon\
+    \ + 1)):\n        - If lastColon > 0, suffix is one of the 7 valid ModelThinkingLevel\
+    \ values, and base matches in catalog -> { model: candidate, configuredThinking:\
+    \ suffix }.\n        - If lastColon > 0 and suffix is NOT a valid ModelThinkingLevel:\
+    \ if base exists in catalog, throw EngineError(\"CONFIG\", 'Invalid thinking level\
+    \ \"<suffix>\" in model selector \"<raw>\"'); otherwise throw EngineError(\"CONFIG\"\
+    , 'Unknown extraction model: <provider>/<rest>').\n     3) Reject model.api ===\
+    \ \"pi-virtual\" with EngineError(\"CONFIG\", \"Extraction requires a physical\
+    \ model, not a pi-virtual model\").\n   - Static parseConfig validates model and\
+    \ models[] syntax (models may be empty []; deduplicate identical canonical selector\
+    \ strings preserving first-seen order).\n   - Explicit vs. inherited thinking:\
+    \ selector with \":thinking\" (including \"session:<thinking>\") sets inherited\
+    \ = false and validates via maintenanceThinkingOptions(..., \"explicit\") with\
+    \ zero silent clamping/fallback (including Gemini 2.5 auto-cap desired/resolved\
+    \ checks). Omitted \":thinking\" sets inherited = true and inherits ctx.thinkingLevel\
+    \ (clamping/normalizing across distinct models and preserving the OpenAI-family\
+    \ \"off\" omission rule).\n\n2. Settings Layering & Role A/Role B Routing-Error\
+    \ Isolation:\n   - mergeSettingsConfig(global, project) merges top-level model\
+    \ and models cleanly (project.model overrides global.model without erasing global.models;\
+    \ project.models replaces global.models when defined). --nunc-config shadows settings-based\
+    \ engine configuration (model, models, memory, rolling, extraction, budget, policyFile).\n\
+    \   - Preserve Role A fault isolation in src/index.ts: invalid nunc.model / nunc.models\
+    \ or unresolved model/thinking surfaces as extractionError on maintenance, UI\
+    \ cleanup, /nunc details, /nunc model, and F7 Context without breaking main-turn\
+    \ projection (Role A), validateNuncSettings(mainSettings(...)), or nunc_memory_read\
+    \ / nunc_memory_patch.\n\n3. Session-Scoped Runtime Override Store (WeakMap Reload-Safe\
+    \ Authority, Zero Disk Mutation):\n   - /nunc model switching is strictly session-scoped:\
+    \ never rewrite ~/.pi/agent/settings.json, project .pi/settings.json, --nunc-config,\
+    \ or session .jsonl files.\n   - Store active overrides in WeakMap<object /* ctx.sessionManager\
+    \ */, Map<string /* sessionId */, string /* canonical selector */>> attached to\
+    \ globalThis[Symbol.for(\"pi-nunc.session-model-overrides.v1\")]: survives Pi\
+    \ /reload in place, isolates /new and switchSession via sessionId, and garbage-collects\
+    \ across independent SessionManager instances.\n   - Precedence (ExtractionSelection.source:\
+    \ \"override\" | \"config\" | \"default\"):\n     1) \"override\": active session\
+    \ override (including \"session\" / \"session:<thinking>\", overriding configured\
+    \ nunc.model even when settings nunc.model currently has a routingError).\n  \
+    \   2) \"config\": configured config.model from --nunc-config or merged settings.json:\
+    \ nunc.model.\n     3) \"default\": ctx.model + ctx.thinkingLevel.\n   - Admission.ensure(ctx)\
+    \ resolves the effective extraction model (honoring active session overrides and\
+    \ config.model) so cross-provider overrides wrap the target provider immediately.\n\
+    \n4. /nunc model Command & Tab Autocomplete:\n   - COMMAND_USAGE: \"Usage: /nunc\
+    \ [details | model [<provider/model-id[:thinking]> | session[:thinking] | default]\
+    \ | compact-for <provider/model-id>]\"\n   - Top-level /nunc completions: details,\
+    \ model, compact-for.\n   - /nunc model (no args, read-only): requires supported(ctx),\
+    \ works while non-idle, leaves transcript/diagnostics ring/session state unchanged\
+    \ (emit nunc:diagnostic + ctx.ui.notify / console.error without ui.noteDiagnostic),\
+    \ and reports effective model, thinking level, source (session override | configured\
+    \ | session default), and any extractionError.\n   - /nunc model default: rejects\
+    \ with EngineError(\"INPUT\", \"Wait for active maintenance or cleanup to finish\
+    \ before switching Nunc model\") if attempt || uiRunning || compactFor is active;\
+    \ clears session override, advances generation++, resets headroomWarned = false,\
+    \ calls admission.ensure(ctx), runs modelDiagnostics(ctx) + ui.refresh(ctx), notifies\
+    \ info if resulting selection is valid or warning if configured nunc.model is\
+    \ invalid.\n   - /nunc model <selector>: same busy-guard check; fail-closed pre-commit\
+    \ admission (parse selector, resolve via resolveExtractionSelection, call admission.ensure(ctx,\
+    \ resolved.model) BEFORE mutating the override map so S_pre stays untouched on\
+    \ any error); on success stores canonical selector, advances generation++, resets\
+    \ headroomWarned = false, runs modelDiagnostics(ctx) + ui.refresh(ctx), and notifies\
+    \ info with resolved model, effective thinking, and \"(session override)\".\n\
+    \   - /nunc model <query> Tab autocomplete: bind current ExtensionContext alongside\
+    \ completionRegistry (cleared on session_shutdown; never throw from getArgumentCompletions\
+    \ even with invalid config). When nunc.models is configured and non-empty, list\
+    \ nunc.models in exact user-configured order (plus configured nunc.model if set\
+    \ and not listed), then session and default, annotating each model with catalog\
+    \ display name, thousands-formatted contextWindow, explicit :thinking, and \"\
+    current\" when matching the active effective selection. When nunc.models is unset\
+    \ or empty, list configured nunc.model (if set), session, default, then physical\
+    \ registry models (api !== \"pi-virtual\", preferring hasConfiguredAuth when >=1\
+    \ exists, sorted by provider/id, capped at 50). Case-insensitive filter matches\
+    \ value/label and catalog display name.\n\n5. Context View, Status Reporting &\
+    \ Documentation Closure:\n   - Update CurrentContext, LastMaintenanceContext,\
+    \ extractionLines, and Context tree in src/pi/context.ts, src/ui/status.ts, and\
+    \ src/ui/context-tree.ts so session override vs configured vs session default\
+    \ is reported accurately and frozen in LastMaintenanceContext and prepareUiCleanup\
+    \ staleness checks.\n   - Update README.md, docs/CONSTITUTION.md, docs/PI.md,\
+    \ docs/DESIGN.md, and docs/UI.md to document nunc.model, nunc.models, and /nunc\
+    \ model (examples: openai/gpt-6.1-terra:medium, google-vertex/gemini-4-hydrogen:low,\
+    \ openai/gpt-6.2-sol:low, acme/worker), removing unpublished extraction.model\
+    \ / extraction.thinking while keeping compatibility/billing/cross-provider data\
+    \ disclosures intact.\n\nLocked Wave 1 -> Wave 2 Seam Contract (src/pi/config.ts,\
+    \ re-exported via src/pi/index.ts):\n- NuncConfig: { model?: string; models?:\
+    \ string[]; policyFile?: string; memory?: ...; rolling?: ...; extraction?: { toolResults?:\
+    \ \"auto\" | \"full\"; headTailChars?: number; outputTokens?: number | \"auto\"\
+    \ }; budget?: ... }\n- parseModelSelector(value: unknown, label?: string): ParsedModelSelector\n\
+    - getSessionModelOverride(sessionManager: object, sessionId: string): string |\
+    \ undefined\n- setSessionModelOverride(sessionManager: object, sessionId: string,\
+    \ selector: string): string (returns canonical selector)\n- clearSessionModelOverride(sessionManager:\
+    \ object, sessionId: string): boolean\n- ExtractionSelection: { model: Model<Api>;\
+    \ thinking: ModelThinkingLevel | undefined; budget: EngineConfig[\"extraction\"\
+    ]; source: \"override\" | \"config\" | \"default\"; selector: string | undefined;\
+    \ configuredModel: string | undefined; configuredThinking: ModelThinkingLevel\
+    \ | undefined; inherited: boolean }\n- resolveExtractionModel(config: NuncConfig,\
+    \ ctx: ExtractionModelContext, overrideSelector?: string): Model<Api>\n- resolveExtractionSelection(config:\
+    \ NuncConfig, ctx: ExtractionModelContext & Pick<ExtensionContext, \"thinkingLevel\"\
+    >, overrideSelector?: string): ExtractionSelection"
+  depends_on:
+  - nunc-configurable-extraction-and-payload-diet
+  steps:
+  - id: nunc-model-command-and-presets.selector-config-and-override
+    name: Top-level model/models selector grammar, two-stage colon resolution, WeakMap
+      override store, and Admission/Role-A routing seam
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [SEL1] src/pi/config.ts: Remove extraction.model and extraction.thinking from
+      ExtractionConfig and parseConfig (reject both as unknown keys); add top-level
+      NuncConfig.model?: string and NuncConfig.models?: string[] to parseConfig, parseNuncSettings,
+      mergeSettingsConfig (project.model overrides global.model without erasing global.models;
+      project.models replaces global.models when defined), and engineConfig (separate-model
+      extraction budget guard reads config.model).
+
+      - [SEL2] src/pi/config.ts: Implement parseModelSelector ("session", "session:<thinking>",
+      "<provider>/<model-id>[:<thinking>]") with strict syntax checks and canonical
+      normalization; validate models[] (allowing [] and deduplicating canonical selectors
+      preserving first-seen order).
+
+      - [SEL3] src/pi/config.ts: Implement two-stage colon disambiguation in resolveExtractionModel
+      and resolveExtractionSelection (exact catalog match first, then last-colon thinking
+      split with explicit invalid-thinking error when base exists in catalog; reject
+      pi-virtual; explicit vs inherited thinking validation including Gemini 2.5 auto-cap
+      and OpenAI off-by-omission).
+
+      - [SEL4] src/pi/config.ts & src/pi/index.ts: Implement process-local WeakMap
+      session override store attached to globalThis[Symbol.for("pi-nunc.session-model-overrides.v1")]
+      with getSessionModelOverride, setSessionModelOverride, clearSessionModelOverride;
+      honor override > config.model > default precedence returning ExtractionSelection.source
+      ("override" | "config" | "default") and selector; re-export new symbols/types
+      from src/pi/index.ts.
+
+      - [SEL5] src/pi/admission.ts: Update Admission.ensure(ctx) to resolve the effective
+      extraction model honoring active session overrides as well as config.model so
+      cross-provider overrides wrap the target provider immediately.
+
+      - [SEL6] src/index.ts & compile closure: Update Role A/Role B routing isolation
+      in src/index.ts (projectExtractionRouting, mainSettings, mainEngineConfig, selectedConfig,
+      describeExtraction) for top-level model/models, ensuring an active session override
+      supersedes a settings routingError while invalid nunc.model/nunc.models never
+      break Role A; add minimal source: "default" in src/pi/context.ts fallback literal
+      and migrate existing tests/pi/*.test.ts callsites from extraction.{model,thinking}
+      to top-level model so tsc --project tsconfig.json builds cleanly.
+
+      - [SEL7] tests/pi/config.test.ts & tests/pi/admission.test.ts: Add comprehensive
+      unit/integration tests for selector grammar, colon-ID disambiguation (e.g. openrouter/org/model:free,
+      openrouter/org/model:free:low, amazon-bedrock/anthropic.model-v1:0, ollama/qwen3:32b,
+      invalid suffix typo on existing base, unknown base), models[] deduplication,
+      settings layering, rejection of extraction.model/extraction.thinking, WeakMap
+      override isolation/reload survival, and Admission.ensure wrapping on session
+      override.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Preserve matching against ctx.model directly when a selector names the current
+      session model (with or without :thinking), even if a minimal test context omits
+      ctx.model from modelRegistry.getAll().
+
+      - Resolve active session override automatically when ctx includes sessionManager
+      (or when explicit overrideSelector is passed) so Admission.ensure(ctx) and callers
+      share one single authority.
+
+      - Keep /nunc model command registration, commandCompletions, and status/context-tree
+      rendering changes for Step 2 (command-context-and-ui).
+
+
+      Boundary:
+
+      - Owner: software-engineer; modifies repository files only (no network, no npm
+      publish, no settings/session file writes on host).
+
+      - scope.allowed_paths: ["src/pi/config.ts", "src/pi/admission.ts", "src/pi/index.ts",
+      "src/index.ts", "src/pi/context.ts", "tests/pi/config.test.ts", "tests/pi/admission.test.ts",
+      "tests/pi/compact-for.test.ts", "tests/pi/compact-for-lifecycle.test.ts", "tests/pi/context-view.test.ts",
+      "tests/pi/maintenance-calibration.test.ts", "tests/pi/reporting.test.ts", "tests/pi/ui-cleanup-update.test.ts",
+      "tests/pi/ui-panel.test.ts"]
+
+      - scope.blocked_paths: ["plan.yaml", "package.json", "package-lock.json", "tsconfig.json"]
+
+
+      Admit:
+
+      - Clean npm run build (zero tsc errors) and passing targeted node --test suites
+      for config, admission, and migrated callsites.
+
+
+      Recovery:
+
+      - Reconcile local compilation or test failures in the worktree; stop and report
+      if an existing contract conflicts with the locked seam specification.'
+    verification: npm run build && node --test dist/tests/pi/config.test.js dist/tests/pi/admission.test.js
+      dist/tests/pi/compact-for.test.js dist/tests/pi/compact-for-lifecycle.test.js
+      dist/tests/pi/maintenance-calibration.test.js dist/tests/pi/ui-cleanup-update.test.js
+    evidence_template: Commit SHA, modified files, npm run build exit 0, targeted
+      node --test pass counts for config.test.js and admission.test.js plus migrated
+      suites.
+    agent: software-engineer
+  - id: nunc-model-command-and-presets.command-context-and-ui
+    name: /nunc model command, Tab candidate completions, Context/Status reporting,
+      and UI/TUI test closure
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ contract-and-simplicity]\n\nDeliver:\n- [CMD1] src/ui/status.ts & src/ui/index.ts:\
+      \ Update COMMAND_USAGE to \"Usage: /nunc [details | model [<provider/model-id[:thinking]>\
+      \ | session[:thinking] | default] | compact-for <provider/model-id>]\"; add\
+      \ \"model\" to top-level /nunc completions alongside \"details\" and \"compact-for\"\
+      .\n- [CMD2] src/ui/status.ts & src/index.ts: Implement /nunc model <query> Tab\
+      \ autocomplete in commandCompletions and bind current ExtensionContext alongside\
+      \ completionRegistry in src/index.ts (cleared on session_shutdown; never throw\
+      \ from getArgumentCompletions even on invalid config). When nunc.models is non-empty,\
+      \ present nunc.models in exact user-configured order (plus configured nunc.model\
+      \ if set and unlisted), then session and default, annotating each model with\
+      \ catalog display name, thousands-formatted contextWindow, explicit :thinking,\
+      \ and \"current\" for the active effective selection. When nunc.models is unset\
+      \ or empty, present configured nunc.model (if set), session, default, then physical\
+      \ registry models (api !== \"pi-virtual\", preferring hasConfiguredAuth when\
+      \ >=1 exists, sorted by provider/id, capped at 50), filtering case-insensitively\
+      \ on value/label and catalog display name.\n- [CMD3] src/index.ts: Implement\
+      \ /nunc model command handler:\n  * No args (read-only): requires supported(ctx),\
+      \ works while non-idle, emits via nunc:diagnostic + ctx.ui.notify/console.error\
+      \ without calling ui.noteDiagnostic or mutating transcript/session state, reporting\
+      \ effective model, thinking level, source (session override | configured | session\
+      \ default), and any extractionError.\n  * \"default\": rejects with EngineError(\"\
+      INPUT\", \"Wait for active maintenance or cleanup to finish before switching\
+      \ Nunc model\") when attempt || uiRunning || compactFor is active; clears session\
+      \ override, advances generation++, resets headroomWarned = false, calls admission.ensure(ctx),\
+      \ runs modelDiagnostics(ctx) + ui.refresh(ctx), notifies info if resulting selection\
+      \ is valid or warning if configured nunc.model is invalid.\n  * \"<selector>\"\
+      : same busy guard; fail-closed pre-commit admission (parse selector, resolveExtractionSelection,\
+      \ admission.ensure(ctx, resolved.model) BEFORE mutating override store so S_pre\
+      \ stays untouched on any error); on success stores canonical selector, advances\
+      \ generation++, resets headroomWarned = false, runs modelDiagnostics(ctx) +\
+      \ ui.refresh(ctx), notifies info with resolved model, effective thinking, and\
+      \ \"(session override)\".\n  * Extra/invalid argument count prints COMMAND_USAGE\
+      \ (or explicit validation error). Verify zero disk writes to settings.json,\
+      \ --nunc-config, or session .jsonl files.\n- [CTX1] src/pi/context.ts, src/ui/status.ts,\
+      \ src/ui/context-tree.ts: Propagate ExtractionSelection.source (\"override\"\
+      \ | \"config\" | \"default\") and selector through ExtractionContext, ExtractionContextSelection,\
+      \ CurrentContext, and LastMaintenanceContext; update extractionLines and context-tree\
+      \ descriptions/previews to clearly distinguish session override vs configured\
+      \ vs session default; ensure LastMaintenanceContext freezes the attempt's selection\
+      \ source and prepareUiCleanup / session_before_compact stale() checks detect\
+      \ session-override changes.\n- [UI1] scripts/observe-ui.mjs & tests/pi/*.test.ts:\
+      \ Update COMMAND_USAGE assertions in scripts/observe-ui.mjs and tests/pi/footer.test.ts;\
+      \ add/extend tests across footer.test.ts, reporting.test.ts, context-view.test.ts,\
+      \ compact-for.test.ts, compact-for-lifecycle.test.ts, maintenance-calibration.test.ts,\
+      \ ui-cleanup-update.test.ts, ui-panel.test.ts, and overlay-contract.test.ts\
+      \ covering /nunc model read-only inspection, default reset, session-scoped switching,\
+      \ /reload survival via WeakMap, fail-closed S_pre preservation, busy-guard rejection,\
+      \ override superseding broken settings nunc.model, Tab completions (configured\
+      \ nunc.models order + fallback physical catalog), and Context/UI source reporting.\n\
+      \nImplementation Notes (Non-Binding):\n- Update scripts/observe-ui.mjs lines\
+      \ checking \"Usage: /nunc [details | compact-for <provider/model-id>]\" (including\
+      \ the short-viewport regex) so tests/pi/ui-panel.test.ts stock PTY/TUI test\
+      \ passes.\n- For \"current\" annotation in completions, compare canonical selector\
+      \ or resolved model+thinking cleanly without throwing when settings or model\
+      \ registry are unavailable.\n- Keep session_start and legacy session_switch/session_fork\
+      \ context binding updated so getArgumentCompletions always sees the active ExtensionContext.\n\
+      \nBoundary:\n- Owner: frontend-engineer; modifies repository UI, command, context,\
+      \ and test files only (zero overlap with README.md or docs/**).\n- scope.allowed_paths:\
+      \ [\"src/index.ts\", \"src/pi/context.ts\", \"src/ui/status.ts\", \"src/ui/context-tree.ts\"\
+      , \"src/ui/index.ts\", \"scripts/observe-ui.mjs\", \"tests/pi/footer.test.ts\"\
+      , \"tests/pi/reporting.test.ts\", \"tests/pi/context-view.test.ts\", \"tests/pi/compact-for.test.ts\"\
+      , \"tests/pi/compact-for-lifecycle.test.ts\", \"tests/pi/maintenance-calibration.test.ts\"\
+      , \"tests/pi/ui-cleanup-update.test.ts\", \"tests/pi/ui-panel.test.ts\", \"\
+      tests/pi/overlay-contract.test.ts\"]\n- scope.blocked_paths: [\"plan.yaml\"\
+      , \"package.json\", \"package-lock.json\", \"tsconfig.json\"]\n\nAdmit:\n- Clean\
+      \ npm run build and passing targeted node --test suites including stock TUI\
+      \ ui-panel.test.js.\n\nRecovery:\n- Fix command, completion, UI, or test regressions\
+      \ in the worktree; stop and report if Wave 1 seam exports require adjustment."
+    verification: npm run build && node --test dist/tests/pi/footer.test.js dist/tests/pi/reporting.test.js
+      dist/tests/pi/context-view.test.js dist/tests/pi/compact-for.test.js dist/tests/pi/compact-for-lifecycle.test.js
+      dist/tests/pi/maintenance-calibration.test.js dist/tests/pi/ui-cleanup-update.test.js
+      dist/tests/pi/overlay-contract.test.js dist/tests/pi/ui-panel.test.js
+    evidence_template: Commit SHA, modified files, npm run build exit 0, passing node
+      --test results for footer, reporting, context-view, compact-for, compact-for-lifecycle,
+      maintenance-calibration, ui-cleanup-update, overlay-contract, and ui-panel.
+    depends_on:
+    - nunc-model-command-and-presets.selector-config-and-override
+    agent: frontend-engineer
+  - id: nunc-model-command-and-presets.docs-and-hygiene
+    name: Documentation update for top-level nunc.model, nunc.models, and /nunc model
+      command
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [DOC1] README.md: Replace extraction.model and extraction.thinking documentation
+      with top-level nunc.model, nunc.models, and /nunc model [<selector> | default]
+      (including selector syntax "<provider>/<model-id>[:<thinking>]" and "session[:<thinking>]",
+      colon-containing model ID disambiguation, session-scoped non-persistent override
+      behavior, and Tab completion over nunc.models). Keep settings layering, compatibility,
+      billing, and cross-provider data disclosures intact.
+
+      - [DOC2] docs/CONSTITUTION.md: Update Role B extraction configuration wording
+      from extraction.model / extraction.thinking to top-level nunc.model (and session-scoped
+      /nunc model overrides), preserving explicit failure semantics and no-silent-fallback
+      guarantees.
+
+      - [DOC3] docs/PI.md: Document top-level nunc.model and nunc.models in settings.json:
+      nunc and --nunc-config, selector grammar and two-stage colon disambiguation,
+      /nunc model [<selector> | default] command semantics and Tab completion, WeakMap
+      reload-safe session override precedence over config.model and session default,
+      and extraction section returning to payload-budget keys only (toolResults, headTailChars,
+      outputTokens).
+
+      - [DOC4] docs/DESIGN.md: Update Role B configuration references from extraction.model
+      / extraction.thinking to top-level nunc.model / nunc.models and session-scoped
+      /nunc model override, keeping cross-references and Role A/B/C separation accurate.
+
+      - [DOC5] docs/UI.md: Update /nunc command table, COMMAND_USAGE string ("Usage:
+      /nunc [details | model [<provider/model-id[:thinking]> | session[:thinking]
+      | default] | compact-for <provider/model-id>]"), native Tab completion list
+      (details, model, compact-for and /nunc model candidate completions), and Role
+      B ContextSurface source reporting (session override vs configured vs session
+      default).
+
+      - [DOC6] Public hygiene: Ensure 100% English (zero CJK characters), zero local
+      machine paths or hostnames, generic model examples (e.g. openai/gpt-6.1-terra:medium,
+      google-vertex/gemini-4-hydrogen:low, openai/gpt-6.2-sol:low, acme/worker), zero
+      remaining references to unpublished extraction.model or extraction.thinking
+      in updated docs, and valid internal Markdown links and heading anchors.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Verify every internal relative link and #anchor across README.md and docs/*.md
+      after edits so no heading renames break cross-links.
+
+      - Do not create any new scratch or ledger Markdown files under docs/.
+
+
+      Boundary:
+
+      - Owner: software-engineer; modifies documentation files only (zero overlap
+      with src/**, scripts/**, or tests/**).
+
+      - scope.allowed_paths: ["README.md", "docs/CONSTITUTION.md", "docs/PI.md", "docs/DESIGN.md",
+      "docs/UI.md"]
+
+      - scope.blocked_paths: ["plan.yaml", "package.json", "package-lock.json", "tsconfig.json"]
+
+
+      Admit:
+
+      - Zero residual extraction.model / extraction.thinking references in updated
+      docs, zero CJK characters or local machine paths/hostnames, and all internal
+      Markdown links/anchors resolve.
+
+
+      Recovery:
+
+      - Fix broken links, stale references, or hygiene violations in place; stop if
+      any doc contract diverges from the locked phase specification.'
+    verification: node --input-type=module -e 'import { readFileSync } from "node:fs";
+      const files = ["README.md", "docs/CONSTITUTION.md", "docs/PI.md", "docs/DESIGN.md",
+      "docs/UI.md"]; for (const f of files) { const s = readFileSync(f, "utf8"); if
+      (/extraction\.(model|thinking)/.test(s)) throw new Error(`Legacy extraction
+      ref in ${f}`); if (/[\u3400-\u9FFF\uF900-\uFAFF]/.test(s)) throw new Error(`CJK
+      found in ${f}`); if (/\/Users\/|\/home\//.test(s)) throw new Error(`Local path
+      in ${f}`); } console.log("docs hygiene OK");'
+    evidence_template: Commit SHA, modified doc files, grep verification confirming
+      zero residual extraction.model/extraction.thinking references, zero CJK/private
+      paths, and verified internal links/anchors.
+    depends_on:
+    - nunc-model-command-and-presets.selector-config-and-override
+    agent: software-engineer
+  - id: nunc-model-command-and-presets.gate
+    name: 'Phase acceptance gate: full CI, tarball smoke, doc links, hygiene, and
+      contract audit'
+    status: pending
+    description: 'step_type: gate
+
+      repo_change_policy: no_repo_change
+
+
+      Deliver:
+
+      - [G1] Contract & Pi_down audit: Verify zero duplicate extraction.model / extraction.thinking
+      config aliases remain in src/, tests/, or docs/; verify unified selector grammar,
+      two-stage colon disambiguation (catalog colons + invalid-thinking typo error
+      on existing base + pi-virtual rejection), explicit vs inherited thinking validation,
+      Role A fault isolation, WeakMap reload-safe session override store (globalThis[Symbol.for("pi-nunc.session-model-overrides.v1")]),
+      override precedence over broken settings nunc.model, Admission.ensure cross-provider
+      wrapping, /nunc model read-only/default/switch/fail-closed S_pre preservation,
+      Tab completion ordering/annotations/fallback, Context/Status source reporting,
+      and doc parity.
+
+      - [G2] Full build, CI suite & tarball smoke: Run npm run build and npm run check:ci
+      (which compiles, bundles, executes unpacked npm pack tarball smoke outside checkout,
+      and runs all engine + pi suites including stock TUI ui-panel.test.js).
+
+      - [G3] Docs link/anchor & public repository hygiene audit: Verify all internal
+      Markdown links and heading anchors in README.md and docs/{CONSTITUTION,PI,DESIGN,UI}.md
+      resolve cleanly; verify zero CJK characters and zero local machine paths or
+      hostnames across changed src/, scripts/, tests/, updated docs, and the nunc-model-command-and-presets
+      phase in plan.yaml (allowing deliberate CJK paste-test fixture literals in existing
+      tests/scripts only if unchanged and strictly scoped to IME/CJK input tests).
+
+
+      Implementation Notes (Non-Binding):
+
+      - Inspect git diff against the phase baseline commit and verify all 44 historical
+      completed phases in plan.yaml remained untouched.
+
+      - Note that scripts/observe-ui.mjs and tests/pi/ime-fixture.test.ts intentionally
+      contain a CJK paste string for testing PTY/IME paste handling; check that no
+      CJK prose leaked into phase plan text, docs, comments, or new error messages.
+
+
+      Boundary:
+
+      - Owner: gate-reviewer; strictly read-only verification gate (no repository
+      mutations, no pushes, no npm publish).
+
+      - scope.allowed_paths: []
+
+      - scope.blocked_paths: ["plan.yaml", "src/**", "tests/**", "docs/**", "README.md",
+      "scripts/**", "package.json", "package-lock.json", "tsconfig.json"]
+
+
+      Admit:
+
+      - npm run build exit 0, npm run check:ci exit 0 (including unpacked tarball
+      smoke), link/anchor check pass, public hygiene scan pass, and zero blocking
+      contract/simplicity defects.
+
+
+      Recovery:
+
+      - If any check or contract audit fails, report exact failing files, symbols,
+      and reproducible commands without modifying the repository so the parent can
+      schedule a bounded repair.'
+    verification: npm run build && npm run check:ci
+    evidence_template: Full npm run build + npm run check:ci pass summary (test file
+      count + tarball smoke), link/anchor check result, CJK/private-path hygiene scan
+      result, and explicit PASS/FAIL verdict.
+    depends_on:
+    - nunc-model-command-and-presets.command-context-and-ui
+    - nunc-model-command-and-presets.docs-and-hygiene
+    agent: gate-reviewer
