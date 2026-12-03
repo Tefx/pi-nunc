@@ -19262,7 +19262,7 @@ phases:
       - nunc-model-command-and-presets.gate-repair ([G1], [G1-test], [G2])'
 - id: nunc-readiness-and-capacity-warnings
   name: Upfront Route Readiness, Orthogonal Capacity Advisories, and Footer Disambiguation
-  status: in_progress
+  status: done
   gate: All [F1]-[F4] and [S1]-[S2] obligations and held invariants (normalExtractionAtTrigger
     preserved; no background compaction scheduler, no settings.json rewrite, no artificial
     main CAPACITY rejection) pass; env -u NODE_OPTIONS npm run check:ci passes (build,
@@ -19937,7 +19937,7 @@ phases:
       reviewer: gate-reviewer
   - id: nunc-readiness-and-capacity-warnings.gate
     name: Phase FULL acceptance gate
-    status: claimed
+    status: done
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Execute terminal FULL phase acceptance gate for nunc-readiness-and-capacity-warnings\
       \ against HEAD 181c781c3766089ec7c846ee3b76b0879d4f2976..HEAD:\n  (1) Verify\
@@ -19996,6 +19996,32 @@ phases:
     agent: gate-reviewer
     claimed_by: gate-reviewer
     claimed_at: '2026-12-03T21:07:59.077795Z'
+    done_at: '2026-12-03T21:09:43.937642+00:00'
+    evidence: "Gate Report (gate.report.v2):\n- Verdict: PASS (POSITIVE_GATE_EVIDENCE,\
+      \ validator_exit_status: 0, target_ref: git:54e47bb08a6480bb638773547ca6e80698575373,\
+      \ report: gate-report-delta.json)\n- Obligation closure ([Hold], [F1]-[F4],\
+      \ [S1]-[S2]):\n  - HOLD-INVARIANTS-AND-NORMAL-EXTRACTION-EQUATION: PROVEN (src/engine/engine.ts\
+      \ normalExtractionAtTrigger preserved; no background scheduler, settings.json\
+      \ rewrite, or artificial main CAPACITY rejection)\n  - F4-CANONICAL-ACCOUNTING-NO-DUPLICATION:\
+      \ PROVEN (evaluateTriggerHeadroom and isNarrowRunway lifted in src/engine/accounting.ts\
+      \ & re-exported via src/engine/index.ts with zero duplicated formulas)\n  -\
+      \ F1-F2-LAST-COMMITTED-MAINTENANCE-AND-BINDINGS: PROVEN (lastCommittedMaintenance\
+      \ separated from lastMaintenance with headroom/runway applicability bindings\
+      \ & static deficit omission)\n  - S1-S2-LATCH-REMOVAL-O1-HEALTH-THREE-WAY-CHANNELS:\
+      \ PROVEN (sticky latches deleted; 3-way orthogonal channels; O(1) readHealth\
+      \ without ContextLayout or nunc-side structuredClone on hot footer paints; stock\
+      \ Pi SettingsManager getter copies noted as upstream host behavior)\n  - F3-FOOTER-OVERLAY-COMPLETIONS-TUI-REMEDIATION:\
+      \ PROVEN (6-tier footer precedence including \U0001F9E0 !0·cap, unified Current\
+      \ warning, short-height overlay layout & hidden-search suspension, 64-col below\
+      \ trigger completions, docs/UI.md parity)\n  - READ-ONLY-ISOLATION-AND-MODEL-COMMAND:\
+      \ PROVEN (fail-closed /nunc model with warning-before-receipt order; /nunc details\
+      \ and bare /nunc model leave diagnostics & dedup state untouched)\n- Upstream\
+      \ verifier receipts (integration-verifier, uiux-auditor): PROVEN (integration-report-delta4.json\
+      \ @ git:de357370: 945 passed, 0 failed, 2 expected external skips, tarball smoke\
+      \ + live Pi 1.7.0 PTY checks; uiux-report-delta3.json @ git:de357370)\n- Public\
+      \ repo & docs hygiene: PROVEN (git diff 181c781c..54e47bb0 across 23 files including\
+      \ plan.yaml has 0 machine-local paths, 0 CJK markers, 130/130 relative links/anchors\
+      \ resolved)\n- Blocking findings: none"
   - id: nunc-readiness-and-capacity-warnings.tui-and-overlay-remediation
     name: Short-height overlay layout, projection advisory parity, sync failure state,
       and warning deduplication
