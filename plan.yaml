@@ -19260,3 +19260,566 @@ phases:
       Spec link:
 
       - nunc-model-command-and-presets.gate-repair ([G1], [G1-test], [G2])'
+- id: nunc-readiness-and-capacity-warnings
+  name: Upfront Route Readiness, Orthogonal Capacity Advisories, and Footer Disambiguation
+  status: pending
+  gate: All [F1]-[F4] and [S1]-[S2] obligations and held invariants (normalExtractionAtTrigger
+    preserved; no background compaction scheduler, no settings.json rewrite, no artificial
+    main CAPACITY rejection) pass; env -u NODE_OPTIONS npm run check:ci passes (build,
+    bundle, tarball smoke, full engine/pi suites); live Pi 1.7.0 native editor/TUI
+    runtime probe and TUI surface audit pass; README.md, docs/PI.md, and docs/UI.md
+    match shipped behavior in English with zero machine-local paths or broken links;
+    gate-reviewer emits passing gate.report.v2.
+  context: 'Baseline HEAD: 181c781c3766089ec7c846ee3b76b0879d4f2976 (depends on nunc-model-command-and-presets).
+
+
+    Converged Architecture Specification & Held Invariants:
+
+    - Standalone Pi ^1.7.0 extension: Pi owns normal compaction scheduling (AgentSession._checkCompaction);
+    Nunc adds no background ctx.compact() scheduler, never rewrites user settings.json,
+    and never adds artificial main-request CAPACITY rejections for Role B window differences
+    (docs/CAPACITY.md).
+
+    - Hold src/engine/engine.ts normalExtractionAtTrigger equation unchanged: fullExtractionTokens
+    + triggerExtraUndercount - mainBeforeVisibleTokens + effectiveTrigger <= extractionInputLimit
+    (retiring tool-result bodies cancel across fullExtractionTokens - mainBeforeVisibleTokens;
+    substituting Stage 1 reduced tokens would undercount future non-truncatable growth).
+
+    - Public repo hygiene: all code comments, UI copy, docs (README.md, docs/PI.md,
+    docs/UI.md), and plan entries remain strictly English with zero machine-local
+    paths or private hostnames, and no internal ledger/spec docs added under docs/.
+
+    - Verification gradient: implementation steps run fast compiled affected-module
+    node --test suites via env -u NODE_OPTIONS npm run build && env -u NODE_OPTIONS
+    node --test dist/tests/...; full workspace CI (env -u NODE_OPTIONS npm run check:ci
+    including tarball smoke), public doc hygiene audit, and live Pi 1.7.0 native editor/TUI
+    verification run in post-convergence verification and FULL gate steps.
+
+
+    Shared Mechanism -> Surface Wave Plan:
+
+    1. readiness-engine-and-context (software-engineer): canonical [F4] accounting
+    helpers + [F1]/[F2]/[S2] ContextSurface lastCommittedMaintenance separation, applicability
+    bindings, static trigger-budget deficit, and O(1) lightweight footer health seam.
+
+    2. tui-footer-overlay-and-completions (frontend-engineer): [F3] 6-tier compact
+    footer disambiguation, budgetLines static deficit line, NuncOverlay narrow-width
+    header state-cue priority & unified Current warning, /nunc model completion below-trigger
+    prefix, and docs/UI.md.
+
+    3. lifecycle-health-and-wiring (software-engineer): [F1]/[F2]/[S1]/[S2] latch
+    elimination, 3-way orthogonal health channels in NuncUi & src/index.ts, lifecycle
+    episode reconciliation, /nunc model completion baseline hoisting & command wiring,
+    unstubbed end-to-end tracer regression, README.md, and docs/PI.md.
+
+    4. Parallel read-only verification (integration-verifier || uiux-auditor) followed
+    by terminal gate-reviewer.'
+  depends_on:
+  - nunc-model-command-and-presets
+  steps:
+  - id: nunc-readiness-and-capacity-warnings.readiness-engine-and-context
+    name: Canonical trigger-headroom accounting helpers and lightweight ContextSurface
+      health seam
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ contract-and-simplicity]\n\nDeliver:\n- [Hold] src/engine/engine.ts: Keep\
+      \ normalExtractionAtTrigger unchanged (fullExtractionTokens + triggerExtraUndercount\
+      \ - mainBeforeVisibleTokens + effectiveTrigger <= extractionInputLimit).\n-\
+      \ [F4] src/engine/accounting.ts, src/engine/index.ts, src/engine/engine.ts:\
+      \ Lift one pure helper family (re-exported via src/engine/index.ts; zero duplicated\
+      \ formulas across engine.ts, pi/context.ts, index.ts, ui/status.ts):\n  (1)\
+      \ Trigger-headroom evaluation: compare effectiveTrigger + overheadTokens <=\
+      \ extractionInputLimit, where measured maintenance passes overheadTokens = fullExtractionTokens\
+      \ + triggerExtraUndercount - mainBeforeVisibleTokens against resolved extractionInputLimit,\
+      \ and static pre-maintenance passes overheadTokens = extraExtractionInputTokens\
+      \ - extraMainInputTokens against Role B floor limit inputLimit(selection.model,\
+      \ extractionOutputPlan(selection.model, selection.budget).budget).\n  (2) Certified\
+      \ viable suggestedReserveTokens: return smallest positive integer proposedReserve\
+      \ only when (a) mainContextWindow - proposedReserve > Math.max(0, hostKeepRecentTokens),\
+      \ (b) recomputing Role A effectiveTrigger under proposedReserve (respecting\
+      \ Role A input limit and output reserve) gives recomputedEffectiveTrigger >\
+      \ minimumMainTrigger (fixedTokens + Math.max(currentMemoryTokens, hardMemoryLimit\
+      \ ?? 0) + growthTokens), and (c) recomputedEffectiveTrigger + overheadTokens\
+      \ <= extractionInputLimit; otherwise omit suggestedReserveTokens.\n  (3) Narrow-runway\
+      \ predicate: growthTokens !== null && growthTokens !== undefined && growthTokens\
+      \ < 0.35 * effectiveTrigger (strict <; exact 35% and null/undefined are not\
+      \ narrow).\n- [F1]+[F2] src/pi/context.ts: Separate lastMaintenance (latest\
+      \ attempt including \"pending\", failure, fallback, frozen for Last maintenance)\
+      \ from lastCommittedMaintenance (latest confirmed non-fallback native === \"\
+      saved\" checkpoint on active branch); beginMaintenance() sets lastMaintenance\
+      \ to \"pending\" without retiring lastCommittedMaintenance. Enforce headroom\
+      \ applicability binding (projection.latestCompactionId === committed.compactionEntryId\
+      \ + Role A (provider, id, contextWindow, effectiveTrigger, extraMainInputTokens)\
+      \ + Role B (provider, id, contextWindow, floorPlanInputLimit, effectiveThinking,\
+      \ extraExtractionInputTokens) + imageTokens) and runway applicability binding\
+      \ (committed.target === undefined + latestCompactionId + Role A (provider, id,\
+      \ contextWindow, effectiveTrigger, extraMainInputTokens, thinkingLevel) + imageTokens\
+      \ + current memory footprint/revision not shrunk by manual edits). Expose optional\
+      \ static trigger-budget deficit summary on CurrentContext.budget only when static\
+      \ inversion holds (undefined—never false—when any input is missing/errored;\
+      \ never label static non-inversion \"sufficient\").\n- [S2] src/pi/context.ts:\
+      \ Provide an O(1) lightweight health/status projection on ContextSurface computing\
+      \ { routeFault, capacityAdvisory, activeWarningSummary } (plus structured headroomAdvisory,\
+      \ runwayAdvisory, and independent episode keys) without building ContextLayout\
+      \ over the full transcript or structuredClone-ing lastMain/lastMaintenance.\
+      \ routeFault holds iff describeExtraction returns extractionError EXCEPT benign\
+      \ empty-session ctx.model === undefined with missing inherited model and no\
+      \ broken selector/catalog lookup, OR !selection.model.input.includes(\"text\"\
+      ), OR !selection.model.input.includes(\"image\") while active branch projection\
+      \ contains native image blocks (scanning active branch messages lazily only\
+      \ when resolved Role B lacks \"image\"). capacityAdvisory holds iff static/applicable\
+      \ measured headroom inversion OR applicable non-targeted normal (engine ===\
+      \ \"ok\") narrow runway holds. Pure read-only reads never mutate diagnostics/dedup\
+      \ state.\n- Tests: tests/engine/consolidation-context.test.ts and tests/pi/context-view.test.ts\
+      \ covering all [F4] boundaries, lastCommittedMaintenance preservation, headroom\
+      \ vs runway invalidation, static deficit omission, and lightweight health projection\
+      \ (including lazy image scan).\n\nImplementation Notes (Non-Binding):\n- Keep\
+      \ existing exported signatures in src/engine/index.ts and src/pi/context.ts\
+      \ backward-compatible with src/ui/* and src/index.ts so Wave 1 compiles cleanly\
+      \ on HEAD.\n- Ensure ContextSurface exposes enough structured fields (routeFault,\
+      \ headroomAdvisory, runwayAdvisory, capacityAdvisory, episode keys) for NuncUi\
+      \ and src/index.ts to avoid duplicating evaluation logic in Wave 3.\n\nBoundary:\n\
+      - Owner: software-engineer; repository changes scoped to engine accounting/engine,\
+      \ pi context surface, and their unit tests.\n- scope.allowed_paths: [\"src/engine/accounting.ts\"\
+      , \"src/engine/index.ts\", \"src/engine/engine.ts\", \"src/pi/context.ts\",\
+      \ \"tests/engine/consolidation-context.test.ts\", \"tests/pi/context-view.test.ts\"\
+      ]\n- scope.blocked_paths: [\"plan.yaml\", \"package.json\", \"tsconfig.json\"\
+      ]\n\nAdmit:\n- Clean TypeScript build + bundle and passing affected tests via\
+      \ verification command.\n- Zero duplicated headroom/runway/suggestedReserveTokens\
+      \ math between engine.ts and pi/context.ts.\n\nRecovery:\n- Fix failures within\
+      \ allowed_paths in the step worktree; stop and report if an upstream contract\
+      \ contradiction appears."
+    verification: env -u NODE_OPTIONS npm run build && env -u NODE_OPTIONS node --test
+      dist/tests/engine/consolidation-context.test.js dist/tests/pi/context-view.test.js
+    evidence_template: 'Artifact:
+
+      - Commit: <sha>
+
+      - Modified files: <list>
+
+
+      Verification:
+
+      - Command: env -u NODE_OPTIONS npm run build && env -u NODE_OPTIONS node --test
+      dist/tests/engine/consolidation-context.test.js dist/tests/pi/context-view.test.js
+
+      - Result: <pass/fail counts>
+
+
+      Spec link:
+
+      - [Hold] normalExtractionAtTrigger, [F4] accounting helpers, [F1]/[F2] lastCommittedMaintenance
+      & bindings, [S2] O(1) ContextSurface health seam'
+    refs:
+    - src/engine/accounting.ts
+    - src/engine/index.ts
+    - src/engine/engine.ts
+    - src/pi/context.ts
+    - tests/engine/consolidation-context.test.ts
+    - tests/pi/context-view.test.ts
+    - docs/CAPACITY.md
+    agent: software-engineer
+  - id: nunc-readiness-and-capacity-warnings.tui-footer-overlay-and-completions
+    name: Compact footer disambiguation, overlay header priority, static budget lines,
+      and completion prefixes
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [F3] src/ui/status.ts: Extend CompactFooterInput with capacityAdvisory?: boolean
+      and enforce strict 6-tier total precedence: (1) unavailable -> "🧠 ×" (error),
+      (2) occupied -> "🧠 ↻N" (accent), (3) fallback -> "🧠 !N·roll" (warning), (4)
+      unconfirmed || warning (operationalWarning) -> "🧠 !N" (warning), (5) capacityAdvisory
+      -> "🧠 !N·cap" (warning, including "🧠 !0·cap" at zero slots), (6) normal -> "🧠
+      0" / "🧠 N·?" / "🧠 N" / "🧠 N·P%" (dim).
+
+      - Current budgets & /nunc details (src/ui/status.ts): Render a clear static
+      trigger-budget comparison line in budgetLines(current) only when CurrentContext.budget
+      reports static inversion (never labeling static non-inversion "sufficient"),
+      keeping measured Normal-trigger headroom and Candidate post-compaction runway
+      under Last maintenance. Keep Current warning: in detailsLines rendering the
+      unified priority summary supplied by the caller (transientWarning ?? routeFault
+      ?? headroomAdvisory ?? runwayAdvisory ?? "none").
+
+      - /nunc model completions (src/ui/status.ts:modelCompletions / commandCompletions):
+      Accept optional hoisted Role A static trigger baseline (effectiveTrigger - extraMainInputTokens)
+      and extraExtractionInputTokens, evaluate each candidate physical model (session[:thinking]
+      and presets, excluding the "default" reset action) fail-soft via the shared
+      src/engine/accounting.ts helper, and prefix "below trigger · " at the start
+      of description when static inversion holds (preserving visibility on SelectList
+      at 64 cols without changing value, label, or ordering).
+
+      - NuncOverlay (src/ui/overlay.ts): Resolve Current warning: from the unified
+      warning priority so footer cues ("🧠 !N" / "🧠 !N·cap") and textual diagnostics
+      never disagree; place the concise state cue ahead of optional statistics in
+      NuncOverlay header so narrow (90-col / short) terminals do not clip the status
+      state before optional counts, while keeping Diagnostics history-only.
+
+      - docs/UI.md: Update in English (zero Chinese characters, zero machine-local
+      paths) to document "🧠 !N·cap" (and "🧠 !0·cap"), 6-tier footer precedence, static
+      trigger-budget comparison under Current budgets vs measured Last maintenance,
+      NuncOverlay header state-cue priority & unified Current warning:, and /nunc
+      model "below trigger · " completion prefix plus stock Pi 1.7.0 SelectList behavior
+      (typing "/nunc model " opens suggestions; Tab accepts highlighted item).
+
+      - Tests: tests/pi/footer.test.ts, tests/pi/overlay-contract.test.ts, tests/pi/ui-panel.test.ts,
+      and tests/pi/overlay.test.ts covering all 6 footer tiers (including zero-slot
+      "🧠 !0·cap" and warning outranking capacityAdvisory), budgetLines static deficit
+      vs omission, modelCompletions prefixing/fail-soft/default-exclusion/64-col visibility,
+      and NuncOverlay 90-col / short-terminal header priority & history-only Diagnostics.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Keep optional parameters on CompactFooterInput and commandCompletions/modelCompletions
+      backward-compatible with current src/ui/index.ts and src/index.ts callers until
+      Wave 3 wires them.
+
+      - Consume the shared accounting.ts trigger-headroom helper in modelCompletions
+      rather than duplicating budget math.
+
+
+      Boundary:
+
+      - Owner: frontend-engineer; repository changes scoped to TUI status/overlay
+      presentation, docs/UI.md, and UI tests.
+
+      - scope.allowed_paths: ["src/ui/status.ts", "src/ui/overlay.ts", "docs/UI.md",
+      "tests/pi/footer.test.ts", "tests/pi/overlay-contract.test.ts", "tests/pi/ui-panel.test.ts",
+      "tests/pi/overlay.test.ts"]
+
+      - scope.blocked_paths: ["plan.yaml", "package.json", "tsconfig.json"]
+
+
+      Admit:
+
+      - Clean build and passing UI/footer/overlay tests via verification command.
+
+      - docs/UI.md matches shipped UI copy/semantics in clean English.
+
+
+      Recovery:
+
+      - Fix regressions within allowed_paths in the step worktree; stop and report
+      if a Wave 1 ContextSurface contract gap blocks UI rendering.'
+    verification: env -u NODE_OPTIONS npm run build && env -u NODE_OPTIONS node --test
+      dist/tests/pi/footer.test.js dist/tests/pi/overlay-contract.test.js dist/tests/pi/ui-panel.test.js
+      dist/tests/pi/overlay.test.js
+    evidence_template: 'Artifact:
+
+      - Commit: <sha>
+
+      - Modified files: <list>
+
+
+      Verification:
+
+      - Command: env -u NODE_OPTIONS npm run build && env -u NODE_OPTIONS node --test
+      dist/tests/pi/footer.test.js dist/tests/pi/overlay-contract.test.js dist/tests/pi/ui-panel.test.js
+      dist/tests/pi/overlay.test.js
+
+      - Result: <pass/fail counts>
+
+
+      Spec link:
+
+      - [F3] 6-tier compact footer, budgetLines static comparison, modelCompletions
+      prefix, NuncOverlay narrow-width header & unified warning, docs/UI.md'
+    refs:
+    - src/ui/status.ts
+    - src/ui/overlay.ts
+    - docs/UI.md
+    - tests/pi/footer.test.ts
+    - tests/pi/overlay-contract.test.ts
+    - tests/pi/ui-panel.test.ts
+    - tests/pi/overlay.test.ts
+    depends_on:
+    - nunc-readiness-and-capacity-warnings.readiness-engine-and-context
+    agent: frontend-engineer
+  - id: nunc-readiness-and-capacity-warnings.lifecycle-health-and-wiring
+    name: Three-way health channel wiring, latch elimination, lifecycle hooks, completions
+      hoisting, and docs
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ contract-and-simplicity]\n\nDeliver:\n- [F1]+[F2]+[S1]+[S2] src/index.ts,\
+      \ src/ui/index.ts: Delete sticky latches headroomWarned, runwayWarned, and PendingCompaction.warned\
+      \ in src/index.ts; replace single-string overwrite latching in src/ui/index.ts\
+      \ with 3 orthogonal channels powered by ContextSurface's O(1) lightweight health\
+      \ seam (zero ContextLayout build or structuredClone on message_end/admission\
+      \ paints):\n  (1) operationalWarning (footer warning -> \"\U0001F9E0 !N\"):\
+      \ active iff unconfirmed OR routeFault OR transientWarning (set only by failed\
+      \ effectful actions: session_before_compact failure/cancel, owned native settlement\
+      \ rollback/failure on session_compact_failed or aborted unconfirmed handoff,\
+      \ main Admission reject, failed F7 cleanup/save, checkpoint ownership mismatch,\
+      \ or invalid /nunc command). transientWarning clears only on genuine operational\
+      \ recovery (main Admission delegate, owned non-fallback session_compact commit,\
+      \ confirmed F7 save onSuccess, or session_start/session_switch/session_tree/session_fork)\
+      \ and never clears active routeFault or capacityAdvisory.\n  (2) capacityAdvisory\
+      \ (purely derived -> footer capacityAdvisory -> \"\U0001F9E0 !N·cap\").\n  (3)\
+      \ Model-scoped one-shot config notes (memory.hardMaxTokens, explicit extraction.outputTokens\
+      \ === maxTokens, catalog maxTokens >= 0.8 * contextWindow) remain deduplicated\
+      \ per session/model in diagnostic notifications/history (tests/pi/reporting.test.ts:598-617)\
+      \ without latching operationalWarning (\"\U0001F9E0 !N\"); oversized initial\
+      \ main static projection exceeding mainAdmissionLimit maps to capacityAdvisory/diagnostic.\n\
+      - Unified Current warning: Resolve transientWarning ?? routeFault ?? headroomAdvisory\
+      \ ?? runwayAdvisory ?? \"none\" for /nunc details and NuncOverlay while keeping\
+      \ Diagnostics history-only (preserving tests/pi/lifecycle.test.ts:495-525).\n\
+      - Lifecycle reconciliation, /nunc model & read-only isolation (src/index.ts):\
+      \ Reconcile active notification-episode signatures per independent reason (routeFault,\
+      \ headroom, runway) across session_start, session_switch, session_tree, session_fork,\
+      \ model_select, thinking_level_select, live post-start nunc:host-settings rebind,\
+      \ /nunc model <selector|default>, session_before_compact/session_compact/session_compact_failed,\
+      \ observeLayout, and F7 write callbacks. Static and measured headroom share\
+      \ one headroom episode per (Role A, Role B) budget binding; beginMaintenance()\
+      \ never resets active episode signatures; genuine recovery clears signature\
+      \ so later regression re-arms; thinking_level_select invalidates and re-arms\
+      \ narrow-runway warning (tests/pi/reporting.test.ts:620-653) while /nunc model\
+      \ does not clear Role A runway advice. Defer pre-session_start nunc:host-settings\
+      \ binding until session_start. On /nunc model <selector|default>: fail-closed\
+      \ validation preserves existing override on error; valid selection applies/clears\
+      \ override, clears stale transientWarning, emits newly active deduplicated routeFault/static\
+      \ headroom warning BEFORE modelReport receipt so valid selection ends with its\
+      \ exact info receipt (tests/pi/reporting.test.ts:90), and refreshes footer immediately.\
+      \ Bare /nunc model appends concise static headroom note (info when route valid;\
+      \ warning reserved for unresolved/incompatible routes). Pure read-only paths\
+      \ (/nunc details including error-catch, bare /nunc model, footer health reads)\
+      \ never append to ui.diagnostics or mutate notification dedup state. Hoist Role\
+      \ A static trigger baseline (effectiveTrigger - extraMainInputTokens) and extraExtractionInputTokens\
+      \ once per getArgumentCompletions call for /nunc model completions.\n- Docs\
+      \ (README.md, docs/PI.md): Update in English (zero Chinese characters, zero\
+      \ machine-local paths) for \"\U0001F9E0 !N·cap\", upfront route/capacity readiness\
+      \ & live recovery semantics (no background compaction scheduler, no settings.json\
+      \ rewrite, no artificial main CAPACITY rejection), and stock Pi 1.7.0 /nunc\
+      \ model argument completion behavior (typing \"/nunc model \" opens suggestions;\
+      \ Tab accepts highlighted item).\n- End-to-end tracer & regression tests (tests/pi/lifecycle.test.ts,\
+      \ tests/pi/reporting.test.ts, tests/pi/admission.test.ts, tests/pi/footer.test.ts,\
+      \ tests/pi/ui-panel.test.ts, tests/pi/config.test.ts): Include unstubbed end-to-end\
+      \ tracer (1M main + 272k extraction -> session_start warns once + \"\U0001F9E0\
+      \ !0·cap\" -> 200k /compact succeeds without duplicate warning + \"\U0001F9E0\
+      \ !2·cap\" -> /nunc model <1.05M> clears warning & restores dim \"\U0001F9E0\
+      \ 2·P%\" immediately without a second /compact), F7 slot-save clearing transientWarning\
+      \ while preserving active capacityAdvisory, pre-start nunc:host-settings deferral,\
+      \ /nunc model warning-before-receipt order, bare /nunc model + /nunc details\
+      \ error-catch non-mutation, and model-scoped config notes not latching \"\U0001F9E0\
+      \ !N\".\n\nImplementation Notes (Non-Binding):\n- Verify all existing assertions\
+      \ in tests/pi/reporting.test.ts:90,598-653 and tests/pi/lifecycle.test.ts:495-525\
+      \ remain green without weakening them.\n- Keep NuncUi.noteDiagnostic (history-only)\
+      \ distinct from operational transientWarning set/clear methods so advisory/info/one-shot\
+      \ diagnostics never latch \"\U0001F9E0 !N\".\n\nBoundary:\n- Owner: software-engineer;\
+      \ repository changes scoped to src/ui/index.ts, src/index.ts, README.md, docs/PI.md,\
+      \ and affected Pi tests.\n- scope.allowed_paths: [\"src/ui/index.ts\", \"src/index.ts\"\
+      , \"README.md\", \"docs/PI.md\", \"tests/pi/lifecycle.test.ts\", \"tests/pi/reporting.test.ts\"\
+      , \"tests/pi/admission.test.ts\", \"tests/pi/footer.test.ts\", \"tests/pi/ui-panel.test.ts\"\
+      , \"tests/pi/config.test.ts\"]\n- scope.blocked_paths: [\"plan.yaml\", \"package.json\"\
+      , \"tsconfig.json\"]\n\nAdmit:\n- Clean build and all 8 affected module test\
+      \ suites pass via verification command.\n- Unstubbed end-to-end tracer regression\
+      \ passes and README.md / docs/PI.md are clean English with zero local paths.\n\
+      \nRecovery:\n- Fix regressions within allowed_paths in the step worktree; stop\
+      \ and report if an earlier step contract mismatch blocks clean wiring."
+    verification: env -u NODE_OPTIONS npm run build && env -u NODE_OPTIONS node --test
+      dist/tests/engine/consolidation-context.test.js dist/tests/pi/footer.test.js
+      dist/tests/pi/lifecycle.test.js dist/tests/pi/reporting.test.js dist/tests/pi/admission.test.js
+      dist/tests/pi/context-view.test.js dist/tests/pi/overlay-contract.test.js dist/tests/pi/ui-panel.test.js
+    evidence_template: 'Artifact:
+
+      - Commit: <sha>
+
+      - Modified files: <list>
+
+
+      Verification:
+
+      - Command: env -u NODE_OPTIONS npm run build && env -u NODE_OPTIONS node --test
+      dist/tests/engine/consolidation-context.test.js dist/tests/pi/footer.test.js
+      dist/tests/pi/lifecycle.test.js dist/tests/pi/reporting.test.js dist/tests/pi/admission.test.js
+      dist/tests/pi/context-view.test.js dist/tests/pi/overlay-contract.test.js dist/tests/pi/ui-panel.test.js
+
+      - Result: <pass/fail counts>
+
+
+      Spec link:
+
+      - [F1]/[F2]/[S1]/[S2] 3-way health channels & latch removal, lifecycle hooks,
+      /nunc model hoisting/wiring, e2e tracer, README.md & docs/PI.md'
+    refs:
+    - src/ui/index.ts
+    - src/index.ts
+    - README.md
+    - docs/PI.md
+    - tests/pi/lifecycle.test.ts
+    - tests/pi/reporting.test.ts
+    - tests/pi/admission.test.ts
+    - tests/pi/footer.test.ts
+    - tests/pi/ui-panel.test.ts
+    - tests/pi/config.test.ts
+    - docs/CAPACITY.md
+    depends_on:
+    - nunc-readiness-and-capacity-warnings.tui-footer-overlay-and-completions
+    agent: software-engineer
+  - id: nunc-readiness-and-capacity-warnings.runtime-and-ci-verification
+    name: Full CI suite, tarball smoke, public doc hygiene, and live Pi 1.7.0 runtime
+      verification
+    status: pending
+    description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
+      Deliver:\n- Full workspace CI verification: run env -u NODE_OPTIONS npm run\
+      \ check:ci (TypeScript build, bundle, unpacked tarball smoke + negative control,\
+      \ full engine/ and pi/ test suites) and confirm 0 failures and 0 skips.\n- Live\
+      \ Pi 1.7.0 native editor/TUI runtime verification (hermetic offline sandbox\
+      \ using installed @earendil-works/pi-coding-agent 1.7.0 / @earendil-works/pi-tui\
+      \ 1.7.0):\n  (1) Exercise real /nunc model argument completions in Pi's native\
+      \ editor/SelectList at 64-col width, verifying \"below trigger · \" appears\
+      \ at the start of description for inverted candidates, \"default\" is unprefixed,\
+      \ value/label/order are preserved, and Tab accepts the highlighted item.\n \
+      \ (2) Exercise real NuncOverlay at 90-col / short terminal dimensions, verifying\
+      \ concise state cue precedes optional stats without clipping, Current warning\
+      \ agrees with footer state, and F7 slot-save preserves active capacityAdvisory.\n\
+      \  (3) Exercise the unstubbed readiness recovery flow (1M main + 272k extraction\
+      \ -> session_start warns once + \"\U0001F9E0 !0·cap\" -> 200k /compact succeeds\
+      \ without duplicate warning + \"\U0001F9E0 !2·cap\" -> /nunc model <1.05M> clears\
+      \ warning and restores dim \"\U0001F9E0 2·P%\" immediately without a second\
+      \ /compact).\n- Public repo & doc hygiene check: verify README.md, docs/PI.md,\
+      \ docs/UI.md, and all phase-modified files contain strictly English text (zero\
+      \ Chinese characters), zero machine-local paths or private hostnames, valid\
+      \ relative markdown links, and zero stray internal spec/ledger files under docs/.\n\
+      \nImplementation Notes (Non-Binding):\n- Keep any temporary offline sandbox\
+      \ under system tmpdir and remove it before finishing so git status stays clean.\n\
+      - Report structured evidence via verifier.report.v2.\n\nBoundary:\n- Owner:\
+      \ integration-verifier; strictly read-only repository verification (no_repo_change).\n\
+      - scope.blocked_paths: [\"plan.yaml\", \"src/**\", \"tests/**\", \"docs/**\"\
+      , \"README.md\", \"package.json\", \"tsconfig.json\"]\n\nAdmit:\n- Passing npm\
+      \ run check:ci receipt, live Pi 1.7.0 native editor/TUI probe receipts, and\
+      \ clean public-repo/doc hygiene audit in verifier.report.v2.\n\nRecovery:\n\
+      - Report concrete reproduction steps and failing assertions for parent-directed\
+      \ repair; do not edit repository files."
+    verification: env -u NODE_OPTIONS npm run check:ci
+    evidence_template: 'Verification Report (verifier.report.v2):
+
+      - npm run check:ci: <exit code, file/test counts, tarball smoke result>
+
+      - Live Pi 1.7.0 native editor/TUI probes (64-col SelectList, 90-col NuncOverlay,
+      e2e recovery flow, F7 save): <observed outputs>
+
+      - Public doc/link/English/hygiene audit: <result>
+
+      - Findings: <none or itemized list>'
+    refs:
+    - scripts/check.mjs
+    - README.md
+    - docs/PI.md
+    - docs/UI.md
+    - docs/CAPACITY.md
+    - src/index.ts
+    - src/ui/status.ts
+    - src/ui/overlay.ts
+    depends_on:
+    - nunc-readiness-and-capacity-warnings.lifecycle-health-and-wiring
+    agent: integration-verifier
+  - id: nunc-readiness-and-capacity-warnings.tui-surface-audit
+    name: TUI footer, overlay narrow-width layout, and completion surface audit
+    status: pending
+    description: "step_type: review\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
+      - Audit TUI surface and visual/layout conformance across src/ui/status.ts, src/ui/overlay.ts,\
+      \ src/ui/index.ts, and docs/UI.md:\n  (1) Compact footer 6-tier strict precedence\
+      \ (\"\U0001F9E0 ×\" > \"\U0001F9E0 ↻N\" > \"\U0001F9E0 !N·roll\" > \"\U0001F9E0\
+      \ !N\" > \"\U0001F9E0 !N·cap\" > dim normal, including \"\U0001F9E0 !0·cap\"\
+      ) and semantic tone tokens (error / accent / warning / dim).\n  (2) NuncOverlay\
+      \ header hierarchy at narrow (90-col / short) terminal widths: concise state\
+      \ cue placed ahead of optional statistics so status is never clipped before\
+      \ optional counts, unified Current warning: agreement with footer cues, and\
+      \ history-only Diagnostics.\n  (3) /nunc model SelectList completions at 64-col\
+      \ width (\"below trigger · \" at start of description, \"default\" excluded,\
+      \ value/label/order unchanged) and budgetLines(current) static budget comparison\
+      \ vs Last maintenance hierarchy.\n  (4) docs/UI.md visual/interaction parity\
+      \ with shipped TUI behavior in clean English.\n\nImplementation Notes (Non-Binding):\n\
+      - Inspect rendered outputs or run read-only layout checks without mutating repository\
+      \ files; report through verifier.report.v2.\n\nBoundary:\n- Owner: uiux-auditor;\
+      \ strictly read-only TUI/UX audit (no_repo_change).\n- scope.blocked_paths:\
+      \ [\"plan.yaml\", \"src/**\", \"tests/**\", \"docs/**\", \"README.md\", \"package.json\"\
+      , \"tsconfig.json\"]\n\nAdmit:\n- Completed verifier.report.v2 confirming zero\
+      \ blocking TUI precedence, narrow-width clipping, completion readability, or\
+      \ docs/UI.md parity defects.\n\nRecovery:\n- Report concrete path:line / rendered-width\
+      \ findings for parent-directed repair; do not edit repository files."
+    verification: Read-only audit of src/ui/status.ts, src/ui/overlay.ts, src/ui/index.ts,
+      and docs/UI.md against [F3], narrow-width layout, and completion visibility
+      contracts.
+    evidence_template: 'UI/UX Audit Report (verifier.report.v2):
+
+      - Footer 6-tier precedence & tone audit: <pass/findings>
+
+      - NuncOverlay 90-col/short header & unified Current warning audit: <pass/findings>
+
+      - /nunc model 64-col SelectList & budgetLines audit: <pass/findings>
+
+      - docs/UI.md parity: <pass/findings>'
+    refs:
+    - src/ui/status.ts
+    - src/ui/overlay.ts
+    - src/ui/index.ts
+    - docs/UI.md
+    depends_on:
+    - nunc-readiness-and-capacity-warnings.lifecycle-health-and-wiring
+    agent: uiux-auditor
+  - id: nunc-readiness-and-capacity-warnings.gate
+    name: Phase FULL acceptance gate
+    status: pending
+    description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
+      - Execute terminal FULL phase acceptance gate for nunc-readiness-and-capacity-warnings\
+      \ against HEAD 181c781c3766089ec7c846ee3b76b0879d4f2976..HEAD:\n  (1) Verify\
+      \ all converged obligations [F1]-[F4], [S1]-[S2], and held invariants (normalExtractionAtTrigger\
+      \ preserved; no background compaction scheduler; no settings.json rewrite; no\
+      \ artificial main CAPACITY rejection).\n  (2) Verify zero duplicated headroom/runway/suggestedReserveTokens\
+      \ formulas, deletion of headroomWarned/runwayWarned/PendingCompaction.warned\
+      \ latches, O(1) ContextSurface health seam without ContextLayout/structuredClone\
+      \ on footer paints, and pure read-only isolation on /nunc details (including\
+      \ error-catch) and bare /nunc model.\n  (3) Verify integration-verifier (npm\
+      \ run check:ci, tarball smoke, live Pi 1.7.0 native editor/TUI probes, public\
+      \ doc hygiene) and uiux-auditor (footer 6-tier precedence, 90-col NuncOverlay\
+      \ header, 64-col SelectList completions, docs/UI.md parity) evidence is complete\
+      \ and passing.\n  (4) Verify public repo hygiene (strictly English, zero machine-local\
+      \ paths/private hostnames, no stray internal docs under docs/) and emit gate.report.v2.\n\
+      \nImplementation Notes (Non-Binding):\n- Consume verifier receipts from runtime-and-ci-verification\
+      \ and tui-surface-audit without re-running full CI unless inputs changed since\
+      \ those receipts.\n\nBoundary:\n- Owner: gate-reviewer; strictly read-only acceptance\
+      \ gate (no_repo_change).\n- scope.blocked_paths: [\"plan.yaml\", \"src/**\"\
+      , \"tests/**\", \"docs/**\", \"README.md\", \"package.json\", \"tsconfig.json\"\
+      ]\n\nAdmit:\n- Passing gate.report.v2 covering all phase obligations, held invariants,\
+      \ verifier receipts, and public-repo hygiene.\n\nRecovery:\n- On blocking defects,\
+      \ emit structured findings in gate.report.v2 for bounded parent-directed repair\
+      \ before DELTA re-gate."
+    verification: Inspect git diff 181c781c3766089ec7c846ee3b76b0879d4f2976..HEAD
+      and verifier receipts from runtime-and-ci-verification and tui-surface-audit;
+      emit gate.report.v2.
+    evidence_template: 'Gate Report (gate.report.v2):
+
+      - Verdict: <PASS | FAIL>
+
+      - Obligation closure ([Hold], [F1]-[F4], [S1]-[S2]): <verified summary>
+
+      - Upstream verifier receipts (integration-verifier, uiux-auditor): <confirmed>
+
+      - Public repo & docs hygiene: <confirmed>
+
+      - Blocking findings: <none or itemized list>'
+    refs:
+    - src/engine/accounting.ts
+    - src/engine/index.ts
+    - src/engine/engine.ts
+    - src/pi/context.ts
+    - src/index.ts
+    - src/ui/index.ts
+    - src/ui/status.ts
+    - src/ui/overlay.ts
+    - README.md
+    - docs/PI.md
+    - docs/UI.md
+    - docs/CAPACITY.md
+    depends_on:
+    - nunc-readiness-and-capacity-warnings.runtime-and-ci-verification
+    - nunc-readiness-and-capacity-warnings.tui-surface-audit
+    agent: gate-reviewer
