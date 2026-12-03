@@ -19609,7 +19609,7 @@ phases:
   - id: nunc-readiness-and-capacity-warnings.lifecycle-health-and-wiring
     name: Three-way health channel wiring, latch elimination, lifecycle hooks, completions
       hoisting, and docs
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ contract-and-simplicity]\n\nDeliver:\n- [F1]+[F2]+[S1]+[S2] src/index.ts,\
       \ src/ui/index.ts: Delete sticky latches headroomWarned, runwayWarned, and PendingCompaction.warned\
@@ -19728,6 +19728,37 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-03T19:21:46.516106Z'
+    done_at: '2026-12-03T19:42:37.054102+00:00'
+    evidence: 'Artifact:
+
+      - Commit: 27b7372bbdd6772e7f31b9a206b49961bf524d15 (fast-forwarded to main;
+      worktree removed)
+
+      - Modified files: src/ui/index.ts, src/index.ts, README.md, docs/PI.md, tests/pi/lifecycle.test.ts,
+      tests/pi/reporting.test.ts, tests/pi/admission.test.ts, tests/pi/footer.test.ts,
+      tests/pi/ui-panel.test.ts, tests/pi/config.test.ts
+
+
+      Verification:
+
+      - Command: env -u NODE_OPTIONS npm run build && env -u NODE_OPTIONS node --test
+      dist/tests/engine/consolidation-context.test.js dist/tests/pi/footer.test.js
+      dist/tests/pi/lifecycle.test.js dist/tests/pi/reporting.test.js dist/tests/pi/admission.test.js
+      dist/tests/pi/context-view.test.js dist/tests/pi/overlay-contract.test.js dist/tests/pi/ui-panel.test.js
+
+      - Result: 203/203 passed (0 failed), plus 132/132 passed on supplementary config/compact-for/overlay/settings-memory-tools/UI
+      cleanup suites, English/relative-link checks clean.
+
+
+      Spec link:
+
+      - [F1]/[F2]/[S1]/[S2] Deleted sticky headroomWarned/runwayWarned/PendingCompaction.warned
+      latches; wired 3 orthogonal health channels via ContextObserver.readHealth without
+      hot-paint ContextLayout builds; reconciled independent episode keys across lifecycle/settings/model/thinking
+      events; implemented fail-closed /nunc model <selector|default> with warning-before-receipt
+      order and completions baseline hoisting; preserved read-only isolation on /nunc
+      details and bare /nunc model; added unstubbed 1M/272k/200k/1.05M end-to-end
+      tracer regression; updated README.md and docs/PI.md in clean English.'
   - id: nunc-readiness-and-capacity-warnings.runtime-and-ci-verification
     name: Full CI suite, tarball smoke, public doc hygiene, and live Pi 1.7.0 runtime
       verification
