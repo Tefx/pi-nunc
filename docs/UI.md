@@ -27,7 +27,7 @@ The overlay has two tabs, Slots and Context. Browsing, searching, and read-only 
 | `/nunc compact-for <provider/model-id>` | Compact for a target model's capacity without switching the main model; see [targeted compaction](PI.md#targeted-compaction-before-switching-models). |
 | `F7` | Open the TUI overlay without submitting the main editor draft. |
 
-Native Tab completion offers `details`, `model`, and `compact-for`. After `/nunc model `, it completes ordered `nunc.models` presets, the configured selector if not already listed, `session`, and `default`; with no presets it also offers eligible registry models. For filtering, ordering, and annotations, see [model command completion](PI.md#maintenance-model-command-and-completion). `/nunc compact-for ` completes fully qualified target identities from the current registry. Unknown arguments including `status` print `COMMAND_USAGE` without opening the overlay or sending a model request:
+Native completion offers `details`, `model`, and `compact-for`. In stock Pi 1.7.0, typing `/nunc model ` (including the trailing space) opens the `SelectList`; `Tab` accepts the highlighted item without submitting the command. The list offers ordered `nunc.models` presets, the configured selector if not already listed, `session`, and `default`; with no presets it also offers eligible registry models. When a candidate's maintenance input limit is below the estimated static demand at the main trigger, its description starts with `below trigger · ` so that the cue survives description truncation. This advisory does not change the item text or ordering, block selection, or apply to the `default` reset action. Unknown budgets have no annotation. For filtering, ordering, and other annotations, see [model command completion](PI.md#maintenance-model-command-and-completion). `/nunc compact-for ` completes fully qualified target identities from the current registry. Unknown arguments including `status` print `COMMAND_USAGE` without opening the overlay or sending a model request:
 
 ```text
 Usage: /nunc [details | model [<provider/model-id[:thinking]> | session[:thinking] | default] | compact-for <provider/model-id>]
@@ -48,9 +48,10 @@ Use `ctx.ui.setStatus("nunc", …)` without replacing Pi's footer, adding a perm
 | `🧠 ↻8` | Maintenance in progress, including waiting for Pi to commit |
 | `🧠 !8` | Diagnostic or unconfirmed save needs attention |
 | `🧠 !8·roll` | Mechanical Window Roll saved unchanged M after extraction failed; retired history may need explicit reconciliation |
+| `🧠 !8·cap` | Capacity advisory (`🧠 !N·cap` for N slots): insufficient extraction headroom or narrow post-compaction runway; empty M shows `🧠 !0·cap` |
 | `🧠 ×` | Current configuration or state is unavailable |
 
-Typical width is four to eight columns, with significant information first. Use dim text normally, `accent` for maintenance, `warning` for diagnostics, and `error` when unavailable; symbols distinguish states independently of color. Unknown ratio is `🧠 8·?`, not zero or the prior model's ratio. Empty M shows `🧠 0`; a zero budget shows `🧠 8` without division. Do not clamp overshoot to 100% (for example, `🧠 8·142%`).
+The footer shows only the highest-priority state: (1) unavailable (`error`), (2) occupied (`accent`), (3) mechanical fallback (`warning`), (4) unconfirmed save or operational warning (`warning`), (5) capacity advisory (`warning`), then (6) normal occupancy (`dim`). Symbols distinguish states independently of color. In the normal tier, an unknown ratio is `🧠 8·?`, not zero or the prior model's ratio. Empty M shows `🧠 0`; a zero budget shows `🧠 8` without division. Do not clamp overshoot to 100% (for example, `🧠 8·142%`).
 
 The percentage is M occupancy, not Pi's overall context usage. H, model, detailed budgets, and diagnostics belong in the overlay or complete report. Refresh on session, model, maintenance, save, and observation events without polling, extra model calls, or animation. Drafts do not change saved counts. Recovery clears the current warning, not the diagnostic history. Overlay status includes slots, occupancy, occupied/unconfirmed, and the current warning summary.
 
@@ -71,7 +72,7 @@ Use the current Pi theme and native `Input`, `SelectList`, `Editor`, and Markdow
 ```text
 ╭─ Nunc ──────────────────────────────────────╮
 │ [Slots]   Context                           │
-│ Ready · 8 slots · M ≈840 / 2000              │
+│ Ready · Current warning: none · 8 slots     │
 │ Search…                                     │
 │                                             │
 │ › s12  Keep Node 22 compatibility            │
@@ -87,7 +88,7 @@ Use the current Pi theme and native `Input`, `SelectList`, `Editor`, and Markdow
 ╰─────────────────────────────────────────────╯
 ```
 
-Values and contents are illustrative.
+Values and contents are illustrative. The browse header puts the concise state cue and `Current warning:` before optional slot, memory, and cleanup counts, so narrow or short views keep the status visible. The overlay and `/nunc details` use the same warning priority: transient operational warning, extraction route fault, headroom advisory, runway advisory, then `none`. The Diagnostics node shows history only; a historical entry does not become a current warning.
 
 ### 3.2 Interactions
 
@@ -147,7 +148,7 @@ Follow [ENGINE.md](ENGINE.md) for accounting:
 - Provider usage belongs to the matched request. Cached tokens count toward occupancy; missing/unreported is not zero. Usage is not a billing receipt.
 - Distinguish model window, input plan, H, M budget, output planning reserve, and actual cap. Preserve `nativeOutputReserve` and Pi output/thinking. A Nunc estimate and native clamped cap jointly promise no exact fit.
 - Automatic capped extraction uses a `min(8192, model.maxTokens)` initial planning floor, subject to the effective output capability. An uncapped native route has no wire cap, even when there is a planning reserve; authorization still covers the full native capability.
-- Trigger headroom advice and input/output plan overruns remain visible. `normalExtractionAtTrigger` is advisory, not a veto of fitting manual/overflow maintenance. If `suggestedReserveTokens` is `undefined`, show insufficient headroom without a numeric reserve recommendation; a workable reserve may not exist for this model pair. The UI does not change H or settings.
+- `Current budgets` shows a static trigger-budget comparison only when the estimated token demand at the main trigger exceeds the current maintenance input limit. No comparison is shown when that condition is absent or cannot be evaluated; omission is not a claim that headroom is sufficient. The measured `Normal-trigger headroom`, `Candidate post-compaction runway` forecast, and input/output plan overruns remain under `Last maintenance`. `normalExtractionAtTrigger` is advisory, not a veto of fitting manual/overflow maintenance. If `suggestedReserveTokens` is `undefined`, show insufficient headroom without a numeric reserve recommendation; a workable reserve may not exist for this model pair. The UI does not change H or settings.
 
 `/nunc details` and the F7 `Context` tab use the same `ContextSurface` fields and keep model roles distinct in `CurrentContext` and `LastMaintenanceContext`:
 

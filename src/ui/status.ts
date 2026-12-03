@@ -1,7 +1,8 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { VERSION, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { PlanningEstimate } from "../engine/types.js";
-import { resolveExtractionModel, resolveExtractionSelection, type ExtractionSelection, type NuncConfig } from "../pi/config.js";
+import { extractionOutputPlan, inputLimit } from "../engine/accounting.js";
+import { evaluateTriggerHeadroom, isNarrowRunway, type PlanningEstimate } from "../engine/index.js";
+import { extractionBudget, resolveExtractionModel, resolveExtractionSelection, type ExtractionSelection, type NuncConfig } from "../pi/config.js";
 import type { ContextLayout, ContextView, CurrentContext, LastMainContext, LastMaintenanceContext } from "../pi/context.js";
 
 export type FooterTone = "dim" | "accent" | "warning" | "error";
@@ -11,6 +12,7 @@ export interface CompactFooterInput {
   occupied: boolean;
   unconfirmed: boolean;
   warning: boolean;
+  capacityAdvisory?: boolean;
   slotCount: number;
   budget: { tokens: number; limit: number | null; unknown: boolean };
 }
@@ -31,10 +33,13 @@ type ModelCompletions = {
   ctx: Pick<ExtensionContext, "model" | "thinkingLevel" | "modelRegistry">;
   config: NuncConfig;
   current?: ExtractionSelection;
+  /** Role A effective trigger minus its configured extra input tokens. */
+  staticTriggerBaseline?: number;
+  extraExtractionInputTokens?: number;
 };
 
 function modelCompletions(query: string, catalog: Model<Api>[], options?: ModelCompletions): Completion[] {
-  const { config = {}, ctx, current } = options ?? {};
+  const { config = {}, ctx, current, staticTriggerBaseline, extraExtractionInputTokens } = options ?? {};
   const order = new Set(config.models);
   if (config.model !== undefined) order.add(config.model);
   order.add("session").add("default");
@@ -62,7 +67,16 @@ function modelCompletions(query: string, catalog: Model<Api>[], options?: ModelC
     }
     const base = selector.includes("/") ? model && modelLabel(model) : "session";
     const thinking = base && selector !== base ? selector.slice(base.length) : undefined;
+    let belowTrigger = false;
+    if (model && staticTriggerBaseline !== undefined) {
+      try {
+        const budget = extractionBudget(config, model);
+        belowTrigger = !evaluateTriggerHeadroom(staticTriggerBaseline, extraExtractionInputTokens ?? budget.extraInputTokens,
+          inputLimit(model, extractionOutputPlan(model, budget).budget)).normalHeadroomSufficient;
+      } catch { /* Unknown headroom does not suppress the suggestion. */ }
+    }
     return [{ value: `model ${selector}`, label: selector, description: [
+      belowTrigger ? "below trigger" : undefined,
       model ? `${model.name} · ${thousands(model.contextWindow)} context` : selector === "session" ? "Use the session model" : "Unavailable model",
       thinking, isCurrent ? "current" : undefined,
     ].filter(Boolean).join(" · ") }];
@@ -95,6 +109,7 @@ export function compactFooter(input: CompactFooterInput): { text: string; tone: 
   if (input.occupied) return { text: `🧠 ↻${n}`, tone: "accent" };
   if (input.fallback) return { text: `🧠 !${n}·roll`, tone: "warning" };
   if (input.unconfirmed || input.warning) return { text: `🧠 !${n}`, tone: "warning" };
+  if (input.capacityAdvisory) return { text: `🧠 !${n}·cap`, tone: "warning" };
   if (input.slotCount === 0) return { text: "🧠 0", tone: "dim" };
   if (input.budget.unknown || input.budget.limit === null) return { text: `🧠 ${n}·?`, tone: "dim" };
   if (input.budget.limit === 0) return { text: `🧠 ${n}`, tone: "dim" };
@@ -173,6 +188,7 @@ function extractionBudgetLines(b: NonNullable<LastMaintenanceContext["extraction
 export function budgetLines(current: CurrentContext): string[] {
   const noModel = current.model === null;
   const b = current.budget;
+  const deficit = b.staticTriggerBudgetDeficit;
   return [
     `Main session model: ${modelLabel(current.model)}`,
     `Main window: ${quantity(b.modelWindow, noModel)}`,
@@ -192,6 +208,7 @@ export function budgetLines(current: CurrentContext): string[] {
     ...extractionLines(current),
     ...(current.extractionError === undefined ? [
       ...extractionBudgetLines(b, noModel && !current.extractionModel),
+      ...(deficit === undefined ? [] : [`Static trigger-budget comparison: ${thousands(deficit.normalExtractionAtTrigger)} tokens at trigger exceeds ${thousands(deficit.extractionInputLimit)}-token maintenance input limit (static estimate)`]),
       "Maintenance output includes reasoning and JSON wrapping; a planning reserve is not an uncapped API limit.",
     ] : []),
     ...(current.layout.planning ? planningLines(current.layout.planning) : []),
@@ -247,7 +264,7 @@ export function maintenanceLines(last: LastMaintenanceContext | undefined): stri
         ? ["No reserveTokens recommendation within a viable main trigger."] : []),
       `Over-plan records: input ${a.inputExceededPlan ? "yes" : "no"} / output ${a.outputExceededPlan ? "yes" : "no"}`,
     );
-    if (a.mainAfterTokens != null && a.growthTokens != null) lines.push(`Candidate post-compaction runway: input ${thousands(a.mainAfterTokens)} / trigger ${thousands(a.effectiveTrigger)} · growth ${thousands(a.growthTokens)}${a.growthTokens < 0.35 * a.effectiveTrigger ? " · narrow" : ""} (forecast, not a native save)`);
+    if (a.mainAfterTokens != null && a.growthTokens != null) lines.push(`Candidate post-compaction runway: input ${thousands(a.mainAfterTokens)} / trigger ${thousands(a.effectiveTrigger)} · growth ${thousands(a.growthTokens)}${isNarrowRunway(a.growthTokens, a.effectiveTrigger) ? " · narrow" : ""} (forecast, not a native save)`);
     lines.push(`Memory organizing target: ${a.organizingTarget === undefined ? "not recorded" : thousands(a.organizingTarget)}`,
       `Memory planning limit: ${thousands(a.memoryLimit)}${a.memoryReserveTokens === undefined ? "" : ` · reserved ${thousands(a.memoryReserveTokens)}`}`,
       `Memory hard limit: ${a.memoryHardLimit == null ? "none (elastic maintenance)" : `${thousands(a.memoryHardLimit)} (explicit; may block maintenance)`}`);
@@ -327,7 +344,7 @@ export function detailsLines(input: {
     ...cleanupLines(current.cleanup),
     `Occupied: ${current.occupied ? "yes" : "no"}`,
     `Unconfirmed: ${current.unconfirmed ? "yes" : "no"}`,
-    `Current warning: ${input.currentWarning ? firstLine(input.currentWarning) : "none"}`,
+    `Current warning: ${firstLine(input.currentWarning ?? "none")}`,
   ];
   const notes = diagnosticLines(input.diagnostics);
   return [

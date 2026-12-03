@@ -10,11 +10,13 @@ import { NuncUi } from "../../src/ui/index.js";
 import { createMemorySurface, type MemoryFreeze } from "../../src/pi/manual.js";
 import { project } from "../../src/pi/projection.js";
 import { answer } from "../engine/fixtures.js";
-import { UNLOAD_LIMIT, lastMainLines } from "../../src/ui/status.js";
+import { UNLOAD_LIMIT, budgetLines, detailsLines, lastMainLines } from "../../src/ui/status.js";
+import { createContextSurface } from "../../src/pi/context.js";
+import { engineConfig, resolveExtractionSelection, type NuncConfig } from "../../src/pi/config.js";
 import { buildContextNodes } from "../../src/ui/context-tree.js";
 import { memoryTokens } from "../../src/engine/accounting.js";
 import type { ContextLayout, LastMainContext } from "../../src/pi/context.js";
-import { fixture, memoryPatch, surfacePort as port } from "./fixtures.js";
+import { fixture, memoryPatch, preparedSurface, surfacePort as port } from "./fixtures.js";
 
 
 function visible(lines: string[]): string {
@@ -82,6 +84,44 @@ test("overlay browse lists slots, searches id/text, and keeps empty-match distin
   assert.match(start, /s\d+/);
   overlay.handleInput("zzzz-no-match");
   assert.match(visible(overlay.render(90)), /No matching slots/);
+});
+
+test("live static budget and warning update independently of maintenance and Diagnostics history", async t => {
+  const { ctx, memory, pi } = await preparedSurface(t);
+  const host = ctx();
+  let config: NuncConfig = { budget: { extraExtractionInputTokens: 30000 } };
+  const context = createContextSurface({ pi: pi(), memory: memory(), fixed: () => ({ systemPrompt: "", tools: [] }),
+    config: (_ctx, model) => engineConfig(config, model, { reserveTokens: 36000, keepRecentTokens: 1 }),
+    extraction: current => resolveExtractionSelection(config, current) });
+  let warning: string | undefined;
+  const overlay = new NuncOverlay({ ctx: host, memory: memory(), context, theme: host.ui.theme,
+    tui: { terminal: { rows: 12, columns: 90 }, requestRender() {} } as TUI,
+    keybindings: new KeybindingsManager(TUI_KEYBINDINGS), done() {},
+    diagnostics: () => ({ notes: [{ level: "warning", message: "Old incident" }], ...(warning === undefined ? {} : { warning }) }) });
+  t.after(() => overlay.dispose());
+  const render = () => visible(overlay.render(90));
+  const current = () => context.read(host).current;
+  const lines = () => budgetLines(current()).join("\n");
+  assert.match(lines(), /Static trigger-budget comparison: 54,000 tokens at trigger exceeds 50,784-token maintenance input limit/);
+  assert.doesNotMatch(lines(), /Normal-trigger headroom|Candidate post-compaction runway/);
+  assert.match(render(), /Capacity advisory · Current warning: Static extraction budget at trigger/);
+  assert.doesNotMatch(render(), /Old incident/);
+  const report = detailsLines({ view: context.read(host), diagnostics: [], currentWarning: "Operational fault" });
+  assert.match(report, /Current warning: Operational fault\n\nCurrent budgets\n[\s\S]*Static trigger-budget comparison:[\s\S]*\nLast maintenance\n/);
+
+  config = { ...config, model: "acme/missing" };
+  overlay.sync();
+  assert.match(render(), /Warning · Current warning: Unknown extraction model: acme\/missing/);
+  assert.doesNotMatch(lines(), /Static trigger-budget comparison|sufficient/);
+  warning = "Operational fault";
+  assert.match(render(), /Warning · Current warning: Operational fault/);
+  assert.doesNotMatch(render(), /acme\/missing/);
+
+  warning = undefined;
+  config = {};
+  overlay.sync();
+  assert.doesNotMatch(lines(), /Static trigger-budget comparison|sufficient/);
+  assert.match(render(), /Ready · Current warning: none/);
 });
 
 test("Context message and block focus follow source identity across native history omissions", async t => {

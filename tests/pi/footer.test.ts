@@ -2,6 +2,7 @@ import type { LastMainContext } from "../../src/pi/context.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { commandCompletions, compactFooter, COMMAND_USAGE, firstLine, lastMainLines } from "../../src/ui/status.js";
+import { preparedSurface } from "./fixtures.js";
 
 test("single-line status handles CR, LF, and CRLF without leaking another line", () => {
   for (const separator of ["\r", "\n", "\r\n"]) assert.equal(firstLine(`warning${separator}hidden`), "warning");
@@ -56,10 +57,41 @@ test("/nunc completions offer read-only details and explicit targeted compaction
   assert.deepEqual(commandCompletions("model ")?.map(c => c.value), ["model session", "model default"]);
 });
 
-test("mechanical roll warning takes precedence over every normal dim state including empty M", () => {
-  for (const slotCount of [0, 8]) for (const limit of [null, 0, 2000]) {
-    const input = { unavailable: false, occupied: false, unconfirmed: false, warning: false, slotCount, budget: { tokens: 0, limit, unknown: limit === null }, fallback: true };
-    assert.deepEqual(compactFooter(input), { text: `🧠 !${slotCount}·roll`, tone: "warning" });
-    assert.equal(compactFooter({ ...input, fallback: false }).tone, "dim");
-  }
+test("compact footer picks the highest of six tiers, including advisories with empty memory", () => {
+  const normal = { unavailable: false, occupied: false, fallback: false, unconfirmed: false, warning: false,
+    slotCount: 0, budget: { tokens: 0, limit: null, unknown: true } };
+  const capacity = { ...normal, capacityAdvisory: true };
+  const warned = { ...capacity, warning: true };
+  const fallback = { ...warned, unconfirmed: true, fallback: true };
+  const occupied = { ...fallback, occupied: true };
+  assert.deepEqual(compactFooter(normal), { text: "🧠 0", tone: "dim" });
+  assert.deepEqual(compactFooter(capacity), { text: "🧠 !0·cap", tone: "warning" });
+  assert.deepEqual(compactFooter({ ...capacity, slotCount: 8 }), { text: "🧠 !8·cap", tone: "warning" });
+  assert.deepEqual(compactFooter(warned), { text: "🧠 !0", tone: "warning" });
+  assert.deepEqual(compactFooter({ ...capacity, unconfirmed: true }), { text: "🧠 !0", tone: "warning" });
+  assert.deepEqual(compactFooter(fallback), { text: "🧠 !0·roll", tone: "warning" });
+  assert.deepEqual(compactFooter(occupied), { text: "🧠 ↻0", tone: "accent" });
+  assert.deepEqual(compactFooter({ ...occupied, unavailable: true }), { text: "🧠 ×", tone: "error" });
+});
+
+test("model completion annotates physical candidates without reordering or hiding unknown budgets", async t => {
+  const { f, ctx } = await preparedSurface(t);
+  const large = f.faux.getModel();
+  const small = f.faux.getModel("small");
+  assert(small);
+  const invalid = { ...small, id: "bad-budget", maxTokens: 1024 };
+  const config = { models: ["session:low", `${small.provider}/${small.id}`, `${large.provider}/missing`, `${invalid.provider}/${invalid.id}`],
+    extraction: { outputTokens: 2000 }, budget: { safetyTokens: 1000 } };
+  const options = { ctx: ctx(), config };
+  const catalog = [large, small, invalid];
+  const baseline = commandCompletions("model ", catalog, options)!;
+  assert.deepEqual(baseline.map(item => item.label), [...config.models, "session", "default"]);
+  const atLimit = { ...options, staticTriggerBaseline: 42000 };
+  assert.deepEqual(commandCompletions("model ", catalog, atLimit), baseline, "equality is not an inversion");
+  const overSmall = commandCompletions("model ", catalog, { ...atLimit, extraExtractionInputTokens: 1 });
+  assert.deepEqual(overSmall, baseline.map((item, index) => index === 1 ? { ...item, description: `below trigger · ${item.description}` } : item));
+  const overBoth = commandCompletions("model ", catalog, { ...atLimit, staticTriggerBaseline: 57001 });
+  assert.deepEqual(overBoth, baseline.map((item, index) => [0, 1, 4].includes(index) ? { ...item, description: `below trigger · ${item.description}` } : item));
+  const fallback = commandCompletions("model small", catalog, { ...atLimit, config: { ...config, models: [] }, extraExtractionInputTokens: 1 });
+  assert.equal(fallback?.find(item => item.label === config.models[1])?.description, overSmall?.[1]?.description);
 });

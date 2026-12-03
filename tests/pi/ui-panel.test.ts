@@ -5,10 +5,11 @@ import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { initTheme } from "@earendil-works/pi-coding-agent";
-import { KeybindingsManager, TUI_KEYBINDINGS, type TUI } from "@earendil-works/pi-tui";
+import { CombinedAutocompleteProvider, Editor, KeybindingsManager, TUI_KEYBINDINGS, type TUI } from "@earendil-works/pi-tui";
 import { createContextSurface } from "../../src/pi/context.js";
 import { engineConfig, resolveExtractionSelection } from "../../src/pi/config.js";
 import { NuncOverlay } from "../../src/ui/overlay.js";
+import { commandCompletions } from "../../src/ui/status.js";
 import { preparedSurface } from "./fixtures.js";
 
 test("short F7 Context viewport can scroll from the main model to the extraction error", async t => {
@@ -28,9 +29,33 @@ test("short F7 Context viewport can scroll from the main model to the extraction
     transcript += overlay.render(40).join("\n").replace(/\x1b\[[0-9;]*m/g, "") + "\n";
     overlay.handleInput("\x1b[6~");
   }
+  assert.match(transcript, /Warning · Current warning:/);
   assert.match(transcript, /Main session model:/);
   assert.match(transcript, /Extraction unavailable: Unknown/);
   assert.match(transcript, /acme\/missing/);
+});
+
+test("Pi 1.7 editor shows the below-trigger cue at 64 columns and Tab accepts it", { timeout: 5000 }, async t => {
+  const { f, ctx } = await preparedSurface(t);
+  const small = f.faux.getModel("small");
+  assert(small);
+  const candidate = { ...small, name: "Model with a long display name that the selector cannot show in full" };
+  const selector = `${candidate.provider}/${candidate.id}`;
+  const menu = Promise.withResolvers<void>();
+  const plain = (text: string) => text;
+  const editor = new Editor({ terminal: { rows: 24, columns: 64 }, requestRender() {
+    if (editor.isShowingAutocomplete()) menu.resolve();
+  } } as TUI, { borderColor: plain, selectList: { selectedPrefix: plain, selectedText: plain, description: plain, scrollInfo: plain, noMatch: plain } });
+  editor.onSubmit = () => assert.fail("Tab must not submit the command");
+  editor.setAutocompleteProvider(new CombinedAutocompleteProvider([{ name: "nunc", getArgumentCompletions: prefix =>
+    commandCompletions(prefix, [candidate], { ctx: ctx(), config: { models: [selector] }, staticTriggerBaseline: 55000 }),
+  }], ctx().cwd));
+  for (const key of "/nunc model ") editor.handleInput(key);
+  await menu.promise;
+  assert.match(editor.render(64).join("\n"), /below trigger · /);
+  editor.handleInput("\t");
+  assert.equal(editor.getText().trimEnd(), `/nunc model ${selector}`);
+  assert.equal(editor.isShowingAutocomplete(), false);
 });
 
 test("stock TUI: F7 overlay, /nunc details, diagnostics, editing, and in-flight requests", { timeout: 120000 }, () => {

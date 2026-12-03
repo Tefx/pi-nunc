@@ -282,6 +282,18 @@ test("short and multiline edit keep cursor plus save/exit hints", () => {
   assert.match(clean(longLines), /save/);
 });
 
+test("90-column short browse puts the unconfirmed state before optional statistics", () => {
+  const f = fixture({ rows: 10, unconfirmed: true });
+  f.view.cleanup = { enabled: true, saved: 12345, applied: 6789, unavailable: [] };
+  f.overlay.sync();
+  const output = clean(f.overlay.render(90));
+  assert.match(output, /Save unconfirmed · Current warning: none · 2 slots · M/);
+  assert.match(output, /→ s1/);
+  assert.match(output, /escape close/i);
+  assert(f.overlay.render(90).length <= 8);
+  f.overlay.dispose();
+});
+
 test("injected cancel binding closes browse", () => {
   const f = fixture();
   let closed = false;
@@ -660,7 +672,7 @@ test("context Budget, Last maintenance accounting, Diagnostics, and warning summ
   });
   overlay.handleInput("\t");
   const root = clean(overlay.render(90));
-  assert.match(root, /warning Admission CAPACITY/);
+  assert.match(root, /Warning · Current warning: Admission CAPACITY/);
   assert.match(root, /Diagnostics/);
   assert.match(root, /Main session model: p\/m/);
   assert.match(root, /Maintenance execution model: q\/worker · session override q\/worker/);
@@ -707,8 +719,10 @@ test("context Budget, Last maintenance accounting, Diagnostics, and warning summ
   assert.match(clean(overlay.render(90)), /private body/);
   warning = undefined;
   overlay.sync();
-  assert.doesNotMatch(clean(overlay.render(90)), /warning Admission CAPACITY/);
-  assert.match(clean(overlay.render(90)), /Admission CAPACITY/);
+  const recovered = clean(overlay.render(90));
+  assert.match(recovered, /Ready · Current warning: none/);
+  assert.doesNotMatch(recovered, /Current warning: Admission CAPACITY/);
+  assert.match(recovered, /Admission CAPACITY/, "the old warning is still visible in Diagnostics");
 });
 
 test("overlay height and browse divider stay fixed across slots, filters, tabs and layers", () => {
