@@ -16826,3 +16826,398 @@ phases:
       by options.headers). Added full regression matrix in tests/pi/admission.test.ts;
       npm run build, 61/61 admission + request-receipts tests, and 11/11 Larva 0.9.0
       / Pi 1.7.0 integration tests passed.'
+- id: nunc-v0-4-0-public-release-readiness
+  name: Public Release Readiness Closure (pi-nunc@0.4.0)
+  status: pending
+  gate: All 3 Wave 1 steps merged cleanly; git ls-files .scratch is empty; git grep
+    -n -i -E "/Users/|tefx-mbp|zhaomeng|dotfiles|~/.pi/larva" -- ':!plan.yaml' returns
+    0 matches; 0 CJK characters in README.md, policies/**, and docs/**; all relative
+    Markdown file/heading links across README.md and docs/** resolve cleanly; package.json
+    version === "0.4.0" and peerDependencies === "^1.7.0" with check:ci script; npm
+    run check:ci passes (0 failed, including unpacked npm pack smoke and isolated
+    npm install --omit=dev --legacy-peer-deps <packed.tgz>); NUNC_LARVA_EXTENSION=/Users/tefx/Projects/larva/dist/pi-extension.js
+    node --test dist/tests/pi/larva.integration.js passes (0 skipped, 0 failed); and
+    node scripts/check.mjs all passes on tefx-mbp-personal.
+  context: "Binding release-readiness contract for `pi-nunc@0.4.0` public GitHub &\
+    \ npm publication (baseline commit `f375e9628a21801d25bbd1b3f6baedc6a4fd4ac3`,\
+    \ `depends_on: [\"nunc-ninth-substrate-debloat-closure\"]`).\n\nDirect Execution\
+    \ Mandate (No Stage 1 Discovery):\nAll public-hygiene, doc-language, cross-document\
+    \ link-anchor, retired-doc removal, and package-manifest findings on `f375e9628a21801d25bbd1b3f6baedc6a4fd4ac3`\
+    \ are already enumerated in this phase context and step descriptions. Orchestrator\
+    \ and engineers MUST execute directly without repeating Stage 1 discovery and\
+    \ without creating any ephemeral ledger files under `docs/`.\n\nExact 3-Track\
+    \ Parallel Wave 1 + Terminal Gate Topology (0 pairwise file overlap across w1a,\
+    \ w1b, w1c):\n- Wave 1 (3 parallel tracks, `depends_on: []`, 100% pairwise-disjoint\
+    \ `scope.allowed_paths`):\n  1. `w1a-manifest-peers-and-repo-hygiene` (`devops-engineer`):\
+    \ `package.json`, `package-lock.json`, `tests/pi/compat.test.ts`, `tests/pi/external-dasein-append.test.ts`,\
+    \ and `git rm` of all 9 tracked `.scratch/defaults-*-2026-10-13/**` files.\n \
+    \ 2. `w1b-english-core-docs-a` (`software-engineer`): faithful English translation\
+    \ of `docs/CONSTITUTION.md`, `docs/DESIGN.md`, `docs/EXTRACTION.md` aligned to\
+    \ `v0.4.0` (`Pi ^1.7.0`, post-Ninth-Closure ownership), plus anchor/path updates\
+    \ in `docs/ENGINE.md`, `docs/POLICY.md`, and `docs/MEMORY-GUIDANCE.md`.\n  3.\
+    \ `w1c-readme-and-english-docs-b` (`software-engineer`): `README.md` public install\
+    \ + `^1.7.0` requirements, faithful English translation of `docs/STABLE-MEMORY.md`,\
+    \ `docs/UI.md`, `docs/ACTIVE-MEMORY.md`, `docs/TOOL-RESULT-CLEANUP.md`, anchor/link/v0.4.0\
+    \ parity updates in `docs/PI.md`, `docs/LIVE.md`, `docs/CAPACITY.md`, `docs/NATIVE-OPENAI.md`,\
+    \ and `git rm` of the 7 retired internal phase docs (`docs/LARVA-PROMPT.md`, `docs/DEFAULTS-BENCHMARK.md`,\
+    \ `docs/MEMORY-IMPROVEMENT.md`, `docs/ADMISSION-RETENTION-HARDENING.md`, `docs/TOOLCHAIN-PORTABILITY.md`,\
+    \ `docs/PI-1-7-AND-EIGHTH-CLOSURE.md`, `docs/NINTH-SUBSTRATE-DEBLOAT-CLOSURE.md`).\n\
+    - Terminal Gate (`depends_on: [w1a, w1b, w1c]`, `no_repo_change`):\n  4. `v0-4-0-public-release-gate`\
+    \ (`gate-reviewer`): read-only FULL gate covering public-hygiene scans, zero-CJK\
+    \ and relative Markdown link/anchor verification, `npm run check:ci` + unpacked\
+    \ `npm pack` & isolated `npm install --omit=dev --legacy-peer-deps <packed.tgz>`\
+    \ smoke, real Larva integration (`0` skipped, `0` failed), and `node scripts/check.mjs\
+    \ all` on `tefx-mbp-personal`.\n\nLocked Cross-Track Markdown Heading Seam Contract\
+    \ (δs|∂ = 0 for parallel w1b & w1c):\nTo keep every relative cross-document Markdown\
+    \ anchor valid without cross-track coordination or post-merge breakage, `w1b`\
+    \ and `w1c` MUST use these exact English headings (GitHub slugified anchors):\n\
+    - `docs/CONSTITUTION.md` (`w1b`, linked from `docs/TOOL-RESULT-CLEANUP.md:5` in\
+    \ `w1c`): `## 4. Cleanup Dependencies and Original Reading` -> `#4-cleanup-dependencies-and-original-reading`\n\
+    - `docs/STABLE-MEMORY.md` (`w1c`, linked from `docs/DESIGN.md:55,182` in `w1b`\
+    \ and `docs/LIVE.md:5` in `w1c`):\n  - `## 2. Request Layout` -> `#2-request-layout`\n\
+    \  - `## 8. Rolling Window Retention Ratio` -> `#8-rolling-window-retention-ratio`\n\
+    \  - `## 11. Acceptance and Model Testing Boundaries` -> `#11-acceptance-and-model-testing-boundaries`\n\
+    - `docs/UI.md` (`w1c`, linked from `docs/DESIGN.md:268,302` in `w1b` and `docs/PI.md:89`\
+    \ in `w1c`):\n  - `## 5. Manual Memory Commits and Compatibility` -> `#5-manual-memory-commits-and-compatibility`\n\
+    \  - `## 7. Verification and Evidence Boundaries` -> `#7-verification-and-evidence-boundaries`\n\
+    - `docs/EXTRACTION.md` (`w1b`, linked from `docs/DESIGN.md`, `docs/ENGINE.md:83,246`,\
+    \ `docs/POLICY.md:21,176`, `docs/MEMORY-GUIDANCE.md:49,62`):\n  - `## 0. Current\
+    \ Revision: Retain Complete Tasks and Completion Criteria` -> `#0-current-revision-retain-complete-tasks-and-completion-criteria`\n\
+    \  - `### 0.4 Live Model Boundaries and Current Authorization` -> `#04-live-model-boundaries-and-current-authorization`\n\
+    \  - `## 3. Required Semantics and Task Focus` -> `#3-required-semantics-and-task-focus`\n\
+    \  - `### 3.1 Focus of Active Tasks` -> `#31-focus-of-active-tasks`\n  - `###\
+    \ 4.1 Incremental Operations` -> `#41-incremental-operations`\n  - `### 4.2 JSON\
+    \ Operation Protocol and Markdown Bodies` -> `#42-json-operation-protocol-and-markdown-bodies`\n\
+    \  - `## 5. Required-Item Budget Protection` -> `#5-required-item-budget-protection`\n\
+    \  - `## 7. Native Comparison and Acceptance` -> `#7-native-comparison-and-acceptance`\n\
+    - Retired `docs/LARVA-PROMPT.md` removal (`w1c`): `docs/DESIGN.md:11` (`w1b`)\
+    \ and `docs/PI.md:127` (`w1c`) MUST both remove links to `LARVA-PROMPT.md` and\
+    \ document Pi `^1.7.0`'s native two-phase `context` -> `context_with_system` pipeline\
+    \ instead.\n\nInner-loop economy: Wave 1 tracks run targeted local verification\
+    \ only; full `npm run check:ci`, isolated tarball install smoke, real Larva integration,\
+    \ and `node scripts/check.mjs all` on `tefx-mbp-personal` execute at `v0-4-0-public-release-gate`."
+  depends_on:
+  - nunc-ninth-substrate-debloat-closure
+  steps:
+  - id: nunc-v0-4-0-public-release-readiness.w1a-manifest-peers-and-repo-hygiene
+    name: 'Wave 1a: Manifest Version/Peers, Test Hygiene & Tracked .scratch Removal'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ contract-and-simplicity]\n\nExecute directly from the enumerated `v0.4.0`\
+      \ release-readiness findings on `f375e9628a21801d25bbd1b3f6baedc6a4fd4ac3` without\
+      \ repeating Stage 1 discovery.\n\nDeliver:\n1. `package.json` & `package-lock.json`:\n\
+      \   - Bump root package version from `\"0.3.7\"` to `\"0.4.0\"` (including `package-lock.json`\
+      \ top-level `version` and `packages[\"\"].version`).\n   - Align `peerDependencies`\
+      \ (`@earendil-works/pi-ai`, `@earendil-works/pi-coding-agent`, `@earendil-works/pi-tui`)\
+      \ from `\"*\"` to `\"^1.7.0\"` matching `SUPPORTED_PI_RANGE` in both `package.json`\
+      \ and `package-lock.json#packages[\"\"].peerDependencies`, keeping `devDependencies`\
+      \ pinned to `\"1.7.0\"` and no host SDK in `dependencies`.\n   - Add `\"check:ci\"\
+      : \"node scripts/check.mjs ci\"` to `package.json#scripts`.\n2. `tests/pi/compat.test.ts`:\n\
+      \   - Update the `pkg.peerDependencies[name]` assertion from `\"*\"` to `SUPPORTED_PI_RANGE`\
+      \ (`\"^1.7.0\"`), preserving `dependencies?.[name] === undefined` and `devDependencies`\
+      \ lock assertions.\n3. `tests/pi/external-dasein-append.test.ts`:\n   - Remove\
+      \ the hardcoded private local path fallback `/Users/tefx/Projects/dasein-pi-extension/...`\
+      \ at line 13, replacing it with `const DASEIN_INJECTOR = process.env.NUNC_DASEIN_INJECTOR;`\
+      \ while preserving optional test skip when `NUNC_DASEIN_INJECTOR` is unset or\
+      \ points to a missing file.\n4. Tracked `.scratch/` cleanup:\n   - `git rm`\
+      \ all 9 tracked `.scratch/defaults-*-2026-10-13/**` files (`.gitignore` already\
+      \ ignores `.scratch/`).\n\nImplementation Notes (Non-Binding):\n- In `tests/pi/external-dasein-append.test.ts`,\
+      \ guard `existsSync` and `pathToFileURL` when `DASEIN_INJECTOR` is `undefined`\
+      \ (e.g., `const available = Boolean(DASEIN_INJECTOR && existsSync(DASEIN_INJECTOR));`\
+      \ and guard/assert inside `loadDaseinInjector()`) so TypeScript compiles cleanly\
+      \ and optional tests skip cleanly when unset.\n- Keep `package-lock.json` minimal\
+      \ and deterministic—do not churn unrelated locked dependency versions.\n\nBoundary:\n\
+      - owner: devops-engineer\n- authority: package manifests, targeted Pi tests,\
+      \ and tracked `.scratch/` deletions within `scope.allowed_paths`\n- material_effects:\
+      \ edits `package.json`, `package-lock.json`, `tests/pi/compat.test.ts`, `tests/pi/external-dasein-append.test.ts`;\
+      \ removes 9 tracked `.scratch/` files via `git rm`\n- protected_state: `src/**`,\
+      \ `docs/**`, `README.md`, `policies/default.md`, `plan.yaml`, pinned `1.7.0`\
+      \ devDependencies\n- target: local isolated worktree\n- rollback_class: git-revertable\n\
+      - scope:\n  allowed_paths:\n    - package.json\n    - package-lock.json\n  \
+      \  - tests/pi/compat.test.ts\n    - tests/pi/external-dasein-append.test.ts\n\
+      \    - .scratch/defaults-improvement-2026-10-13/final/RESULT.md\n    - .scratch/defaults-improvement-2026-10-13/final/summary.json\n\
+      \    - .scratch/defaults-remaining-2026-10-13/execution.json\n    - .scratch/defaults-remaining-2026-10-13/final-accepted/RESULT.md\n\
+      \    - .scratch/defaults-remaining-2026-10-13/final-accepted/cleanup.json\n\
+      \    - .scratch/defaults-remaining-2026-10-13/final-accepted/summary.json\n\
+      \    - .scratch/defaults-remaining-2026-10-13/final/RESULT.md\n    - .scratch/defaults-remaining-2026-10-13/final/cleanup.json\n\
+      \    - .scratch/defaults-remaining-2026-10-13/final/summary.json\n  blocked_paths:\n\
+      \    - plan.yaml\n    - src/**\n    - docs/**\n    - README.md\n    - policies/**\n\
+      \    - tsconfig.json\n\nAdmit:\n- `package.json` and `package-lock.json` report\
+      \ version `\"0.4.0\"`, all 3 `@earendil-works/pi-*` `peerDependencies` equal\
+      \ `\"^1.7.0\"`, and `package.json#scripts[\"check:ci\"] === \"node scripts/check.mjs\
+      \ ci\"`.\n- `npm run build && node --test dist/tests/pi/compat.test.js dist/tests/pi/external-dasein-append.test.js`\
+      \ exits 0 with 0 failures (Dasein tests skip cleanly when `NUNC_DASEIN_INJECTOR`\
+      \ is unset).\n- `git ls-files .scratch` is empty and no `/Users/` string remains\
+      \ in `tests/pi/external-dasein-append.test.ts`.\n\nRecovery:\n- If another test\
+      \ outside `scope.allowed_paths` fails due to `peerDependencies` or `package.json`\
+      \ changes, stop and report the exact `file:line` without editing outside `scope.allowed_paths`."
+    verification: npm run build && node --test dist/tests/pi/compat.test.js dist/tests/pi/external-dasein-append.test.js
+      && test -z "$(git ls-files .scratch)"
+    refs:
+    - package.json
+    - package-lock.json
+    - tests/pi/compat.test.ts
+    - tests/pi/external-dasein-append.test.ts
+    agent: devops-engineer
+  - id: nunc-v0-4-0-public-release-readiness.w1b-english-core-docs-a
+    name: 'Wave 1b: English Core Docs A (CONSTITUTION, DESIGN, EXTRACTION & Cross-Doc
+      Anchors)'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ contract-and-simplicity]\n\nExecute directly from the enumerated `v0.4.0`\
+      \ doc-language and link-anchor findings on `f375e9628a21801d25bbd1b3f6baedc6a4fd4ac3`\
+      \ without repeating Stage 1 discovery.\n\nDeliver:\n1. Faithful English translation\
+      \ aligned with `v0.4.0` (`Pi ^1.7.0`, post-Ninth-Closure ownership boundaries,\
+      \ preserving every invariant and section structure):\n   - `docs/CONSTITUTION.md`\n\
+      \   - `docs/DESIGN.md`\n   - `docs/EXTRACTION.md`\n2. Locked cross-track heading/anchor\
+      \ contract (must match `w1c` links verbatim):\n   - In `docs/CONSTITUTION.md`:\
+      \ §4 heading MUST be `## 4. Cleanup Dependencies and Original Reading` (`#4-cleanup-dependencies-and-original-reading`).\n\
+      \   - In `docs/EXTRACTION.md`: use exact English headings:\n     - `## 0. Current\
+      \ Revision: Retain Complete Tasks and Completion Criteria` (`#0-current-revision-retain-complete-tasks-and-completion-criteria`)\n\
+      \     - `### 0.4 Live Model Boundaries and Current Authorization` (`#04-live-model-boundaries-and-current-authorization`)\n\
+      \     - `## 3. Required Semantics and Task Focus` (`#3-required-semantics-and-task-focus`)\n\
+      \     - `### 3.1 Focus of Active Tasks` (`#31-focus-of-active-tasks`)\n    \
+      \ - `### 4.1 Incremental Operations` (`#41-incremental-operations`)\n     -\
+      \ `### 4.2 JSON Operation Protocol and Markdown Bodies` (`#42-json-operation-protocol-and-markdown-bodies`)\n\
+      \     - `## 5. Required-Item Budget Protection` (`#5-required-item-budget-protection`)\n\
+      \     - `## 7. Native Comparison and Acceptance` (`#7-native-comparison-and-acceptance`)\n\
+      \   - In `docs/DESIGN.md`:\n     - Update line 11 to remove the link to retired\
+      \ `LARVA-PROMPT.md` (deleted by `w1c`) and describe Pi `^1.7.0`'s native two-phase\
+      \ `context` -> `context_with_system` pipeline instead.\n     - Update cross-doc\
+      \ anchors targeting `w1c` files to the locked English slugs: `STABLE-MEMORY.md#2-request-layout`,\
+      \ `STABLE-MEMORY.md#8-rolling-window-retention-ratio`, `UI.md#5-manual-memory-commits-and-compatibility`,\
+      \ `UI.md#7-verification-and-evidence-boundaries`, and update all `EXTRACTION.md#...`\
+      \ anchors to the exact English slugs above.\n3. Cross-doc anchor & private-path\
+      \ updates in existing English docs:\n   - `docs/ENGINE.md` (lines 83, 246):\
+      \ update `EXTRACTION.md` anchors to `#5-required-item-budget-protection`, `#42-json-operation-protocol-and-markdown-bodies`,\
+      \ and `#7-native-comparison-and-acceptance`.\n   - `docs/POLICY.md` (lines 21,\
+      \ 176): update `EXTRACTION.md` anchors to `#42-json-operation-protocol-and-markdown-bodies`\
+      \ and `#7-native-comparison-and-acceptance`.\n   - `docs/MEMORY-GUIDANCE.md`\
+      \ (lines 49, 62, 136): update `EXTRACTION.md` anchors to `#0-current-revision-retain-complete-tasks-and-completion-criteria`,\
+      \ `#3-required-semantics-and-task-focus`, `#41-incremental-operations`, and\
+      \ `#04-live-model-boundaries-and-current-authorization`; replace `/Users/tefx/Projects/larva/contrib/pi-extension/larva.ts`\
+      \ at line 136 with generic `/path/to/larva/dist/pi-extension.js`.\n4. Verify\
+      \ 0 CJK/fullwidth characters and 0 `/Users/` or private hostname strings across\
+      \ all 6 files, and verify no relative link targets any retired doc (`LARVA-PROMPT.md`,\
+      \ `MEMORY-IMPROVEMENT.md`, etc.).\n\nImplementation Notes (Non-Binding):\n-\
+      \ Preserve exact technical terms, symbol names (`M`, `B`, `K`, `R`, `F`, `Slot\
+      \ { id, text }`, `nunc_memory_read`, `nunc_memory_patch`, `RESPONSE_CONTRACT`,\
+      \ `MEMORY_WRITING_GUIDANCE`), numeric defaults, and architectural invariants\
+      \ verbatim.\n- Ensure `docs/EXTRACTION.md` §0/table mentions do not introduce\
+      \ dead Markdown links to retired `MEMORY-IMPROVEMENT.md`.\n\nBoundary:\n- owner:\
+      \ software-engineer\n- authority: documentation updates strictly within `scope.allowed_paths`\n\
+      - material_effects: edits 6 Markdown specification files under `docs/`\n- protected_state:\
+      \ `src/**`, `tests/**`, `package.json`, `README.md`, `policies/default.md`,\
+      \ `plan.yaml`, and all `w1c` docs\n- target: local isolated worktree\n- rollback_class:\
+      \ git-revertable\n- scope:\n  allowed_paths:\n    - docs/CONSTITUTION.md\n \
+      \   - docs/DESIGN.md\n    - docs/EXTRACTION.md\n    - docs/ENGINE.md\n    -\
+      \ docs/POLICY.md\n    - docs/MEMORY-GUIDANCE.md\n  blocked_paths:\n    - plan.yaml\n\
+      \    - src/**\n    - tests/**\n    - package.json\n    - package-lock.json\n\
+      \    - README.md\n    - policies/**\n    - docs/STABLE-MEMORY.md\n    - docs/UI.md\n\
+      \    - docs/ACTIVE-MEMORY.md\n    - docs/TOOL-RESULT-CLEANUP.md\n    - docs/PI.md\n\
+      \    - docs/LIVE.md\n    - docs/CAPACITY.md\n    - docs/NATIVE-OPENAI.md\n\n\
+      Admit:\n- 0 CJK/fullwidth characters (`[\\u3400-\\u9FFF\\uF900-\\uFAFF\\u3000-\\\
+      u303F\\uFF00-\\uFFEF]`) across all 6 files.\n- 0 matches for `/Users/|tefx-mbp|zhaomeng|dotfiles|~/.pi/larva`\
+      \ across all 6 files.\n- All locked headings in `CONSTITUTION.md` and `EXTRACTION.md`\
+      \ exist verbatim, and all relative Markdown links inside the 6 files resolve\
+      \ to valid targets/locked anchors.\n\nRecovery:\n- If any factual discrepancy\
+      \ against current `src/` contracts is discovered during translation, inspect\
+      \ `src/` read-only to align the prose with `v0.4.0` without editing outside\
+      \ `scope.allowed_paths`."
+    verification: node --input-type=module -e 'import fs from "node:fs"; const files
+      = ["docs/CONSTITUTION.md","docs/DESIGN.md","docs/EXTRACTION.md","docs/ENGINE.md","docs/POLICY.md","docs/MEMORY-GUIDANCE.md"];
+      const cjk = /[\u3400-\u9FFF\uF900-\uFAFF\u3000-\u303F\uFF00-\uFFEF]/; const
+      priv = /\/Users\/|tefx-mbp|zhaomeng|dotfiles|~\/\.pi\/larva/i; for (const f
+      of files) { const s = fs.readFileSync(f,"utf8"); if (cjk.test(s)) throw new
+      Error("CJK in " + f); if (priv.test(s)) throw new Error("private ref in " +
+      f); } console.log("w1b clean:", files.length);'
+    refs:
+    - docs/CONSTITUTION.md
+    - docs/DESIGN.md
+    - docs/EXTRACTION.md
+    - docs/ENGINE.md
+    - docs/POLICY.md
+    - docs/MEMORY-GUIDANCE.md
+    agent: software-engineer
+  - id: nunc-v0-4-0-public-release-readiness.w1c-readme-and-english-docs-b
+    name: 'Wave 1c: README Public Install, English Docs B & Retired Phase-Doc Removal'
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ contract-and-simplicity]\n\nExecute directly from the enumerated `v0.4.0`\
+      \ README, doc-language, link-anchor, and retired-doc findings on `f375e9628a21801d25bbd1b3f6baedc6a4fd4ac3`\
+      \ without repeating Stage 1 discovery.\n\nDeliver:\n1. `README.md`:\n   - Update\
+      \ `Requirements` table for `Pi / @earendil-works/pi-ai / @earendil-works/pi-tui`\
+      \ to: `Runtime & peerDependencies: ^1.7.0; devDependencies pinned to 1.7.0`.\n\
+      \   - Add public installation instructions at the top of `Quick Start` (`pi\
+      \ install npm:pi-nunc` and `~/.pi/agent/settings.json` `{\"packages\": [\"npm:pi-nunc@^0.4.0\"\
+      ]}`) above a `From Source` subsection keeping the existing clone/build commands.\n\
+      \   - Verify all `Documentation` links resolve cleanly to surviving `docs/*.md`\
+      \ files.\n2. Faithful English translation aligned with `v0.4.0` (preserving\
+      \ invariants and section structure):\n   - `docs/STABLE-MEMORY.md`: translate\
+      \ to English; reflect `(sessionManager, sessionId)` stable anchors; remove all\
+      \ private paths at lines 302–309 (`/Users/tefx/dotfiles/...`); use locked headings:\n\
+      \     - `## 2. Request Layout` (`#2-request-layout`)\n     - `## 8. Rolling\
+      \ Window Retention Ratio` (`#8-rolling-window-retention-ratio`)\n     - `##\
+      \ 11. Acceptance and Model Testing Boundaries` (`#11-acceptance-and-model-testing-boundaries`)\n\
+      \   - `docs/UI.md`: translate to English; remove private `/Users/tefx/...` paths\
+      \ at line 220 (replacing with generic descriptive references or omitting local\
+      \ machine paths); use locked headings:\n     - `## 5. Manual Memory Commits\
+      \ and Compatibility` (`#5-manual-memory-commits-and-compatibility`)\n     -\
+      \ `## 7. Verification and Evidence Boundaries` (`#7-verification-and-evidence-boundaries`)\n\
+      \   - `docs/ACTIVE-MEMORY.md`: translate to English aligned with `v0.4.0` (update\
+      \ line 134 to reference Pi `^1.7.0`'s native `context` -> `context_with_system`\
+      \ pipeline rather than retired `LARVA-PROMPT.md`).\n   - `docs/TOOL-RESULT-CLEANUP.md`:\
+      \ translate to English aligned with `v0.4.0` (3 universal mechanical cleanup\
+      \ transforms `deduplicate`, `losslessCompactJson`, `cleanTerminalText`, with\
+      \ persisted `\"compact_toc\"` / `\"strip_boilerplate\"` backward-load compatibility\
+      \ only); update line 5 cross-doc anchor to `[CONSTITUTION.md §4](CONSTITUTION.md#4-cleanup-dependencies-and-original-reading)`.\n\
+      3. Cross-doc anchor & `v0.4.0` parity updates:\n   - `docs/PI.md`: update line\
+      \ 89 anchor to `[UI.md §5](UI.md#5-manual-memory-commits-and-compatibility)`;\
+      \ update line 127 to remove the broken link to deleted `LARVA-PROMPT.md` and\
+      \ document Pi `^1.7.0`'s native two-phase `context` -> `context_with_system`\
+      \ pipeline (retiring `larva:resolve-system-prompt:v1`).\n   - `docs/LIVE.md`:\
+      \ update line 5 anchor to `[STABLE-MEMORY.md §11](STABLE-MEMORY.md#11-acceptance-and-model-testing-boundaries)`.\n\
+      \   - `docs/CAPACITY.md` and `docs/NATIVE-OPENAI.md`: verify and align with\
+      \ `v0.4.0` (`Pi ^1.7.0`, cooperative `main` payload accounting, Codex `max_output_tokens`,\
+      \ no stale version/retired-mechanism drift).\n4. Retired/ephemeral internal\
+      \ phase docs removal (`git rm` all 7):\n   - `docs/LARVA-PROMPT.md`\n   - `docs/DEFAULTS-BENCHMARK.md`\n\
+      \   - `docs/MEMORY-IMPROVEMENT.md`\n   - `docs/ADMISSION-RETENTION-HARDENING.md`\n\
+      \   - `docs/TOOLCHAIN-PORTABILITY.md`\n   - `docs/PI-1-7-AND-EIGHTH-CLOSURE.md`\n\
+      \   - `docs/NINTH-SUBSTRATE-DEBLOAT-CLOSURE.md`\n5. Verify 0 CJK/fullwidth characters,\
+      \ 0 private paths/hostnames, and 0 broken relative Markdown links across `README.md`\
+      \ and all surviving files owned by `w1c` (plus cross-links to locked `w1b` anchors).\n\
+      \nImplementation Notes (Non-Binding):\n- Keep `docs/CAPACITY.md` and `docs/NATIVE-OPENAI.md`\
+      \ edits surgical if already accurate; inspect `src/pi/{payload,admission,compat}.ts`\
+      \ read-only if any detail needs confirmation.\n- Check `docs/STABLE-MEMORY.md`\
+      \ and `docs/UI.md` carefully for any remaining `/Users/` or `dotfiles` paths\
+      \ beyond lines 302–309 and 220.\n\nBoundary:\n- owner: software-engineer\n-\
+      \ authority: `README.md`, surviving `docs/*.md` in `allowed_paths`, and `git\
+      \ rm` of the 7 retired internal phase docs\n- material_effects: edits `README.md`\
+      \ and 8 surviving docs; removes 7 retired docs via `git rm`\n- protected_state:\
+      \ `src/**`, `tests/**`, `package.json`, `package-lock.json`, `policies/default.md`,\
+      \ `plan.yaml`, and all `w1b` docs (`CONSTITUTION.md`, `DESIGN.md`, `EXTRACTION.md`,\
+      \ `ENGINE.md`, `POLICY.md`, `MEMORY-GUIDANCE.md`)\n- target: local isolated\
+      \ worktree\n- rollback_class: git-revertable\n- scope:\n  allowed_paths:\n \
+      \   - README.md\n    - docs/STABLE-MEMORY.md\n    - docs/UI.md\n    - docs/ACTIVE-MEMORY.md\n\
+      \    - docs/TOOL-RESULT-CLEANUP.md\n    - docs/PI.md\n    - docs/LIVE.md\n \
+      \   - docs/CAPACITY.md\n    - docs/NATIVE-OPENAI.md\n    - docs/LARVA-PROMPT.md\n\
+      \    - docs/DEFAULTS-BENCHMARK.md\n    - docs/MEMORY-IMPROVEMENT.md\n    - docs/ADMISSION-RETENTION-HARDENING.md\n\
+      \    - docs/TOOLCHAIN-PORTABILITY.md\n    - docs/PI-1-7-AND-EIGHTH-CLOSURE.md\n\
+      \    - docs/NINTH-SUBSTRATE-DEBLOAT-CLOSURE.md\n  blocked_paths:\n    - plan.yaml\n\
+      \    - src/**\n    - tests/**\n    - package.json\n    - package-lock.json\n\
+      \    - policies/**\n    - docs/CONSTITUTION.md\n    - docs/DESIGN.md\n    -\
+      \ docs/EXTRACTION.md\n    - docs/ENGINE.md\n    - docs/POLICY.md\n    - docs/MEMORY-GUIDANCE.md\n\
+      \nAdmit:\n- All 7 retired internal docs are removed from Git (`git ls-files`\
+      \ confirms absent).\n- 0 CJK/fullwidth characters and 0 `/Users/|tefx-mbp|zhaomeng|dotfiles|~/.pi/larva`\
+      \ matches across `README.md` and all 8 surviving `w1c` docs.\n- All locked headings\
+      \ in `STABLE-MEMORY.md` and `UI.md` exist verbatim, and every relative Markdown\
+      \ link across `README.md` and surviving `w1c` docs targets an existing file/valid\
+      \ anchor (matching `w1b`'s locked `CONSTITUTION.md#4-cleanup-dependencies-and-original-reading`).\n\
+      \nRecovery:\n- If any surviving doc outside `scope.allowed_paths` (e.g., `docs/DEVELOPMENT.md`\
+      \ or `docs/MAINTENANCE-SCHEMA-AND-FALLBACK.md`) is found to contain a broken\
+      \ link to a deleted file, stop and report the exact `file:line` without editing\
+      \ outside `scope.allowed_paths`."
+    verification: 'node --input-type=module -e ''import fs from "node:fs"; const files
+      = ["README.md","docs/STABLE-MEMORY.md","docs/UI.md","docs/ACTIVE-MEMORY.md","docs/TOOL-RESULT-CLEANUP.md","docs/PI.md","docs/LIVE.md","docs/CAPACITY.md","docs/NATIVE-OPENAI.md"];
+      const removed = ["docs/LARVA-PROMPT.md","docs/DEFAULTS-BENCHMARK.md","docs/MEMORY-IMPROVEMENT.md","docs/ADMISSION-RETENTION-HARDENING.md","docs/TOOLCHAIN-PORTABILITY.md","docs/PI-1-7-AND-EIGHTH-CLOSURE.md","docs/NINTH-SUBSTRATE-DEBLOAT-CLOSURE.md"];
+      const cjk = /[\u3400-\u9FFF\uF900-\uFAFF\u3000-\u303F\uFF00-\uFFEF]/; const
+      priv = /\/Users\/|tefx-mbp|zhaomeng|dotfiles|~\/\.pi\/larva/i; for (const r
+      of removed) { if (fs.existsSync(r)) throw new Error("not removed: " + r); }
+      for (const f of files) { const s = fs.readFileSync(f,"utf8"); if (cjk.test(s))
+      throw new Error("CJK in " + f); if (priv.test(s)) throw new Error("private ref
+      in " + f); } console.log("w1c clean:", files.length, "removed:", removed.length);'''
+    refs:
+    - README.md
+    - docs/STABLE-MEMORY.md
+    - docs/UI.md
+    - docs/ACTIVE-MEMORY.md
+    - docs/TOOL-RESULT-CLEANUP.md
+    - docs/PI.md
+    - docs/LIVE.md
+    - docs/CAPACITY.md
+    - docs/NATIVE-OPENAI.md
+    agent: software-engineer
+  - id: nunc-v0-4-0-public-release-readiness.v0-4-0-public-release-gate
+    name: 'Terminal Gate: pi-nunc@0.4.0 Public GitHub & npm Release Readiness Acceptance'
+    status: pending
+    description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nTerminal\
+      \ read-only FULL release-readiness acceptance gate for `pi-nunc@0.4.0` across\
+      \ merged `f375e96..HEAD` after Wave 1 (`w1a`, `w1b`, `w1c`) lands.\n\nDeliver\
+      \ (Read-Only FULL Verification):\n1. Public Hygiene & Documentation Integrity\
+      \ Scan:\n   - `git ls-files .scratch` is empty.\n   - `git grep -n -i -E \"\
+      /Users/|tefx-mbp|zhaomeng|dotfiles|~/.pi/larva\" -- ':!plan.yaml'` returns 0\
+      \ matches.\n   - 0 CJK/fullwidth characters (`[\\u3400-\\u9FFF\\uF900-\\uFAFF\\\
+      u3000-\\u303F\\uFF00-\\uFFEF]`) across `README.md`, `policies/**`, and `docs/**`.\n\
+      \   - Every relative Markdown file link and `#heading` anchor across `README.md`\
+      \ and all surviving `docs/**` files resolves cleanly to an existing file and\
+      \ matching GitHub-slugified heading.\n   - All 7 retired internal phase docs\
+      \ (`LARVA-PROMPT.md`, `DEFAULTS-BENCHMARK.md`, `MEMORY-IMPROVEMENT.md`, `ADMISSION-RETENTION-HARDENING.md`,\
+      \ `TOOLCHAIN-PORTABILITY.md`, `PI-1-7-AND-EIGHTH-CLOSURE.md`, `NINTH-SUBSTRATE-DEBLOAT-CLOSURE.md`)\
+      \ are absent from Git, and no new ephemeral phase-ledger file was created under\
+      \ `docs/`.\n   - Spot-check English translations (`CONSTITUTION.md`, `DESIGN.md`,\
+      \ `EXTRACTION.md`, `STABLE-MEMORY.md`, `UI.md`, `ACTIVE-MEMORY.md`, `TOOL-RESULT-CLEANUP.md`)\
+      \ and `README.md` for `v0.4.0` accuracy (`Pi ^1.7.0`, `pi install npm:pi-nunc`,\
+      \ 3 universal mechanical cleanup transforms, native `context` -> `context_with_system`\
+      \ pipeline, `(sessionManager, sessionId)` anchors).\n2. Package, Tarball & CI\
+      \ Checks:\n   - Verify `package.json` `version === \"0.4.0\"`, all 3 `@earendil-works/pi-*`\
+      \ `peerDependencies === \"^1.7.0\"`, `package-lock.json` matches, and `scripts[\"\
+      check:ci\"] === \"node scripts/check.mjs ci\"`.\n   - Run `npm run check:ci`\
+      \ (`0` failed), covering build, engine + portable Pi tests, and unpacked `npm\
+      \ pack` tarball smoke + missing-`policies/default.md` negative control.\n  \
+      \ - Run simulated Pi package install in an isolated temporary directory outside\
+      \ the repo (`npm pack --pack-destination <tmp>` + `npm install --omit=dev --legacy-peer-deps\
+      \ <packed.tgz>`), verifying clean install, `dist/src/index.js` + `policies/default.md`\
+      \ presence, and temp dir cleanup.\n3. Real Integration & Host Full Suite:\n\
+      \   - Run `NUNC_LARVA_EXTENSION=/Users/tefx/Projects/larva/dist/pi-extension.js\
+      \ node --test dist/tests/pi/larva.integration.js` (`0` skipped, `0` failed).\n\
+      \   - Verify full `node scripts/check.mjs all` passes on `tefx-mbp-personal`\
+      \ (zero failures).\n\nImplementation Notes (Non-Binding):\n- Strictly read-only\
+      \ (`no_repo_change`): do NOT modify any repository files; perform `npm pack`\
+      \ and isolated `npm install` strictly under `/tmp` and clean up temporary directories\
+      \ before finishing.\n- Emit `gate.report.v2` with exact command outputs and\
+      \ counts.\n\nBoundary:\n- owner: gate-reviewer\n- authority: read-only verification\
+      \ and gate adjudication\n- material_effects: none (`no_repo_change`)\n- protected_state:\
+      \ repository working tree and git history must remain clean\n- target: merged\
+      \ main branch checkout (plus `tefx-mbp-personal` host receipt for `node scripts/check.mjs\
+      \ all`)\n- rollback_class: read-only\n- scope:\n  allowed_paths: []\n  blocked_paths:\n\
+      \    - plan.yaml\n    - package.json\n    - package-lock.json\n    - src/**\n\
+      \    - tests/**\n    - docs/**\n    - README.md\n    - policies/**\n\nAdmit:\n\
+      - Public hygiene scan passes with 0 tracked `.scratch` files, 0 private-string\
+      \ grep hits (`:!plan.yaml`), 0 CJK characters in `README.md`/`policies/**`/`docs/**`,\
+      \ and 0 broken relative Markdown file/heading links.\n- `package.json` (`0.4.0`,\
+      \ `^1.7.0` peers, `check:ci`), `npm run check:ci` (`0` failed), and isolated\
+      \ `npm install --omit=dev --legacy-peer-deps <packed.tgz>` smoke all pass.\n\
+      - Real Larva integration passes (`0` skipped, `0` failed) and `node scripts/check.mjs\
+      \ all` passes on `tefx-mbp-personal`.\n\nRecovery:\n- On any blocking failure,\
+      \ return `FAIL` in `gate.report.v2` with exact `file:line` counterexamples and\
+      \ failing command outputs so the orchestrator can dispatch a bounded repair\
+      \ step before DELTA re-verification."
+    verification: test -z "$(git ls-files .scratch)" && ! git grep -n -i -E "/Users/|tefx-mbp|zhaomeng|dotfiles|~/.pi/larva"
+      -- ':!plan.yaml' && npm run check:ci && NUNC_LARVA_EXTENSION=/Users/tefx/Projects/larva/dist/pi-extension.js
+      node --test dist/tests/pi/larva.integration.js && node scripts/check.mjs all
+    evidence_template: '## Gate Report (gate.report.v2)
+
+      - Verdict: PASS | FAIL
+
+      - Public hygiene (`git ls-files .scratch`, private `git grep`, CJK scan, relative
+      Markdown file/anchor validator): <paste>
+
+      - Manifest & CI (`package.json` version/peers, `npm run check:ci`, isolated
+      `npm install --omit=dev --legacy-peer-deps <packed.tgz>` smoke): <paste>
+
+      - Real Larva integration (`NUNC_LARVA_EXTENSION=.../larva/dist/pi-extension.js
+      node --test dist/tests/pi/larva.integration.js`): <paste> (0 skipped, 0 failed)
+
+      - Full host suite (`node scripts/check.mjs all` on `tefx-mbp-personal`): <paste>
+
+      - Translation & `v0.4.0` doc-accuracy spot-check summary: <concise findings
+      or NONE>'
+    refs:
+    - package.json
+    - README.md
+    - scripts/check.mjs
+    depends_on:
+    - nunc-v0-4-0-public-release-readiness.w1a-manifest-peers-and-repo-hygiene
+    - nunc-v0-4-0-public-release-readiness.w1b-english-core-docs-a
+    - nunc-v0-4-0-public-release-readiness.w1c-readme-and-english-docs-b
+    agent: gate-reviewer
