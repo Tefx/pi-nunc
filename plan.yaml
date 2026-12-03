@@ -19262,7 +19262,7 @@ phases:
       - nunc-model-command-and-presets.gate-repair ([G1], [G1-test], [G2])'
 - id: nunc-readiness-and-capacity-warnings
   name: Upfront Route Readiness, Orthogonal Capacity Advisories, and Footer Disambiguation
-  status: pending
+  status: in_progress
   gate: All [F1]-[F4] and [S1]-[S2] obligations and held invariants (normalExtractionAtTrigger
     preserved; no background compaction scheduler, no settings.json rewrite, no artificial
     main CAPACITY rejection) pass; env -u NODE_OPTIONS npm run check:ci passes (build,
@@ -19320,7 +19320,7 @@ phases:
   - id: nunc-readiness-and-capacity-warnings.readiness-engine-and-context
     name: Canonical trigger-headroom accounting helpers and lightweight ContextSurface
       health seam
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ contract-and-simplicity]\n\nDeliver:\n- [Hold] src/engine/engine.ts: Keep\
       \ normalExtractionAtTrigger unchanged (fullExtractionTokens + triggerExtraUndercount\
@@ -19419,6 +19419,8 @@ phases:
     - tests/pi/context-view.test.ts
     - docs/CAPACITY.md
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-03T19:02:15.675162Z'
   - id: nunc-readiness-and-capacity-warnings.tui-footer-overlay-and-completions
     name: Compact footer disambiguation, overlay header priority, static budget lines,
       and completion prefixes
