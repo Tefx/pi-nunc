@@ -3,6 +3,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { commandCompletions, compactFooter, COMMAND_USAGE, firstLine, lastMainLines } from "../../src/ui/status.js";
 import { preparedSurface } from "./fixtures.js";
+import { NuncUi } from "../../src/ui/index.js";
+import { initTheme, ModelRegistry } from "@earendil-works/pi-coding-agent";
 
 test("single-line status handles CR, LF, and CRLF without leaking another line", () => {
   for (const separator of ["\r", "\n", "\r\n"]) assert.equal(firstLine(`warning${separator}hidden`), "warning");
@@ -72,6 +74,54 @@ test("compact footer picks the highest of six tiers, including advisories with e
   assert.deepEqual(compactFooter(fallback), { text: "🧠 !0·roll", tone: "warning" });
   assert.deepEqual(compactFooter(occupied), { text: "🧠 ↻0", tone: "accent" });
   assert.deepEqual(compactFooter({ ...occupied, unavailable: true }), { text: "🧠 ×", tone: "error" });
+});
+
+test("real model-scoped configuration notes stay in diagnostics without lighting the footer", async t => {
+  initTheme();
+  const notes: string[] = [];
+  const { f, ctx } = await preparedSurface(t, { config: { memory: { hardMaxTokens: 2000 }, extraction: { outputTokens: 54000 } },
+    bus: bus => bus.on("nunc:diagnostic", value => notes.push((value as { message: string }).message)) });
+  const dense = { ...f.faux.getModel(), id: "dense-output", maxTokens: 54000 };
+  new ModelRegistry(f.modelRuntime).registerProvider({ ...f.faux.provider, getModels: () => [dense] });
+  // The deliberately large extraction reserve is for this note test, not a trigger deficit.
+  f.settings.applyOverrides({ compaction: { enabled: false, reserveTokens: 56000, keepRecentTokens: 1 } });
+  const session = f.runtime.session;
+  await session.setModel(dense);
+  notes.length = 0;
+  let status: string | undefined;
+  await session.bindExtensions({ mode: "tui", uiContext: { ...ctx().ui, notify() {}, setStatus(_key, text) { status = text; } } });
+  assert.equal(status, ctx().ui.theme.fg("dim", "🧠 0"));
+  assert.equal(notes.length, 3);
+  assert(notes.some(note => note.includes("memory.hardMaxTokens")));
+  assert(notes.some(note => note.includes("extraction.outputTokens=")));
+  assert(notes.some(note => note.includes("Oversized catalog output caps")));
+  await session.prompt("/nunc details");
+  const report = notes.at(-1)!;
+  assert.match(report, /Current warning: none/);
+  assert.match(report, /Recent diagnostics\n(?:  warning: .*\n){3}/);
+});
+
+test("hot footer uses health without reading memory or building a Context layout; notes do not latch", async t => {
+  initTheme();
+  const h = await preparedSurface(t, { config: { memory: { hardMaxTokens: 2000 } } });
+  const memory = h.memory(), context = h.context(), ctx = h.ctx();
+  let status: string | undefined;
+  let reads = 0;
+  const host = { ...ctx, hasUI: true, ui: { ...ctx.ui, setStatus(_key: string, text: string | undefined) { status = text; } } };
+  const ui = new NuncUi({ memory: { ...memory, read(ctx) { reads++; return memory.read(ctx); },
+    beginFreeze: () => true, endFreeze: () => true, noteForeignFailure: () => false },
+    context: { ...context, read() { assert.fail("footer cannot build an inspection layout"); } }, supported() {},
+  });
+  ui.attach(host);
+  const normal = status;
+  assert.match(normal ?? "", /🧠 0/);
+  assert.equal(reads, 1);
+  ui.noteDiagnostic("warning", "Model-scoped configuration note");
+  h.f.seed();
+  ui.paintFooter(host);
+  assert.equal(status, normal);
+  assert.equal(reads, 1, "ordinary history growth must not rebuild the memory projection just to paint");
+  assert.equal(ui.recentDiagnostics().length, 1);
 });
 
 test("model completion annotates physical candidates without reordering or hiding unknown budgets", async t => {

@@ -9,7 +9,8 @@ import { emptyMemory, renderMemory } from "../../src/engine/memory.js";
 import { EngineError } from "../../src/engine/validation.js";
 import type { HostSettingsBinding } from "../../src/pi/index.js";
 import { memoryTokens, messageTokens } from "../../src/engine/accounting.js";
-import { fauxAssistantMessage } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
+import { initTheme, ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { sourceRecords, answer } from "../engine/fixtures.js";
 import { assertOnlyCalibrationAppend, fixture, memoryPatch, surfacePort, preparedSurface } from "./fixtures.js";
 import { NuncUi } from "../../src/ui/index.js";
@@ -522,6 +523,65 @@ for (const warning of ["headroom", "runway"] as const) test(`native saves retain
   f.runtime.session.sessionManager.appendMessage({ role: "user", content: "Warning regressed", timestamp: 3 });
   await f.runtime.session.compact();
   assert.equal(diagnostics.filter(message => message.startsWith(prefix)).length, 2, "genuine recovery re-arms warning notification");
+});
+
+test("startup, native compaction, and live Role B switch reconcile one cross-window advisory", async t => {
+  initTheme();
+  const diagnostics: { level: string; message: string }[] = [];
+  const h = await preparedSurface(t, { config: { model: "acme-readiness/worker-272k" },
+    bus: bus => bus.on("nunc:diagnostic", value => diagnostics.push(value as typeof diagnostics[number])) });
+  const provider = fauxProvider({ api: "openai-completions", provider: "acme-readiness", models: [
+    { id: "main-1m", contextWindow: 1_000_000, maxTokens: 8192 },
+    { id: "worker-272k", contextWindow: 272_000, maxTokens: 8192 },
+    { id: "worker-1050k", contextWindow: 1_050_000, maxTokens: 8192 },
+  ] });
+  new ModelRegistry(h.f.modelRuntime).registerProvider(provider.provider);
+  const session = h.f.runtime.session;
+  await session.setModel(provider.getModel("main-1m")!);
+  diagnostics.length = 0;
+  let footer: string | undefined;
+  await session.bindExtensions({ mode: "tui", uiContext: { ...h.ctx().ui,
+    setStatus: (_key: string, text: string | undefined) => { footer = text; }, notify() {},
+  } });
+  const themed = (tone: "warning" | "dim", text: string) => h.ctx().ui.theme.fg(tone, text);
+  const headroom = () => diagnostics.filter(({ message }) => /^(?:Static extraction budget at trigger|Normal-trigger extraction estimate)/.test(message));
+  assert.equal(headroom().length, 1);
+  assert.equal(footer, themed("warning", "🧠 !0·cap"));
+  assert.equal(provider.state.callCount, 0);
+
+  const manager = session.sessionManager;
+  for (let i = 0; i < 4; i++) {
+    manager.appendMessage({ role: "user", content: `Work unit ${i}: ${"x".repeat(174_000)}`, timestamp: i });
+    manager.appendMessage({ ...answer({}, provider.getModel("main-1m")!), timestamp: i });
+  }
+  session.agent.state.messages = manager.buildSessionContext().messages;
+  provider.setResponses([() => fauxAssistantMessage(JSON.stringify({ add: [{ key: "goal", text: "Keep the active goal." },
+    { key: "evidence", text: "Preserve the verification receipt." }], remove: [], priority: ["goal", "evidence"], required: ["goal", "evidence"] }))]);
+  const saved = await session.compact();
+  assert.equal(h.f.events.at(-1)?.result.ok, true);
+  assert(saved.tokensBefore >= 200_000 && saved.tokensBefore < 201_000, String(saved.tokensBefore));
+  assert.equal(h.context().read(h.ctx()).lastMaintenance?.native, "saved");
+  assert.equal(footer, themed("warning", "🧠 !2·cap"));
+  assert.equal(headroom().length, 1, "static and measured evidence share the binding's episode");
+
+  await session.prompt("/nunc model acme-readiness/worker-1050k");
+  const plain = footer?.replace(/\x1b\[[0-9;]*m/g, "") ?? "";
+  assert.match(plain, /^🧠 2·\d+%$/);
+  assert.equal(footer, themed("dim", plain));
+  await session.prompt("/nunc details");
+  assert.match(diagnostics.at(-1)!.message, /Current warning: none/);
+  assert.match(diagnostics.at(-1)!.message, /warning: Static extraction budget at trigger/, "resolved advice remains in history");
+  assert.equal(session.model?.id, "main-1m");
+  assert.equal(provider.state.callCount, 1);
+  assert.equal(manager.getEntries().filter(entry => entry.type === "compaction").length, 1);
+
+  const before = diagnostics.length;
+  await session.prompt("/nunc model default");
+  assert.equal(diagnostics[before]?.level, "warning");
+  assert.match(diagnostics[before]!.message, /^Normal-trigger extraction estimate/, "the committed measurement applies again to the restored binding");
+  assert.equal(diagnostics.at(-1)?.level, "info");
+  assert.match(diagnostics.at(-1)!.message, /worker-272k.*configured/);
+  assert.equal(footer, themed("warning", "🧠 !2·cap"));
 });
 
 test("fallback carrier occupancy matches current layout and bound receipt", async t => {

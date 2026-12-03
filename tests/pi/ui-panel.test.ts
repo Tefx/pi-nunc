@@ -9,8 +9,7 @@ import { CombinedAutocompleteProvider, Editor, KeybindingsManager, TUI_KEYBINDIN
 import { createContextSurface } from "../../src/pi/context.js";
 import { engineConfig, resolveExtractionSelection } from "../../src/pi/config.js";
 import { NuncOverlay } from "../../src/ui/overlay.js";
-import { commandCompletions } from "../../src/ui/status.js";
-import { preparedSurface } from "./fixtures.js";
+import { memoryPatch, preparedSurface } from "./fixtures.js";
 
 test("short F7 Context viewport can scroll from the main model to the extraction error", async t => {
   initTheme();
@@ -35,21 +34,64 @@ test("short F7 Context viewport can scroll from the main model to the extraction
   assert.match(transcript, /acme\/missing/);
 });
 
+test("confirmed F7 edit clears a command failure without clearing active capacity advice", { timeout: 5000 }, async t => {
+  initTheme();
+  const { f, ctx, memory } = await preparedSurface(t, { config: { budget: { extraExtractionInputTokens: 28000 } } });
+  let status: string | undefined;
+  const opened = Promise.withResolvers<NuncOverlay>();
+  const saved = Promise.withResolvers<void>();
+  const closed = Promise.withResolvers<unknown>();
+  t.after(() => closed.resolve(null));
+  const session = f.runtime.session;
+  await session.bindExtensions({ mode: "tui", uiContext: { ...ctx().ui, notify() {},
+    setStatus(_key, text) { status = text?.replace(/\x1b\[[0-9;]*m/g, ""); },
+    custom: async factory => {
+      const component = factory({ terminal: { rows: 40, columns: 100 }, requestRender() {
+        if (status === "🧠 !1·cap") saved.resolve();
+      } } as TUI, ctx().ui.theme, new KeybindingsManager(TUI_KEYBINDINGS) as Parameters<typeof factory>[2], closed.resolve);
+      assert(component instanceof Object && "handleInput" in component);
+      opened.resolve(component as NuncOverlay);
+      return await closed.promise as never;
+    },
+  } });
+  const manager = session.sessionManager;
+  for (let i = 0; i < 3; i++) manager.appendMessage({ role: "user", content: `Work unit ${i} ${"x".repeat(3000)}`, timestamp: i });
+  session.agent.state.messages = manager.buildSessionContext().messages;
+  f.respond(memoryPatch);
+  await session.compact();
+  assert.equal(status, "🧠 !1·cap");
+  await session.prompt("/nunc invalid");
+  assert.equal(status, "🧠 !1");
+  const shortcut = f.runtime.services.resourceLoader.getExtensions().extensions.map(extension => extension.shortcuts.get("f7")).find(Boolean);
+  assert(shortcut);
+  const opening = shortcut.handler(ctx());
+  const overlay = await opened.promise;
+  t.after(() => overlay.dispose());
+  overlay.handleInput("\r");
+  overlay.handleInput(" Edited in F7.");
+  overlay.handleInput("\r");
+  await saved.promise;
+  assert.equal(overlay.layerName, "browse");
+  assert.match(memory().read(ctx()).memory.slots[0]!.text, /Edited in F7/);
+  assert.equal(status, "🧠 !1·cap");
+  overlay.handleInput("\x1b");
+  await opening;
+  assert.equal(status, "🧠 !1·cap");
+  assert.equal(f.faux.state.callCount, 1, "this edit has no eligible tool cleanup request");
+});
+
 test("Pi 1.7 editor shows the below-trigger cue at 64 columns and Tab accepts it", { timeout: 5000 }, async t => {
-  const { f, ctx } = await preparedSurface(t);
-  const small = f.faux.getModel("small");
-  assert(small);
-  const candidate = { ...small, name: "Model with a long display name that the selector cannot show in full" };
-  const selector = `${candidate.provider}/${candidate.id}`;
+  const selector = "nunc-pi-fixture/small";
+  const { f, ctx } = await preparedSurface(t, { config: { models: [selector], budget: { extraExtractionInputTokens: 15000 } } });
+  const command = f.runtime.services.resourceLoader.getExtensions().extensions.map(extension => extension.commands.get("nunc")).find(Boolean);
+  assert(command?.getArgumentCompletions);
   const menu = Promise.withResolvers<void>();
   const plain = (text: string) => text;
   const editor = new Editor({ terminal: { rows: 24, columns: 64 }, requestRender() {
     if (editor.isShowingAutocomplete()) menu.resolve();
   } } as TUI, { borderColor: plain, selectList: { selectedPrefix: plain, selectedText: plain, description: plain, scrollInfo: plain, noMatch: plain } });
   editor.onSubmit = () => assert.fail("Tab must not submit the command");
-  editor.setAutocompleteProvider(new CombinedAutocompleteProvider([{ name: "nunc", getArgumentCompletions: prefix =>
-    commandCompletions(prefix, [candidate], { ctx: ctx(), config: { models: [selector] }, staticTriggerBaseline: 55000 }),
-  }], ctx().cwd));
+  editor.setAutocompleteProvider(new CombinedAutocompleteProvider([{ name: "nunc", getArgumentCompletions: command.getArgumentCompletions }], ctx().cwd));
   for (const key of "/nunc model ") editor.handleInput(key);
   await menu.promise;
   assert.match(editor.render(64).join("\n"), /below trigger · /);

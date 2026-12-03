@@ -24,8 +24,10 @@ Compaction:    F | M | B | K   -->   updated M + retained K
 
 - **`/nunc` or `F7`:** Opens the Nunc overlay in TUI mode (`Slots` tab to search, preview, edit, or delete memory slots; `Context` tab to inspect the live `F / M / R` layout, token budgets, and last maintenance record). In non-TUI modes, `/nunc` prints the full text report.
 - **`/nunc details`:** Prints the text report (slot occupancy, budgets, last main/maintenance status, and recent diagnostics) without calling a model.
-- **`/nunc model [<selector> | default]`:** With no argument, show the effective maintenance model, thinking, and source. A selector sets a session-only override; `default` clears it and returns to configuration or the session default. Press Tab after `/nunc model ` to browse presets from `nunc.models`. Neither the command nor its presets switch the main model.
-- **Footer indicator:** Shows slot count and memory-target occupancy (`🧠 8·42%`, `🧠 0` when empty, `🧠 ↻8` during maintenance/save, `🧠 !8` on warnings, `🧠 ×` on invalid config).
+- **`/nunc model [<selector> | default]`:** With no argument, show the effective maintenance model, thinking, source, and any static headroom advisory. A selector sets a session-only override; `default` clears it if the configured or inherited route resolves. On stock Pi 1.7.0, typing `/nunc model ` opens suggestions; Tab accepts the highlighted item. Neither the command nor its presets switch the main model.
+- **Footer indicator:** Shows slot count and memory-target occupancy (`🧠 8·42%`, `🧠 0` when empty, `🧠 ↻8` during maintenance/save, `🧠 !8·roll` for a mechanical roll, `🧠 !8` for an operational warning, `🧠 !8·cap` for capacity advice, `🧠 ×` when unavailable).
+
+Nunc checks extraction-route readiness and normal-trigger headroom at startup. A smaller extraction window can warn even before the first turn without blocking fitting main requests or an early `/compact`. Switching to a fitting extraction route can clear the advisory immediately, without another compaction; unrelated runway advice stays active while its evidence still applies. `/nunc details` separates the current warning from diagnostic history. Pi still owns compaction scheduling and recovery: Nunc does not schedule background compaction, rewrite `settings.json`, or reject main requests with `CAPACITY` merely because the extraction window is smaller.
 
 ### Optional Model Tools (`--nunc-memory-tools`)
 

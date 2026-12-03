@@ -8,7 +8,7 @@ import { project } from "../../src/pi/projection.js";
 import { outputFloor, messageTokens, requestTokens, textTokens } from "../../src/engine/accounting.js";
 import { Admission, type AdmissionObservation } from "../../src/pi/admission.js";
 import { Type } from "typebox";
-import { createEventBus, ModelRuntime, ModelRegistry, type ExtensionAPI, type ExtensionContext, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { createEventBus, initTheme, ModelRuntime, ModelRegistry, type ExtensionAPI, type ExtensionContext, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { clearSessionModelOverride, contextSurface, setSessionModelOverride } from "pi-nunc/pi";
 import { buildContextNodes } from "../../src/ui/context-tree.js";
 import { engineConfig } from "../../src/pi/config.js";
@@ -157,16 +157,30 @@ test("later context hooks may add or drop their own messages; independent raw ca
   assert(admissions.some(a => a.kind === "main" && a.outcome === "delegate"));
 });
 
-test("later context that exceeds the actual main budget is rejected with zero provider calls", async t => {
-  const f = await fixture({ config: { budget: { inputLimit: 50000 } }, extras: [{ name: "oversize", factory(pi) {
-    pi.on("context", event => ({ messages: [...event.messages, { role: "user", content: "n".repeat(320000), timestamp: 3 }] }));
-  } }] });
-  t.after(() => f.close());
+test("an actual main-budget rejection overrides capacity advice until a fitting main request delegates", async t => {
+  initTheme();
+  let oversize = true;
+  let footer: string | undefined;
+  const { f, ctx, admissions } = await preparedSurface(t, { config: { budget: { inputLimit: 50000, extraExtractionInputTokens: 28000 } },
+    extras: [{ name: "oversize", factory(pi) {
+      pi.on("context", event => oversize ? { messages: [...event.messages, { role: "user", content: "n".repeat(320000), timestamp: 3 }] } : undefined);
+    } }] });
+  await f.runtime.session.bindExtensions({ mode: "tui", uiContext: { ...ctx().ui, notify() {},
+    setStatus(_key, text) { footer = text?.replace(/\x1b\[[0-9;]*m/g, ""); },
+  } });
+  assert.equal(footer, "🧠 !0·cap");
   await f.runtime.session.prompt("Stay within the current model");
   const last = f.runtime.session.messages.at(-1);
   assert.equal(f.faux.state.callCount, 0);
   assert(last?.role === "assistant"); assert.equal(last.stopReason, "error");
   assert.match(last.errorMessage ?? "", /exceeds main input limit/);
+  assert.equal(footer, "🧠 !0");
+
+  oversize = false;
+  await f.runtime.session.prompt("Proceed with fitting input");
+  assert.equal(f.faux.state.callCount, 1);
+  assert(admissions.some(row => row.kind === "main" && row.outcome === "delegate"));
+  assert.equal(footer, "🧠 !0·cap", "Role B planning advice did not reject the main request and survives recovery");
 });
 
 test("applicable usage anchors main admission, but changing the effective system prefix invalidates it", async t => {

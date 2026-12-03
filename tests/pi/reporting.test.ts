@@ -10,7 +10,7 @@ import { engineConfig, resolveExtractionSelection } from "../../src/pi/config.js
 import { budgetLines, capLabel, COMMAND_USAGE, detailsLines, DIAGNOSTIC_LIMIT, maintenanceLines, quantity } from "../../src/ui/status.js";
 import { NuncUi } from "../../src/ui/index.js";
 import { buildContextNodes } from "../../src/ui/context-tree.js";
-import { bindHostSettings } from "pi-nunc/pi";
+import { bindHostSettings, type HostSettingsBinding } from "pi-nunc/pi";
 import { answer, assistant, input, model, tool, user } from "../engine/fixtures.js";
 import { fauxAssistantMessage, fauxProvider, type Model, type Provider } from "@earendil-works/pi-ai";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
@@ -112,10 +112,44 @@ test("model override supersedes broken settings, rejects invalid switches, and r
   } finally { registry.registerProvider(f.faux.provider); }
   await prompt("model default");
   assert.equal(reports.at(-1)?.level, "warning");
-  assert.equal(context().read(ctx()).current.extractionSource, "config");
-  assert.match(context().read(ctx()).current.extractionError ?? "", /Invalid nunc\.model/);
+  assert.match(reports.at(-1)!.message, /Invalid nunc\.model/);
+  assert.deepEqual(context().read(ctx()).current, selected, "a failed reset must not remove a working override");
   assert.deepEqual(await snapshot(), before);
   assert.equal(f.calls.length, 0);
+});
+
+test("model and details inspection leave history and episode deduplication untouched, including report errors", async t => {
+  const reports: { level: string; message: string }[] = [];
+  const { f, pi } = await preparedSurface(t, { config: { budget: { extraExtractionInputTokens: 28000 } },
+    bus: bus => bus.on("nunc:diagnostic", value => reports.push(value as typeof reports[number])) });
+  let blockImages = false;
+  const binding: HostSettingsBinding = install => install({ readSettings: () => ({ blockImages, compaction: f.settings.getCompactionSettings() }) });
+  pi().events.emit("nunc:host-settings", binding);
+  const inspect = async (command: string) => {
+    await f.runtime.session.prompt(`/nunc ${command}`);
+    return reports.at(-1)!;
+  };
+  const original = await inspect("details");
+  assert.match(original.message, /Current warning: Static extraction budget at trigger/);
+  const model = await inspect("model");
+  assert.equal(model.level, "info");
+  assert.match(model.message, /Static extraction budget at trigger/);
+  assert.deepEqual(await inspect("details"), original);
+
+  blockImages = true;
+  const failure = await inspect("details");
+  assert.equal(failure.level, "warning");
+  assert.match(failure.message, /Image-blocking conversion is unsupported/);
+  blockImages = false;
+  await writeFile(f.configFile, JSON.stringify({ ...f.config, budget: {} }));
+  assert.doesNotMatch((await inspect("model")).message, /Static extraction budget at trigger/);
+  assert.match((await inspect("details")).message, /Current warning: none/);
+  await writeFile(f.configFile, JSON.stringify(f.config));
+  assert.deepEqual(await inspect("details"), original);
+
+  await inspect("model session");
+  assert.equal(reports.filter(({ level, message }) => level === "warning" && message.startsWith("Static extraction budget at trigger")).length, 1);
+  assert.equal(f.faux.state.callCount, 0);
 });
 
 test("details keeps main budget intact on extraction failure and explains unavailable reserve advice", async t => {
@@ -364,6 +398,8 @@ test("diagnostic ring stays bounded and recover clears only the current warning"
   });
   ui.noteDiagnostic("warning", "KEEP_WARNING");
   for (let i = 0; i < DIAGNOSTIC_LIMIT; i++) ui.noteDiagnostic("warning", `w${i}`);
+  assert.equal(ui.currentWarning(), undefined, "history alone must not create a current warning");
+  ui.setTransientWarning(`w${DIAGNOSTIC_LIMIT - 1}`);
   assert.equal(ui.recentDiagnostics().length, DIAGNOSTIC_LIMIT);
   assert.equal(ui.recentDiagnostics().some(note => note.message === "KEEP_WARNING"), false);
   assert.equal(ui.currentWarning(), `w${DIAGNOSTIC_LIMIT - 1}`);
@@ -649,5 +685,9 @@ test("narrow candidate runway is separate from sufficient normal extraction head
   prepare();
   await h.f.runtime.session.compact();
   assert.equal(runway().length, 2);
+  await h.f.runtime.session.prompt("/nunc model nunc-pi-fixture/small");
+  assert.equal(runway().length, 2, "changing Role B must not re-arm a Role A runway episode");
+  await h.f.runtime.session.prompt("/nunc details");
+  assert.match(notes.at(-1)!, /Current warning: Candidate post-compaction growth runway/);
 });
 

@@ -7,7 +7,7 @@ import { getCurrentSystemPrompt } from "@earendil-works/pi-ai";
 import { parseConfig, parseNuncSettings, engineConfig, loadSettingsManager, readConfig, resolveMemoryTools, resolveToolResultCleanup, validateNuncSettings } from "../../src/pi/config.js";
 import { model, user, assistant, tool } from "../engine/fixtures.js";
 import { clearSessionModelOverride, extractionBudget, getSessionModelOverride, mergeSettingsConfig, parseModelSelector,
-  resolveExtractionModel, resolveExtractionSelection, setSessionModelOverride } from "../../src/pi/index.js";
+  resolveExtractionModel, resolveExtractionSelection, setSessionModelOverride, type HostSettingsBinding } from "../../src/pi/index.js";
 import { chooseCut, inputLimit, memoryPlan } from "../../src/engine/accounting.js";
 import { legalCuts, validateConfig } from "../../src/engine/validation.js";
 import { fixture, memoryPatch, preparedSurface } from "./fixtures.js";
@@ -434,6 +434,35 @@ test("loaded /nunc command completes details by argument prefix without side eff
   }
   assert.equal(f.faux.state.callCount, 0);
   assert.deepEqual(f.runtime.session.sessionManager.getEntries(), entries);
+});
+
+test("host settings bound before startup are first read at startup and live rebind reconciles health", async t => {
+  let reads = 0;
+  let readsBeforeStart: number | undefined;
+  const notes: string[] = [];
+  const source = (model: string): HostSettingsBinding => install => install({ readSettings() {
+    reads++;
+    return { blockImages: false, compaction: { enabled: false, reserveTokens: 36000, keepRecentTokens: 1 }, nunc: { model } };
+  } });
+  const h = await preparedSurface(t, { configFlag: false, diskSettings: true,
+    bus: bus => bus.on("nunc:diagnostic", value => notes.push((value as { message: string }).message)),
+    extras: [{ name: "bind-before-start", factory(pi) {
+      pi.events.emit("nunc:host-settings", source("acme/missing"));
+      readsBeforeStart = reads;
+    } }],
+  });
+  const faults = () => notes.filter(note => note === "Unknown extraction model: acme/missing");
+  assert.equal(readsBeforeStart, 0);
+  assert(reads > 0);
+  assert.equal(faults().length, 1);
+  h.pi().events.emit("nunc:host-settings", source("acme/missing"));
+  assert.equal(faults().length, 1);
+  h.pi().events.emit("nunc:host-settings", source("session"));
+  await h.f.runtime.session.prompt("/nunc details");
+  assert.match(notes.at(-1)!, /Current warning: none/);
+  h.pi().events.emit("nunc:host-settings", source("acme/missing"));
+  assert.equal(faults().length, 2);
+  assert.equal(h.f.faux.state.callCount, 0);
 });
 
 test("stock CLI-style public settings files work without an SDK callback and remain read-only", async t => {
