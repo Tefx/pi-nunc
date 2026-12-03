@@ -19935,7 +19935,7 @@ phases:
       - Source overlay-contract test suite: 38 passed, 0 failed, 0 skipped.'
   - id: nunc-readiness-and-capacity-warnings.gate
     name: Phase FULL acceptance gate
-    status: claimed
+    status: pending
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Execute terminal FULL phase acceptance gate for nunc-readiness-and-capacity-warnings\
       \ against HEAD 181c781c3766089ec7c846ee3b76b0879d4f2976..HEAD:\n  (1) Verify\
@@ -19991,8 +19991,6 @@ phases:
     - nunc-readiness-and-capacity-warnings.runtime-and-ci-verification
     - nunc-readiness-and-capacity-warnings.tui-surface-audit
     agent: gate-reviewer
-    claimed_by: gate-reviewer
-    claimed_at: '2026-12-03T20:36:35.156965Z'
   - id: nunc-readiness-and-capacity-warnings.tui-and-overlay-remediation
     name: Short-height overlay layout, projection advisory parity, sync failure state,
       and warning deduplication
