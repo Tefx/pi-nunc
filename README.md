@@ -59,7 +59,7 @@ pi install npm:pi-nunc
 Alternatively, add the versioned package to `~/.pi/agent/settings.json` (merge it into any existing `packages` list):
 
 ```json
-{"packages": ["npm:pi-nunc@^0.4.0"]}
+{"packages": ["npm:pi-nunc@^0.5.0"]}
 ```
 
 ### From Source
