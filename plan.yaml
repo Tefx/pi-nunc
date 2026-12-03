@@ -19815,7 +19815,7 @@ phases:
     - src/ui/status.ts
     - src/ui/overlay.ts
     depends_on:
-    - nunc-readiness-and-capacity-warnings.tui-and-overlay-remediation
+    - nunc-readiness-and-capacity-warnings.overlay-hidden-search-fix
     agent: integration-verifier
   - id: nunc-readiness-and-capacity-warnings.tui-surface-audit
     name: TUI footer, overlay narrow-width layout, and completion surface audit
@@ -19860,7 +19860,7 @@ phases:
     - src/ui/index.ts
     - docs/UI.md
     depends_on:
-    - nunc-readiness-and-capacity-warnings.tui-and-overlay-remediation
+    - nunc-readiness-and-capacity-warnings.overlay-hidden-search-fix
     agent: uiux-auditor
   - id: nunc-readiness-and-capacity-warnings.gate
     name: Phase FULL acceptance gate
@@ -20045,3 +20045,63 @@ phases:
       and /nunc details without latching transientWarning; Unavailable status on inspector
       read/sync failure + clean recovery; single-copy post-commit warning per frame;
       clean English docs/UI.md parity.'
+  - id: nunc-readiness-and-capacity-warnings.overlay-hidden-search-fix
+    name: Close compact browse hidden search input and invisible filter regression
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ contract-and-simplicity]\n\nDeliver:\n- [TUI-DELTA-01] Hidden search input\
+      \ & filter consistency in compact browse (src/ui/overlay.ts): When compact browse\
+      \ omits the search input row (such as short terminal heights 90x5/90x7/90x8/90x9\
+      \ or error-banner compact row budgets), prevent invisible active filtering from\
+      \ hiding slots or context items:\n  (1) Suspend hidden search input and hidden\
+      \ filtering while the search input is not rendered (or disclose the active filter\
+      \ and clear action while preserving the status cue, exit/cancel hint, and >=\
+      \ 1 preview row at 90x8/90x9).\n  (2) Ensure typing unmatched text at compact\
+      \ heights (such as 90x9) never silently filters out items behind a hidden search\
+      \ bar, and resizing down from normal height (90x24) with an active query to\
+      \ compact height (90x9) and back never strands users with invisible active filtering.\n\
+      - [Tests] tests/pi/overlay-contract.test.ts: Add a discriminating regression\
+      \ covering typing unmatched text in compact browse at 90x9 and resizing between\
+      \ 90x24 and 90x9 with an active search filter, while keeping existing short-height\
+      \ layout, status, exit/cancel hint, and preview-row invariants passing.\n\n\
+      Implementation Notes (Non-Binding):\n- Keep the search-visibility predicate\
+      \ single-sourced between renderBrowse, handleBrowse, and list filtering so layout\
+      \ and input/filter semantics cannot diverge.\n- Preserve existing TUI-01..TUI-04\
+      \ guarantees (row-budget cap at 90x5, state cue at 90x7, >= 1 preview row at\
+      \ 90x8/90x9, projection advisory parity, Unavailable sync state, and single-copy\
+      \ warning frames).\n\nBoundary:\n- Owner: frontend-engineer; repository changes\
+      \ strictly scoped to src/ui/overlay.ts and tests/pi/overlay-contract.test.ts.\n\
+      - scope.allowed_paths: [\"src/ui/overlay.ts\", \"tests/pi/overlay-contract.test.ts\"\
+      ]\n- scope.blocked_paths: [\"plan.yaml\", \"package.json\", \"tsconfig.json\"\
+      ]\n\nAdmit:\n- Clean TypeScript build and all 3 compiled test suites pass via\
+      \ the verification command with zero failures or skips.\n- TUI-DELTA-01 is closed\
+      \ with discriminating regressions in tests/pi/overlay-contract.test.ts.\n\n\
+      Recovery:\n- Fix regressions within allowed_paths in the step worktree; stop\
+      \ and report if an upstream contract contradiction blocks closure."
+    verification: env -u NODE_OPTIONS npm run build && env -u NODE_OPTIONS node --test
+      dist/tests/pi/overlay-contract.test.js dist/tests/pi/overlay.test.js dist/tests/pi/ui-panel.test.js
+    evidence_template: 'Artifact:
+
+      - Commit: <sha>
+
+      - Modified files: <list>
+
+
+      Verification:
+
+      - Command: env -u NODE_OPTIONS npm run build && env -u NODE_OPTIONS node --test
+      dist/tests/pi/overlay-contract.test.js dist/tests/pi/overlay.test.js dist/tests/pi/ui-panel.test.js
+
+      - Result: <pass/fail counts>
+
+
+      Spec link:
+
+      - TUI-DELTA-01 remediation (compact browse hidden-search input/filter closure
+      at 90x5/90x7/90x8/90x9 and 90x24<->90x9 resize)'
+    refs:
+    - src/ui/overlay.ts
+    - tests/pi/overlay-contract.test.ts
+    depends_on:
+    - nunc-readiness-and-capacity-warnings.tui-and-overlay-remediation
+    agent: frontend-engineer
