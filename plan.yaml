@@ -20205,7 +20205,7 @@ phases:
       restoration on resize back to normal height.'
   - id: nunc-readiness-and-capacity-warnings.gate-remediation
     name: Eliminate structuredClone from parseConfig and hot footer health paint paths
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ contract-and-simplicity]\n\nDeliver:\n- [GATE-S2-HOT-PAINT-MODEL-CLONE] Eliminate\
       \ structuredClone from hot footer paints and read-only health/config inspection\
@@ -20271,6 +20271,32 @@ phases:
     agent: software-engineer
     claimed_by: software-engineer
     claimed_at: '2026-12-03T20:51:32.778668Z'
+    done_at: '2026-12-03T20:56:32.113316+00:00'
+    evidence: 'Artifact:
+
+      - Commit: a4586d82721690919cfa9f71c21806e19f442f54 (fast-forwarded to main;
+      worktree removed)
+
+      - Modified files: src/pi/config.ts, src/pi/context.ts, src/index.ts, tests/pi/footer.test.ts,
+      tests/pi/context-view.test.ts
+
+
+      Verification:
+
+      - Command: env -u NODE_OPTIONS npm run build && env -u NODE_OPTIONS node --test
+      dist/tests/pi/footer.test.js dist/tests/pi/context-view.test.js dist/tests/pi/lifecycle.test.js
+      dist/tests/pi/reporting.test.js dist/tests/pi/config.test.js
+
+      - Result: 160/160 passed (0 failed, 0 skipped).
+
+
+      Spec link:
+
+      - GATE-S2-HOT-PAINT-MODEL-CLONE remediation: eliminated structuredClone from
+      parseConfig (plain validated section copies) and from read-only describeExtraction/readHealth/paintFooter
+      via cloneModel=false and shared readPlanning(ctx), preserving cloneModel=true
+      isolation for maintenance freeze and verified with globalThis.structuredClone
+      spy regressions.'
   - id: nunc-readiness-and-capacity-warnings.gate-reverification
     name: Post-remediation CI, hot-paint structuredClone, and phase diff hygiene verification
     status: pending
