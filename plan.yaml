@@ -20047,7 +20047,7 @@ phases:
       clean English docs/UI.md parity.'
   - id: nunc-readiness-and-capacity-warnings.overlay-hidden-search-fix
     name: Close compact browse hidden search input and invisible filter regression
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ contract-and-simplicity]\n\nDeliver:\n- [TUI-DELTA-01] Hidden search input\
       \ & filter consistency in compact browse (src/ui/overlay.ts): When compact browse\
@@ -20107,3 +20107,27 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-03T20:27:27.993200Z'
+    done_at: '2026-12-03T20:30:36.775759+00:00'
+    evidence: 'Artifact:
+
+      - Commit: 739e15ab452ba6930341ef26531ff4b76846e372 (fast-forwarded to main;
+      worktree removed)
+
+      - Modified files: src/ui/overlay.ts, tests/pi/overlay-contract.test.ts
+
+
+      Verification:
+
+      - Command: env -u NODE_OPTIONS npm run build && env -u NODE_OPTIONS node --test
+      dist/tests/pi/overlay-contract.test.js dist/tests/pi/overlay.test.js dist/tests/pi/ui-panel.test.js
+
+      - Result: 79/79 passed (0 failed, 0 skipped).
+
+
+      Spec link:
+
+      - TUI-DELTA-01 remediation: single-sourced searchVisible across renderBrowse,
+      handleBrowse, slotItems/contextItems, and emptyLine so compact heights (90x5/90x7/90x8/90x9)
+      and compact error banners suspend hidden search input and hidden filtering while
+      preserving status, exit/cancel hints, >=1 preview row at 90x8/90x9, and filter
+      restoration on resize back to normal height.'
