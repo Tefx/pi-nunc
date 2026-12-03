@@ -1,12 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { ModelRegistry, SettingsManager, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { emptyMemory, maintain } from "../../src/engine/index.js";
 import { inputLimit, mainAdmissionLimit } from "../../src/engine/accounting.js";
 import { createContextSurface, unknownBudget } from "../../src/pi/context.js";
 import { engineConfig, resolveExtractionSelection } from "../../src/pi/config.js";
-import { budgetLines, capLabel, detailsLines, DIAGNOSTIC_LIMIT, maintenanceLines, quantity } from "../../src/ui/status.js";
+import { budgetLines, capLabel, COMMAND_USAGE, detailsLines, DIAGNOSTIC_LIMIT, maintenanceLines, quantity } from "../../src/ui/status.js";
 import { NuncUi } from "../../src/ui/index.js";
 import { buildContextNodes } from "../../src/ui/context-tree.js";
 import { bindHostSettings } from "pi-nunc/pi";
@@ -40,9 +41,9 @@ test("non-TUI bare /nunc equals /nunc details from ContextSurface; status is unk
   assert.equal(view.current.budget.extractionOutputCapKnown, false);
   assert.equal(view.current.budget.extractionOutputAuto, true);
   await f.runtime.session.prompt("/nunc status");
-  assert.equal(reports.at(-1), "Usage: /nunc [details | compact-for <provider/model-id>]");
+  assert.equal(reports.at(-1), COMMAND_USAGE);
   await f.runtime.session.prompt("/nunc unknown");
-  assert.equal(reports.at(-1), "Usage: /nunc [details | compact-for <provider/model-id>]");
+  assert.equal(reports.at(-1), COMMAND_USAGE);
   assert.equal(f.faux.state.callCount, 0);
   assert.deepEqual(f.runtime.session.sessionManager.getEntries(), entries);
 
@@ -67,6 +68,56 @@ test("non-TUI bare /nunc equals /nunc details from ContextSurface; status is unk
   assert.equal(reports.length, beforeReports + 2);
 });
 
+test("model override supersedes broken settings, rejects invalid switches, and resets without disk writes", async t => {
+  const reports: { level: string; message: string }[] = [];
+  const { f, context, ctx } = await preparedSurface(t, { configFlag: false, diskSettings: true,
+    globalSettings: { nunc: { model: "session:fast" } },
+    bus: bus => bus.on("nunc:diagnostic", value => reports.push(value as typeof reports[number])) });
+  f.seed();
+  const manager = f.runtime.session.sessionManager;
+  const files = [manager.getSessionFile()!, f.configFile, join(f.agentDir, "settings.json")];
+  const snapshot = () => Promise.all(files.map(file => readFile(file, "utf8")));
+  const before = await snapshot();
+  const prompt = (args: string) => f.runtime.session.prompt(`/nunc ${args}`);
+  await prompt("details");
+  const initialDetails = reports.at(-1)?.message;
+  await prompt("model");
+  assert.equal(reports.at(-1)?.level, "warning");
+  assert.match(reports.at(-1)!.message, /unresolved.*configured.*Extraction unavailable: Invalid nunc\.model/);
+  await prompt("details");
+  assert.equal(reports.at(-1)?.message, initialDetails, "warning inspection must not change the diagnostics ring");
+  await prompt("model nunc-pi-fixture / large:low");
+  assert.deepEqual(reports.at(-1), { level: "info", message: "Maintenance execution model: nunc-pi-fixture/large; thinking: low (session override)" });
+  const selected = context().read(ctx()).current;
+  assert.equal(selected.extractionSource, "override");
+  assert.equal(selected.extractionSelector, "nunc-pi-fixture/large:low");
+  assert.equal(selected.extractionError, undefined);
+  for (const [args, error] of [
+    ["model acme/missing", /Unknown extraction model/],
+    ["model nunc-pi-fixture/small:high", /thinking high is unsupported/],
+    ["model session extra", /Invalid model selector/],
+    ["model default extra", /Invalid model selector/],
+    ["model nunc-pi-fixture / lar ge:low", /Invalid model selector/],
+  ] as const) {
+    await prompt(args);
+    assert.match(reports.at(-1)!.message, error);
+    assert.deepEqual(context().read(ctx()).current, selected);
+  }
+  const registry = ctx().modelRegistry;
+  registry.unregisterProvider("nunc-pi-fixture");
+  try {
+    await prompt("model session:medium");
+    assert.match(reports.at(-1)!.message, /Provider unavailable: nunc-pi-fixture/);
+    assert.deepEqual(context().read(ctx()).current, selected, "post-resolution admission rejection must preserve the previous override");
+  } finally { registry.registerProvider(f.faux.provider); }
+  await prompt("model default");
+  assert.equal(reports.at(-1)?.level, "warning");
+  assert.equal(context().read(ctx()).current.extractionSource, "config");
+  assert.match(context().read(ctx()).current.extractionError ?? "", /Invalid nunc\.model/);
+  assert.deepEqual(await snapshot(), before);
+  assert.equal(f.calls.length, 0);
+});
+
 test("details keeps main budget intact on extraction failure and explains unavailable reserve advice", async t => {
   const h = await preparedSurface(t);
   const ctx = h.ctx();
@@ -77,7 +128,8 @@ test("details keeps main budget intact on extraction failure and explains unavai
   const active = [user("old", "Read source"), assistant("call", [{ type: "toolCall", id: "x", name: "read", arguments: {} }]),
     tool("body", "x", "x".repeat(50000)), user("latest", "Continue")];
   const extraction = { model: execution, budget: { ...sample.config.extraction, outputTokens: 2000 },
-    thinking: undefined, inherited: true, configuredModel: `${execution.provider}/${execution.id}`, configuredThinking: undefined };
+    thinking: undefined, inherited: true, source: "config" as const, selector: `${execution.provider}/${execution.id}`,
+    configuredModel: `${execution.provider}/${execution.id}`, configuredThinking: undefined };
   const surface = createContextSurface({ pi: h.pi(), memory: h.memory(), fixed: () => sample.fixed,
     config: () => sample.config, extraction: () => extraction });
   const current = surface.read(ctx).current;
@@ -94,7 +146,7 @@ test("details keeps main budget intact on extraction failure and explains unavai
   // Even an invalid legacy extraction budget cannot veto main planning.
   const broken = createContextSurface({ pi: h.pi(), memory: h.memory(), fixed: () => sample.fixed,
     config: () => ({ ...sample.config, extraction: { ...sample.config.extraction, outputTokens: main.maxTokens + 1 } }),
-    extraction: context => resolveExtractionSelection({ extraction: { model: "acme/missing" } }, context) }).read(ctx).current;
+    extraction: context => resolveExtractionSelection({ model: "acme/missing" }, context) }).read(ctx).current;
   assert.equal(broken.extractionModel, undefined);
   assert.equal(broken.budget.extractionInputLimit, null);
   const mainBudget = ({ modelWindow, effectiveTrigger, mainBeforeTokens, plannedInputLimit, mainAdmissionLimit, memoryLimit }: typeof current.budget) =>
@@ -111,12 +163,14 @@ test("details keeps main budget intact on extraction failure and explains unavai
 });
 
 for (const [name, routing, diagnostic] of [
-  ["malformed model", { model: "extract" }, /Invalid extraction\.model/],
+  ["malformed model", { model: "extract" }, /Invalid nunc\.model/],
   ["unknown model", { model: "acme/missing" }, /Unknown extraction model: acme\/missing/],
-  ["malformed host thinking", { model: "acme/extract", thinking: "fast" }, /Invalid extraction\.thinking/],
-  ["unsupported thinking", { model: "acme/extract", thinking: "high" }, /thinking high is unsupported/],
+  ["malformed host model", { model: "session:fast" }, /Invalid nunc\.model/],
+  ["malformed host presets", { model: "acme/extract", models: ["invalid"] }, /Invalid nunc\.models\[0\]/],
+  ["invalid thinking suffix", { model: "acme/extract:fast" }, /Invalid thinking level "fast"/],
+  ["unsupported thinking", { model: "acme/extract:high" }, /thinking high is unsupported/],
 ] as const) test(`live main projection, memory tools and details survive ${name}`, async t => {
-  const fromHost = name === "malformed host thinking";
+  const fromHost = name.startsWith("malformed host");
   const reports: string[] = [];
   const h = await preparedSurface(t, { configFlag: !fromHost, flagValues: [["nunc-memory-tools", "true"]],
     bus: bus => bus.on("nunc:diagnostic", value => reports.push((value as { message: string }).message)) });
@@ -125,9 +179,9 @@ for (const [name, routing, diagnostic] of [
   const provider = fauxProvider({ provider: "acme", api: "openai-completions", models: [{ id: "extract", contextWindow: 48000, maxTokens: 4096 }] });
   registry.registerProvider(provider.provider);
   if (fromHost) {
-    const settings = { compaction: f.settings.getCompactionSettings(), nunc: { extraction: routing, memoryTools: true } };
+    const settings = { compaction: f.settings.getCompactionSettings(), nunc: { ...routing, memoryTools: true } };
     bindHostSettings(h.pi().events, SettingsManager.inMemory(settings));
-  } else await writeFile(f.configFile, JSON.stringify({ ...f.config, extraction: routing }));
+  } else await writeFile(f.configFile, JSON.stringify({ ...f.config, ...routing }));
   f.seed();
   const ctx = { ...h.ctx(), tools: [], executeTool: async () => { throw new Error("Unexpected nested tool call"); } };
   const read = f.runtime.session.getToolDefinition("nunc_memory_read");
@@ -147,7 +201,7 @@ for (const [name, routing, diagnostic] of [
   assert.match(JSON.stringify(f.calls[0]!.messages), /Save the main-turn constraint/);
   assert.equal(h.context().read(h.ctx()).lastMain?.layout.memory?.slots[0]?.text, "Save the main-turn constraint.");
   assert.equal(h.admissions.findLast(o => o.kind === "main")?.outcome, "delegate");
-  if (routing.model === "acme/extract") assert.notEqual(registry.getRegisteredNativeProvider("acme"), provider.provider);
+  if (routing.model.startsWith("acme/extract") && name !== "invalid thinking suffix") assert.notEqual(registry.getRegisteredNativeProvider("acme"), provider.provider);
   const before = f.runtime.session.sessionManager.getEntries();
   await assert.rejects(f.runtime.session.compact(), /cancel/i);
   assert.equal(f.calls.length, 1, "bad extraction never generates on Role A");
@@ -170,7 +224,7 @@ for (const [name, routing, diagnostic] of [
 
 for (const failure of ["selection", "media"] as const) test(`details and F7 retain Role C after Role B ${failure} preflight failure`, async t => {
   const reports: string[] = [];
-  const { f, ctx, context } = await preparedSurface(t, { config: { extraction: { model: "acme/extract" } },
+  const { f, ctx, context } = await preparedSurface(t, { config: { model: "acme/extract" },
     bus: bus => bus.on("nunc:diagnostic", value => reports.push((value as { message: string }).message)) });
   const extraction = fauxProvider({ provider: "acme", api: "openai-completions",
     models: [{ id: "extract", contextWindow: 48000, maxTokens: 8192, input: ["text"] }] });
@@ -290,13 +344,13 @@ test("complete reports do not enter diagnostic history or echo themselves", asyn
   } }] });
   t.after(() => f.close());
   await f.runtime.session.prompt("/nunc status");
-  assert.equal(reports.at(-1), "Usage: /nunc [details | compact-for <provider/model-id>]");
+  assert.equal(reports.at(-1), COMMAND_USAGE);
   const entries = f.runtime.session.sessionManager.getEntries();
   const calls = f.faux.state.callCount;
   for (let i = 0; i < DIAGNOSTIC_LIMIT + 5; i++) await f.runtime.session.prompt("/nunc details");
   const last = reports.at(-1)!;
-  assert.match(last, /Current warning: Usage: \/nunc \[details \| compact-for <provider\/model-id>\]/);
-  assert.match(last, /warning: Usage: \/nunc \[details \| compact-for <provider\/model-id>\]/);
+  assert(last.includes(`Current warning: ${COMMAND_USAGE}`));
+  assert(last.includes(`warning: ${COMMAND_USAGE}`));
   assert.equal((last.match(/Current budgets/g) ?? []).length, 1);
   assert.equal(f.faux.state.callCount, calls);
   assert.deepEqual(f.runtime.session.sessionManager.getEntries(), entries);
@@ -411,15 +465,33 @@ test("ContextSurface uncapped model marks extraction cap none rather than unknow
 
 test("last-maintenance engine vs native states stay on ContextSurface used by the report", async t => {
   const captured = port();
-  const f = await fixture({ extras: captured.extras });
+  const reports: string[] = [];
+  const f = await fixture({ extras: captured.extras, bus: bus => bus.on("nunc:diagnostic", value => reports.push((value as { message: string }).message)) });
   t.after(() => f.close());
   f.seed();
+  await f.runtime.session.prompt("/nunc model session:low");
   const started = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
+  t.after(() => release.resolve());
   f.respond(async request => { started.resolve(); await release.promise; return memoryPatch(request); });
   const compacting = f.runtime.session.compact();
-  await started.promise;
+  await Promise.race([started.promise, compacting]);
+  assert.equal(captured.ctx().isIdle(), false);
+  const entries = f.runtime.session.sessionManager.getEntries();
+  await f.runtime.session.prompt("/nunc details");
+  const details = reports.at(-1);
+  await f.runtime.session.prompt("/nunc model");
+  assert.match(reports.at(-1)!, /nunc-pi-fixture\/large; thinking: low \(session override\)/);
+  await f.runtime.session.prompt("/nunc details");
+  assert.equal(reports.at(-1), details);
+  for (const selector of ["default", "session:medium"]) {
+    await f.runtime.session.prompt(`/nunc model ${selector}`);
+    assert.equal(reports.at(-1), "Wait for active maintenance or cleanup to finish before switching Nunc model");
+  }
+  assert.deepEqual(f.runtime.session.sessionManager.getEntries(), entries);
   const pending = captured.context().read(captured.ctx());
+  assert.equal(pending.current.extractionSelector, "session:low");
+  assert.equal(pending.lastMaintenance?.extractionSource, "override");
   assert.equal(pending.lastMaintenance?.native, "pending");
   assert.equal(pending.lastMaintenance?.engine, undefined);
   const pendingReport = detailsLines({ view: pending, diagnostics: [] });
@@ -428,7 +500,12 @@ test("last-maintenance engine vs native states stay on ContextSurface used by th
   assert.match(pendingReport, /candidate success is not a native save/);
   release.resolve();
   await compacting;
+  await f.runtime.session.prompt("/nunc model default");
+  assert.match(reports.at(-1)!, /thinking: off \(session default\)/);
   const saved = captured.context().read(captured.ctx());
+  assert.equal(saved.current.extractionSource, "default");
+  assert.equal(saved.lastMaintenance?.extractionSource, "override");
+  assert.equal(saved.lastMaintenance?.extractionSelector, "session:low");
   assert.equal(saved.lastMaintenance?.engine, "ok");
   assert.equal(saved.lastMaintenance?.native, "saved");
   const savedReport = detailsLines({ view: saved, diagnostics: [] });

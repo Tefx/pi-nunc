@@ -59,10 +59,10 @@ test("context separates session, frozen maintenance execution, and target identi
   const engineInput = await input();
   const settings = { reserveTokens: 36000, keepRecentTokens: 1 };
   const config = engineConfig({}, main, settings);
-  let extraction: NonNullable<NuncConfig["extraction"]> = { model: "acme/extract", thinking: "off", outputTokens: 2000, toolResults: "full" };
+  let routing: NuncConfig = { model: "acme/extract:off", extraction: { outputTokens: 2000, toolResults: "full" } };
   const surface = createContextSurface({ pi: h.pi(), memory: h.memory(), fixed: () => engineInput.fixed,
-    config: () => config, extraction: context => resolveExtractionSelection({ extraction }, context) });
-  const selected = resolveExtractionSelection({ extraction }, ctx);
+    config: () => config, extraction: context => resolveExtractionSelection(routing, context) });
+  const selected = resolveExtractionSelection(routing, ctx);
   const current = surface.read(ctx).current;
   assert.equal(current.model?.id, main.id);
   assert.equal(current.budget.modelWindow, main.contextWindow);
@@ -70,6 +70,8 @@ test("context separates session, frozen maintenance execution, and target identi
   assert.equal(current.budget.mainBeforeTokens, current.layout.planning?.tokens);
   assert.deepEqual(current.extractionModel, { id: "extract", provider: "acme", api: "openai-completions" });
   assert.equal(current.configuredExtractionModel, "acme/extract");
+  assert.equal(current.extractionSource, "config");
+  assert.equal(current.extractionSelector, "acme/extract:off");
   assert.equal(current.extractionThinking, "off");
   assert.equal(current.configuredExtractionThinking, "off");
   assert.equal(current.extractionThinkingInherited, false);
@@ -85,13 +87,15 @@ test("context separates session, frozen maintenance execution, and target identi
   });
   assert(result.ok, result.ok ? "" : result.message);
   surface.noteEngine(result);
-  extraction = { model: "acme/extract", thinking: "high" };
+  routing = { model: "acme/extract:high" };
   const view = surface.read(ctx);
   assert.match(view.current.extractionError ?? "", /thinking high is unsupported/);
   const last = view.lastMaintenance!;
   assert.equal(last.model.id, main.id);
   assert.equal(last.modelWindow, main.contextWindow);
   assert.deepEqual(last.extractionModel, current.extractionModel);
+  assert.equal(last.extractionSource, "config");
+  assert.equal(last.extractionSelector, "acme/extract:off");
   assert.equal(last.extractionThinking, "off", "the recorded attempt does not follow live settings");
   assert.equal(last.extractionBudget?.extractionOutputTokens, 2000);
   assert.equal(last.target?.modelId, target.id);
@@ -104,7 +108,7 @@ test("context separates session, frozen maintenance execution, and target identi
   assert.match(report, /Target: nunc-pi-fixture\/small/);
 
   surface.beginMaintenance({ fixed, memory, active, ctx, model: main, config, reason: "manual",
-    extraction: { extractionError: view.current.extractionError!, configuredModel: extraction.model!, configuredThinking: "high" } });
+    extraction: { extractionError: view.current.extractionError!, configuredModel: "acme/extract", configuredThinking: "high" } });
   const failed = surface.read(ctx).lastMaintenance!;
   assert.equal(failed.extractionBudget, undefined);
   assert.equal(failed.target, undefined);
@@ -665,6 +669,8 @@ test("session/path/reload drop observations; read does not write or compact", as
   await f.runtime.session.compact();
   f.respond(() => fauxAssistantMessage("Observed main."));
   await f.runtime.session.prompt("Keep this observation");
+  await f.runtime.session.prompt("/nunc model session:low");
+  assert.equal(captured.context().read(captured.ctx()).current.extractionSelector, "session:low");
   assert(captured.context().read(captured.ctx()).lastMain);
   assert(captured.context().read(captured.ctx()).lastMaintenance);
   const calls = f.faux.state.callCount;
@@ -674,6 +680,8 @@ test("session/path/reload drop observations; read does not write or compact", as
   assert.equal(f.runtime.session.sessionManager.getEntries().length, entries);
   await f.runtime.newSession();
   const empty = captured.context().read(captured.ctx());
+  assert.equal(empty.current.extractionSource, "default");
+  assert.equal(empty.current.extractionSelector, undefined);
   assert.equal(empty.lastMain, undefined);
   assert.equal(empty.lastMaintenance, undefined);
   f.seed(); f.respond(memoryPatch);
@@ -687,10 +695,14 @@ test("session/path/reload drop observations; read does not write or compact", as
   f.seed(); f.respond(memoryPatch);
   await f.runtime.session.compact();
   await f.runtime.session.prompt("Reload observation");
+  await f.runtime.session.prompt("/nunc model session:medium");
   await f.runtime.session.reload({ beforeSessionStart: () => { bindHostSettings(captured.pi().events, f.settings); } });
   const fresh = contextSurface(captured.pi());
   assert(fresh);
   const reloaded = fresh.read(captured.ctx());
+  assert.equal(reloaded.current.extractionSource, "override");
+  assert.equal(reloaded.current.extractionSelector, "session:medium");
+  assert.equal(reloaded.current.extractionThinking, "medium");
   assert.equal(reloaded.lastMain, undefined);
   assert.equal(reloaded.lastMaintenance, undefined);
 });

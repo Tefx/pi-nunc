@@ -8,17 +8,18 @@ import { extractionOutputPlan, inputLimit, omitsSerializedOutputCap, outputFloor
 import { maintenanceThinkingOptions } from "../engine/pi-model.js";
 import { EngineError, validateConfig, validateExtractionBudget } from "../engine/validation.js";
 
-const thinkingLevels: ReadonlySet<unknown> = new Set<ModelThinkingLevel>(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+const thinkingLevels: ReadonlySet<string> = new Set<ModelThinkingLevel>(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+function isThinkingLevel(value: string): value is ModelThinkingLevel { return thinkingLevels.has(value); }
 
 export interface ExtractionConfig {
   toolResults?: "auto" | "full";
   headTailChars?: number;
   outputTokens?: number | "auto";
-  model?: string;
-  thinking?: ModelThinkingLevel;
 }
 
 export interface NuncConfig {
+  model?: string;
+  models?: string[];
   policyFile?: string;
   memory?: { fraction?: number; maxTokens?: number; targetTokens?: number; hardMaxTokens?: number };
   rolling?: { keepRecentFraction?: number; targetTokens?: number };
@@ -30,34 +31,74 @@ function object(value: unknown, keys: string[] | undefined, label: string): Reco
   if (keys) for (const key of Object.keys(value)) if (!keys.includes(key)) throw new EngineError("CONFIG", `Unknown ${label}.${key}`);
   return value as Record<string, unknown>;
 }
-function extractionModelId(value: unknown): { provider: string; modelId: string } {
+export type ParsedModelSelector =
+  | { kind: "session"; canonical: string; thinking?: ModelThinkingLevel }
+  | { kind: "model"; canonical: string; provider: string; rest: string };
+
+export function parseModelSelector(value: unknown, label = "model selector"): ParsedModelSelector {
   if (typeof value === "string") {
-    const slash = value.indexOf("/");
+    const raw = value.trim();
+    if (raw === "session") return { kind: "session", canonical: raw };
+    if (raw.startsWith("session:")) {
+      const thinking = raw.slice("session:".length);
+      if (!isThinkingLevel(thinking)) throw new EngineError("CONFIG", `Invalid ${label}: invalid thinking level "${thinking}" in "${raw}"`);
+      return { kind: "session", canonical: raw, thinking };
+    }
+    const slash = raw.indexOf("/");
     if (slash >= 0) {
-      const provider = value.slice(0, slash).trim();
-      const modelId = value.slice(slash + 1).trim();
-      if (provider && modelId) return { provider, modelId };
+      const provider = raw.slice(0, slash).trim();
+      const rest = raw.slice(slash + 1).trim();
+      // Colons inside a model ID are legal; only the catalog can disambiguate.
+      if (provider && rest && !/\s/.test(provider) && !/\s|^:|::|:$/.test(rest)) {
+        return { kind: "model", canonical: `${provider}/${rest}`, provider, rest };
+      }
     }
   }
-  throw new EngineError("CONFIG", 'Invalid extraction.model: expected "<provider>/<model-id>"');
+  throw new EngineError("CONFIG", `Invalid ${label}: expected "session[:thinking]" or "<provider>/<model-id>[:thinking]" without internal whitespace or empty colon segments`);
+}
+
+const overrideKey = Symbol.for("pi-nunc.session-model-overrides.v1");
+const overrideHost: typeof globalThis & { [overrideKey]?: WeakMap<object, Map<string, string>> } = globalThis;
+const sessionModelOverrides = overrideHost[overrideKey] ??= new WeakMap();
+
+export function getSessionModelOverride(sessionManager: object, sessionId: string): string | undefined {
+  return sessionModelOverrides.get(sessionManager)?.get(sessionId);
+}
+
+export function setSessionModelOverride(sessionManager: object, sessionId: string, selector: string): string {
+  const { canonical } = parseModelSelector(selector);
+  let sessions = sessionModelOverrides.get(sessionManager);
+  if (!sessions) sessionModelOverrides.set(sessionManager, sessions = new Map());
+  sessions.set(sessionId, canonical);
+  return canonical;
+}
+
+export function clearSessionModelOverride(sessionManager: object, sessionId: string): boolean {
+  const sessions = sessionModelOverrides.get(sessionManager);
+  if (!sessions?.delete(sessionId)) return false;
+  if (!sessions.size) sessionModelOverrides.delete(sessionManager);
+  return true;
 }
 
 const configSections = {
   memory: ["fraction", "maxTokens", "targetTokens", "hardMaxTokens"], rolling: ["keepRecentFraction", "targetTokens"],
-  extraction: ["toolResults", "headTailChars", "outputTokens", "model", "thinking"],
+  extraction: ["toolResults", "headTailChars", "outputTokens"],
   budget: ["safetyTokens", "growthTokens", "extraMainInputTokens", "extraExtractionInputTokens", "inputLimit", "imageTokens"],
 } satisfies Record<string, string[]>;
 
 export function parseConfig(value: unknown): NuncConfig {
-  const root = object(value, ["policyFile", "memory", "rolling", "extraction", "budget"], "nunc");
+  const root = { ...object(value, ["model", "models", "policyFile", "memory", "rolling", "extraction", "budget"], "nunc") };
+  if (root.model !== undefined) root.model = parseModelSelector(root.model, "nunc.model").canonical;
+  if (root.models !== undefined) {
+    if (!Array.isArray(root.models)) throw new EngineError("CONFIG", "Invalid nunc.models: expected an array of model selectors");
+    root.models = [...new Set(Array.from(root.models, (value: unknown, index) => parseModelSelector(value, `nunc.models[${index}]`).canonical))];
+  }
   if (root.policyFile !== undefined && (typeof root.policyFile !== "string" || !root.policyFile.trim())) throw new EngineError("CONFIG", "policyFile must be a nonempty path");
   for (const [section, keys] of Object.entries(configSections)) {
     if (root[section] === undefined) continue;
     for (const [key, v] of Object.entries(object(root[section], keys, section))) {
       if (v === undefined) continue;
-      if (key === "model") { extractionModelId(v); continue; }
-      const valid = key === "thinking" ? thinkingLevels.has(v)
-        : key === "toolResults" ? v === "auto" || v === "full"
+      const valid = key === "toolResults" ? v === "auto" || v === "full"
         : key === "outputTokens" && v === "auto" ? true
         : key === "fraction" ? typeof v === "number" && v >= 0 && v < 1
         : key === "keepRecentFraction" ? typeof v === "number" && v > 0 && v < 1
@@ -84,24 +125,67 @@ export function readConfig(flag: unknown, cwd: string, settings: { projectNunc?:
     throw new EngineError("CONFIG", `Cannot load Nunc configuration: ${configFile}`, { cause });
   }
 }
-function configuredExtractionIdentity(config: NuncConfig, sessionModel?: Model<Api>) {
-  if (config.extraction?.model === undefined) return;
-  const identity = extractionModelId(config.extraction.model);
-  if (!sessionModel || identity.provider !== sessionModel.provider || identity.modelId !== sessionModel.id) return identity;
+function splitModelThinking(rest: string) {
+  const colon = rest.lastIndexOf(":");
+  return colon > 0 ? { base: rest.slice(0, colon), suffix: rest.slice(colon + 1) } : undefined;
 }
 
-type ExtractionModelContext = Pick<ExtensionContext, "model"> & {
+// Without a catalog, only a selector that cannot name this model is known to
+// have a separate extraction budget. Exact colon-bearing IDs still count.
+function configuredExtractionIdentity(config: NuncConfig, model: Model<Api>) {
+  if (config.model === undefined) return;
+  const selector = parseModelSelector(config.model, "nunc.model");
+  if (selector.kind === "session") return;
+  const { provider, rest } = selector;
+  if (provider === model.provider) {
+    if (rest === model.id) return;
+    const split = splitModelThinking(rest);
+    if (split?.base === model.id && isThinkingLevel(split.suffix)) return;
+  }
+  return selector;
+}
+
+export type ExtractionModelContext = Pick<ExtensionContext, "model"> & {
   modelRegistry: Pick<ExtensionContext["modelRegistry"], "getAll">;
+  sessionManager?: Pick<ExtensionContext["sessionManager"], "getSessionId">;
 };
 
-/** Resolve just the physical model, independently of thinking and budget validation. */
-export function resolveExtractionModel(config: NuncConfig, ctx: ExtractionModelContext): Model<Api> {
-  const identity = configuredExtractionIdentity(config, ctx.model);
-  const model = identity === undefined ? ctx.model : ctx.modelRegistry.getAll().find(candidate =>
-    candidate.provider === identity.provider && candidate.id === identity.modelId);
-  if (!model) throw new EngineError("CONFIG", identity ? `Unknown extraction model: ${identity.provider}/${identity.modelId}` : "No session model selected for extraction");
+function resolvePhysicalSelection(config: NuncConfig, ctx: ExtractionModelContext, overrideSelector?: string):
+  Pick<ExtractionSelection, "model" | "source" | "selector" | "configuredModel" | "configuredThinking"> {
+  const manager = ctx.sessionManager;
+  const override = overrideSelector ?? (manager && getSessionModelOverride(manager, manager.getSessionId()));
+  const source = override !== undefined ? "override" : config.model !== undefined ? "config" : "default";
+  const raw = override ?? config.model;
+  const parsed = raw === undefined ? undefined : parseModelSelector(raw, source === "config" ? "nunc.model" : "model selector");
+  let model = ctx.model;
+  let configuredModel: string | undefined;
+  let configuredThinking: ModelThinkingLevel | undefined;
+  if (parsed?.kind === "model") {
+    const { provider, rest } = parsed;
+    let catalog: Model<Api>[] | undefined;
+    const find = (id: string) => ctx.model?.provider === provider && ctx.model.id === id ? ctx.model
+      : (catalog ??= ctx.modelRegistry.getAll()).find(candidate => candidate.provider === provider && candidate.id === id);
+    model = find(rest);
+    if (!model) {
+      const split = splitModelThinking(rest);
+      if (split && (model = find(split.base))) {
+        if (!isThinkingLevel(split.suffix)) throw new EngineError("CONFIG", `Invalid thinking level "${split.suffix}" in model selector "${raw}"`);
+        configuredThinking = split.suffix;
+      } else throw new EngineError("CONFIG", `Unknown extraction model: ${parsed.canonical}`);
+    }
+    configuredModel = `${model.provider}/${model.id}`;
+  } else if (parsed) {
+    configuredModel = "session";
+    configuredThinking = parsed.thinking;
+  }
+  if (!model) throw new EngineError("CONFIG", "No session model selected for extraction");
   if (model.api === "pi-virtual") throw new EngineError("CONFIG", "Extraction requires a physical model, not a pi-virtual model");
-  return model;
+  return { model, source, selector: parsed?.canonical, configuredModel, configuredThinking };
+}
+
+/** Resolve just the physical model, independently of thinking and budget validation. */
+export function resolveExtractionModel(config: NuncConfig, ctx: ExtractionModelContext, overrideSelector?: string): Model<Api> {
+  return resolvePhysicalSelection(config, ctx, overrideSelector).model;
 }
 
 function sharedBudget(config: NuncConfig) {
@@ -126,16 +210,17 @@ export interface ExtractionSelection {
   model: Model<Api>;
   thinking: ModelThinkingLevel | undefined;
   budget: EngineConfig["extraction"];
+  source: "override" | "config" | "default";
+  selector: string | undefined;
   configuredModel: string | undefined;
   configuredThinking: ModelThinkingLevel | undefined;
   inherited: boolean;
 }
 
-export function resolveExtractionSelection(config: NuncConfig, ctx: ExtractionModelContext & Pick<ExtensionContext, "thinkingLevel">): ExtractionSelection {
-  const selected = resolveExtractionModel(config, ctx);
-  const model = structuredClone(selected);
-  const configuredModel = config.extraction?.model;
-  const configuredThinking = config.extraction?.thinking;
+export function resolveExtractionSelection(config: NuncConfig, ctx: ExtractionModelContext & Pick<ExtensionContext, "thinkingLevel">, overrideSelector?: string): ExtractionSelection {
+  const selection = resolvePhysicalSelection(config, ctx, overrideSelector);
+  const model = structuredClone(selection.model);
+  const { configuredThinking } = selection;
   const inherited = configuredThinking === undefined;
   let thinking = configuredThinking ?? ctx.thinkingLevel;
   let budget: EngineConfig["extraction"];
@@ -147,14 +232,14 @@ export function resolveExtractionSelection(config: NuncConfig, ctx: ExtractionMo
   }
   if (!inherited) {
     maintenanceThinkingOptions(model, configuredThinking, budget.outputAuto ? extractionOutputPlan(model, budget).desired : budget.outputTokens, "explicit");
-  } else if (selected !== ctx.model) {
+  } else if (selection.model !== ctx.model) {
     thinking = model.reasoning && thinking !== undefined ? clampThinkingLevel(model, thinking) : undefined;
     // OpenAI-family raw adapters implement off by omitting the effort option.
     // An empty options object on any other route means no raw thinking control.
     const offByOmission = thinking === "off" && ["openai-completions", "openai-responses", "openai-codex-responses", "azure-openai-responses"].includes(model.api);
     if (!offByOmission && Object.keys(maintenanceThinkingOptions(model, thinking, budget.outputTokens)).length === 0) thinking = undefined;
   }
-  return { model, thinking, budget, configuredModel, configuredThinking, inherited };
+  return { ...selection, model, thinking, budget, inherited };
 }
 
 export interface HostCompactionSettings { reserveTokens: number; keepRecentTokens: number }
@@ -242,7 +327,7 @@ interface SettingsLayers {
 export function parseNuncSettings(value: unknown, label: string = "settings.json: nunc", configShadowed = false): NuncSettings {
   if (value === undefined) return {};
   const obj = object(value, configShadowed ? undefined :
-    ["memoryTools", "toolResultCleanup", "rolling", "memory", "extraction", "budget", "policyFile"], label);
+    ["memoryTools", "toolResultCleanup", "model", "models", "rolling", "memory", "extraction", "budget", "policyFile"], label);
   const { memoryTools, toolResultCleanup, ...config } = obj;
   const parsed = configShadowed ? {} : parseConfig(config);
   if (memoryTools !== undefined && typeof memoryTools !== "boolean") {

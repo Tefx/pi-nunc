@@ -109,12 +109,16 @@ function checkpoints(f: Awaited<ReturnType<typeof fixture>>) {
 
 test("native failure -> real runtime shutdown -> SessionManager.open -> fresh no-config runtime reduces once and commits once", async t => {
   let starts = 0, shutdowns = 0, ctx!: ExtensionContext;
+  let surface!: () => ContextSurface | undefined;
   const f = await fixture({ configFlag: false, extras: [{ name: "calibration-runtime-lifecycle", factory(pi) {
+    surface = () => contextSurface(pi);
     pi.on("session_start", (_e, c) => { starts++; ctx = c; });
     pi.on("session_shutdown", () => { shutdowns++; });
   } }] }); t.after(() => f.close());
   const { before, entries } = seed(f), firstRuntime = f.runtime, firstManager = f.runtime.session.sessionManager, firstContext = ctx;
   const file = f.runtime.session.sessionFile;
+  await f.runtime.session.prompt("/nunc model session:off");
+  assert.equal(surface()?.read(ctx).current.extractionSource, "override");
   f.respond(rejection);
   await assert.rejects(f.runtime.session.compact(), /Compaction cancelled/);
   const failed = f.events.at(-1)!.result;
@@ -131,6 +135,7 @@ test("native failure -> real runtime shutdown -> SessionManager.open -> fresh no
   assert.equal(shutdowns, 1); assert.equal(starts, 2);
   assert.notEqual(f.runtime, firstRuntime); assert.notEqual(f.runtime.session.sessionManager, firstManager); assert.notEqual(ctx, firstContext);
   assert.equal(f.runtime.session.sessionFile, file); assert.equal(f.calls.length, 1, "resume never generates");
+  assert.equal(surface()?.read(ctx).current.extractionSource, "default", "a new SessionManager cannot inherit the old process-local override");
   assert.deepEqual(project(f.runtime.session.sessionManager.buildContextEntries()), before);
   assert.equal(calibrationEntries(f).length, 1);
   f.respond(memoryPatch);
@@ -355,7 +360,7 @@ test("measured maintenance undercount survives successful checkpoint/restart, re
 });
 
 test("Role B calibration uses inherited thinking and never borrows main or another extraction model's usage", async t => {
-  const f = await fixture({ config: { extraction: { model: "acme/extract", outputTokens: 4096 } } });
+  const f = await fixture({ config: { model: "acme/extract", extraction: { outputTokens: 4096 } } });
   t.after(() => f.close());
   const registry = new ModelRegistry(f.modelRuntime);
   const b = fauxProvider({ provider: "acme", api: "openai-completions", models: ["extract", "other"].map(id =>
@@ -384,7 +389,7 @@ test("Role B calibration uses inherited thinking and never borrows main or anoth
   assert.deepEqual(saved.maintenanceCalibration.extraction, {
     provider: "acme", modelId: "extract", api: "openai-completions", thinking: "medium",
   });
-  await writeFile(f.configFile, JSON.stringify({ ...f.config, extraction: { ...f.config.extraction, model: "acme/other" } }));
+  await writeFile(f.configFile, JSON.stringify({ ...f.config, model: "acme/other" }));
   manager.appendMessage({ role: "user", content: "Extend the same saved prefix with a new request.", timestamp: Date.now() });
   await f.runtime.session.compact();
   const second = f.events.at(-1)!.result;

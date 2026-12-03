@@ -18,6 +18,7 @@ const frame = (proc, mark, n = 8000) => {
   return text.slice(Math.max(0, text.length - n));
 };
 const diagnostics = fixture => fixture.log.filter(e => e.type === "diagnostic");
+const commandUsage = "Usage: /nunc [details | model [<provider/model-id[:thinking]> | session[:thinking] | default] | compact-for <provider/model-id>]";
 
 async function observeLongProjection() {
   const fixture = await new StockFixture().setup({ compaction: { enabled: false }, timeoutMs: 45000 });
@@ -221,14 +222,25 @@ try {
   const snap = f.log.filter(e => e.type === "snapshot").at(-1).data;
   assert.match(snap.editor, /KEEP_DRAFT/);
   p.keys("\x03");
+  const commandFileBefore = readFileSync(savedFile, "utf8");
+  const overrideAt = diagnostics(f).length;
+  await p.send("/nunc model session");
+  await f.wait(() => diagnostics(f).slice(overrideAt).some(row => row.data.level === "info" && /session override/.test(row.data.message)), "model override command");
+  assert.equal(readFileSync(savedFile, "utf8"), commandFileBefore);
   f.hold("main");
   await p.send("In-flight while overlay opens");
   await f.wait(() => f.requests.some(r => r.kind === "main" && !r.closed), "inflight main");
   assert.match(JSON.stringify(f.requests.filter(r => r.kind === 'main').at(-1).payload), /Nunc summary/, 'native provider request carries UI cleanup projection');
   const open = f.requests.filter(r => r.kind === "main" && !r.closed).length;
+  const inspectionAt = diagnostics(f).length;
+  await p.send("/nunc model");
+  await f.wait(() => diagnostics(f).slice(inspectionAt).some(row => row.data.level === "info" && /thinking: .*\(session override\)/.test(row.data.message)), "inspect model during in-flight request");
   const inflightMark = p.stdout.length;
-  await p.send("/nunc");
-  await f.wait(() => /\[Slots\]/.test(frame(p, inflightMark)), "overlay during inflight");
+  p.keys("\x1b[18~");
+  await f.wait(() => /\[Slots\]/.test(frame(p, inflightMark)), "F7 overlay during inflight");
+  const contextSourceMark = p.stdout.length;
+  p.keys("\t");
+  await f.wait(() => /\[Context\]/.test(frame(p, contextSourceMark)) && /session override session/.test(frame(p, contextSourceMark)), "F7 context reports override source");
   p.keys("\x1b");
   await delay(200);
   assert.equal(f.requests.filter(r => r.kind === "main" && !r.closed).length, open, "closing overlay does not abort inflight");
@@ -247,7 +259,7 @@ try {
   await f.wait(() => diagnostics(f).length === statusAt + 1, "status event");
   const statusSlice = diagnostics(f).slice(statusAt);
   assert.equal(statusSlice.length, 1);
-  assert.equal(statusSlice[0].data.message, "Usage: /nunc [details | compact-for <provider/model-id>]");
+  assert.equal(statusSlice[0].data.message, commandUsage);
   assert.equal(statusSlice[0].data.level, "warning");
   const warningMark = p.stdout.length;
   await p.send("/nunc");
@@ -269,7 +281,7 @@ try {
   await f.wait(() => /→ warning/.test(frame(p, enterMark)), "entered Diagnostics");
   const entered = frame(p, enterMark);
   assert.match(entered, /→ warning/);
-  assert.match(entered, /Usage: \/nunc \[details \| compact-for/);
+  assert.match(entered, /Usage: \/nunc \[details \| model/);
   assert.doesNotMatch(entered, /→ Diagnostics/);
   const returnMark = p.stdout.length;
   p.keys("\x1b");
@@ -285,7 +297,7 @@ try {
   await f.wait(() => diagnostics(f).length === nopeAt + 1, "unknown event");
   const nopeSlice = diagnostics(f).slice(nopeAt);
   assert.equal(nopeSlice.length, 1);
-  assert.equal(nopeSlice[0].data.message, "Usage: /nunc [details | compact-for <provider/model-id>]");
+  assert.equal(nopeSlice[0].data.message, commandUsage);
   assert.equal(nopeSlice[0].data.level, "warning");
   p.keys("\x1b[200~中文粘贴\x1b[201~");
   await delay(150);
@@ -310,7 +322,7 @@ try {
     const shortStatusAt = diagnostics(short).length;
     await p2.send("/nunc status");
     await short.wait(() => diagnostics(short).length === shortStatusAt + 1, "short status event");
-    assert.equal(diagnostics(short).slice(shortStatusAt).at(-1).data.message, "Usage: /nunc [details | compact-for <provider/model-id>]");
+    assert.equal(diagnostics(short).slice(shortStatusAt).at(-1).data.message, commandUsage);
     const shortOpen = p2.stdout.length;
     await p2.send("/nunc");
     await short.wait(() => /\[Slots\]/.test(frame(p2, shortOpen)) && /close|esc|select/i.test(frame(p2, shortOpen)), "short overlay controls");
@@ -329,8 +341,13 @@ try {
     await short.wait(() => /→ warning/.test(frame(p2, shortEnter)), "short entered Diagnostics");
     const shortEntered = frame(p2, shortEnter);
     assert.match(shortEntered, /→ warning/);
-    assert.match(shortEntered, /Usage: \/nunc \[details \|[\s\S]*compact-for <provider\/model-id>\]/);
+    assert.match(shortEntered, /Usage: \/nunc \[details \|[\s\S]*model/);
     assert.doesNotMatch(shortEntered, /→ Diagnostics/);
+    if (!/compact-for/.test(shortEntered)) {
+      const pageMark = p2.stdout.length;
+      p2.keys("\x1b[6~");
+      await short.wait(() => /compact-for/.test(frame(p2, pageMark)), "short diagnostic usage tail after scrolling");
+    }
     const shortReturn = p2.stdout.length;
     p2.keys("\x1b");
     await short.wait(() => /1 recent diagnostic/.test(frame(p2, shortReturn)) && /→ Diagnostics/.test(frame(p2, shortReturn)), "short return from Diagnostics");
@@ -370,7 +387,8 @@ try {
     slotPaste: true,
     inflightPreserved: true,
     shortScreen: true,
-    commands: ["details", "status-unknown", "unknown"],
+    commands: ["model override", "model inspection while busy", "details", "status-unknown", "unknown"],
+    contextShowsOverride: true,
     diagnosticsNav: true,
     unproven: ["IME candidate window position requires a real terminal/window"],
   };

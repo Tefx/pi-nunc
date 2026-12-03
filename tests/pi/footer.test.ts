@@ -46,13 +46,14 @@ test("compact footer keeps unknown, zero-budget, and over-100 honest", () => {
 
 test("/nunc completions offer read-only details and explicit targeted compaction", () => {
   const details = { value: "details", label: "details", description: "Complete memory, budget, maintenance, and diagnostic report" };
-  assert.deepEqual(commandCompletions("")?.map(c => c.value), ["details", "compact-for"]);
+  assert.deepEqual(commandCompletions("")?.map(c => c.value), ["details", "model", "compact-for"]);
   assert.deepEqual(commandCompletions("d"), [details]);
   assert.equal(commandCompletions("st"), null);
   assert.equal(commandCompletions("status"), null);
   assert.equal(commandCompletions("unknown"), null);
   assert.equal(commandCompletions("details "), null);
-  assert.equal(COMMAND_USAGE, "Usage: /nunc [details | compact-for <provider/model-id>]");
+  assert.equal(COMMAND_USAGE, "Usage: /nunc [details | model [<provider/model-id[:thinking]> | session[:thinking] | default] | compact-for <provider/model-id>]");
+  assert.deepEqual(commandCompletions("model ")?.map(c => c.value), ["model session", "model default"]);
 });
 
 test("mechanical roll warning takes precedence over every normal dim state including empty M", () => {

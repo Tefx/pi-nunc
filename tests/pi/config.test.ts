@@ -6,7 +6,8 @@ import { join } from "node:path";
 import { getCurrentSystemPrompt } from "@earendil-works/pi-ai";
 import { parseConfig, parseNuncSettings, engineConfig, loadSettingsManager, readConfig, resolveMemoryTools, resolveToolResultCleanup, validateNuncSettings } from "../../src/pi/config.js";
 import { model, user, assistant, tool } from "../engine/fixtures.js";
-import { extractionBudget, mergeSettingsConfig, resolveExtractionSelection } from "../../src/pi/index.js";
+import { clearSessionModelOverride, extractionBudget, getSessionModelOverride, mergeSettingsConfig, parseModelSelector,
+  resolveExtractionModel, resolveExtractionSelection, setSessionModelOverride } from "../../src/pi/index.js";
 import { chooseCut, inputLimit, memoryPlan } from "../../src/engine/accounting.js";
 import { legalCuts, validateConfig } from "../../src/engine/validation.js";
 import { fixture, memoryPatch, preparedSurface } from "./fixtures.js";
@@ -18,34 +19,146 @@ test("extraction settings merge by leaf and share CLI schema validation", async 
   const cwd = await mkdtemp(join(tmpdir(), "nunc-extraction-config-"));
   t.after(() => rm(cwd, { recursive: true, force: true }));
   const globalNunc = { memory: { fraction: 0.2, targetTokens: 1000 }, rolling: { keepRecentFraction: 0.6, targetTokens: 700 },
-    extraction: { model: "openrouter/openai/gpt-6.2-sol", thinking: "low", headTailChars: 300 }, budget: { safetyTokens: 512, growthTokens: 300 } };
-  const projectNunc = { memory: { targetTokens: 500 }, rolling: { targetTokens: 400 },
-    extraction: { thinking: "medium", model: undefined }, budget: { growthTokens: 200 } };
+    model: "openrouter/openai/gpt-6.2-sol:low", models: ["session", "other/model"],
+    extraction: { headTailChars: 300 }, budget: { safetyTokens: 512, growthTokens: 300 } };
+  const projectNunc = { model: "session:medium", memory: { targetTokens: 500 }, rolling: { targetTokens: 400 }, budget: { growthTokens: 200 } };
   const layers = { globalNunc, projectNunc, projectTrusted: true };
   const combined = { memory: { fraction: 0.2, targetTokens: 500 }, rolling: { keepRecentFraction: 0.6, targetTokens: 400 },
-    extraction: { model: "openrouter/openai/gpt-6.2-sol", thinking: "medium", headTailChars: 300 }, budget: { safetyTokens: 512, growthTokens: 200 } };
+    model: "session:medium", models: globalNunc.models, extraction: { headTailChars: 300 }, budget: { safetyTokens: 512, growthTokens: 200 } };
   assert.deepEqual(mergeSettingsConfig(parseNuncSettings(globalNunc), parseNuncSettings(projectNunc)), combined);
   assert.deepEqual(readConfig(undefined, cwd, layers).config, combined);
   assert.deepEqual(readConfig(undefined, cwd, { ...layers, projectTrusted: false }).config, globalNunc);
-  const cli = { extraction: { model: "other/model", thinking: "max" } };
+  for (const models of [[], ["session:low"]]) {
+    assert.deepEqual(readConfig(undefined, cwd, { ...layers, projectNunc: { ...projectNunc, models } }).config, { ...combined, models });
+  }
+  assert.deepEqual(mergeSettingsConfig(parseNuncSettings(globalNunc), parseNuncSettings({ models: undefined, model: undefined })), globalNunc);
+  const cli = { model: "other/model:max", models: [] };
   const file = join(cwd, "nunc.json");
   await writeFile(file, JSON.stringify(cli));
   assert.deepEqual(readConfig("nunc.json", cwd, layers).config, cli);
-  for (const extraction of [{ model: "bare" }, { model: " /model" }, { model: "provider/ " }, { model: 4 }, { thinking: "extreme" }, { retiringHeadTailChars: 20 }]) {
-    await writeFile(file, JSON.stringify({ extraction }));
-    assert.throws(() => readConfig("nunc.json", cwd, layers), { code: "CONFIG" });
-    assert.throws(() => parseNuncSettings({ extraction }), { code: "CONFIG" });
+  for (const [key, selector] of [["model", "other/model"], ["thinking", "low"], ["retiringHeadTailChars", 20]] as const) {
+    const rejected = { extraction: { [key]: selector } };
+    const error = { code: "CONFIG", message: `Unknown extraction.${key}` };
+    await writeFile(file, JSON.stringify(rejected));
+    assert.throws(() => readConfig("nunc.json", cwd, layers), error);
+    assert.throws(() => parseNuncSettings(rejected), error);
   }
+});
+
+test("model selector grammar preserves opaque colon IDs and normalizes surrounding whitespace", () => {
+  assert.deepEqual(parseModelSelector(" session "), { kind: "session", canonical: "session" });
+  for (const thinking of ["off", "minimal", "low", "medium", "high", "xhigh", "max"]) {
+    assert.deepEqual(parseModelSelector(` session:${thinking} `), { kind: "session", canonical: `session:${thinking}`, thinking });
+  }
+  assert.deepEqual(parseModelSelector(" openrouter / org/model:free:low "), {
+    kind: "model", canonical: "openrouter/org/model:free:low", provider: "openrouter", rest: "org/model:free:low" });
+  for (const value of [null, 4, "", "default", "bare", "/model", "provider/ ", "open ai/model", "openai/m odel",
+    "openai/model: low", "openai/model:", "openai/:low", "openai/model::low", "session :low", "session:", "session:fast", "session:low:high"]) {
+    assert.throws(() => parseModelSelector(value, "selection"), { code: "CONFIG", message: /Invalid selection/ });
+    assert.throws(() => parseConfig({ model: value }), { code: "CONFIG", message: /Invalid nunc\.model/ });
+    assert.throws(() => parseConfig({ models: ["session", value] }), { code: "CONFIG", message: /Invalid nunc\.models\[1\]/ });
+  }
+  for (const models of ["session", null, {}, new Array(1)]) assert.throws(() => parseConfig({ models }), { code: "CONFIG", message: /Invalid nunc\.models/ });
+  const settings = { model: " session:low ", models: ["acme / model", "session", "acme/model", " acme / model:low ", "session "] };
+  assert.deepEqual(parseConfig(settings), { model: "session:low", models: ["acme/model", "session", "acme/model:low"] });
+  assert.equal(settings.model, " session:low ");
+  assert.deepEqual(parseConfig({ models: [] }), { models: [] });
+});
+
+test("exact colon IDs win before the final thinking suffix is interpreted", () => {
+  const free = { ...model, api: "openai-responses", provider: "openrouter", id: "org/model:free", reasoning: true };
+  const bedrock = { ...model, api: "bedrock-converse-stream", provider: "amazon-bedrock", id: "anthropic.model-v1:0" };
+  const ollama = { ...model, api: "openai-completions", provider: "ollama", id: "qwen3:32b" };
+  const suffixId = { ...free, id: "org/model:free:high" };
+  const ctx = { model, thinkingLevel: "off" as const, modelRegistry: { getAll: () => [free, bedrock, ollama, suffixId] } };
+  for (const expected of [free, bedrock, ollama, suffixId]) {
+    const selector = `${expected.provider}/${expected.id}`;
+    assert.equal(resolveExtractionModel({ model: selector }, ctx), expected);
+    const selection = resolveExtractionSelection({ model: selector }, ctx);
+    assert.equal(selection.inherited, true);
+    assert.equal(selection.configuredThinking, undefined);
+  }
+  const selected = resolveExtractionSelection({ model: "openrouter/org/model:free:low" }, ctx);
+  assert.deepEqual(selected.model, free);
+  assert.equal(selected.thinking, "low");
+  assert.equal(selected.inherited, false);
+  for (const resolve of [resolveExtractionModel, resolveExtractionSelection]) {
+    const selector = "openrouter/org/model:free:fast";
+    assert.throws(() => resolve({ model: selector }, ctx), { code: "CONFIG", message: `Invalid thinking level "fast" in model selector "${selector}"` });
+    for (const missing of ["openrouter/unknown:fast", "openrouter/unknown:low"]) {
+      assert.throws(() => resolve({ model: missing }, ctx), { code: "CONFIG", message: `Unknown extraction model: ${missing}` });
+    }
+  }
+  const live = { ...ctx, model: free, modelRegistry: { getAll: () => [suffixId] } };
+  assert.equal(resolveExtractionModel({ model: "openrouter/org/model:free" }, live), free);
+  assert.equal(resolveExtractionModel({ model: "openrouter/org/model:free:low" }, live), free);
+  assert.equal(resolveExtractionModel({ model: "openrouter/org/model:free:high" }, live), suffixId);
+  assert.throws(() => resolveExtractionModel({ model: "session" }, { ...ctx, model: undefined }), { code: "CONFIG", message: /No session model/ });
+  assert.throws(() => resolveExtractionModel({ model: "session:off" }, { ...ctx, model: { ...model, api: "pi-virtual" } }),
+    { code: "CONFIG", message: "Extraction requires a physical model, not a pi-virtual model" });
+});
+
+test("session overrides precede config, isolate session and manager identities, and survive module re-evaluation", async () => {
+  let sessionId = "session-a";
+  const sessionManager = { getSessionId: () => sessionId };
+  const independentManager = { getSessionId: sessionManager.getSessionId };
+  const session = { ...model, api: "openai-completions", reasoning: true };
+  const worker = { ...session, provider: "acme", id: "worker" };
+  const ctx = { model: session, thinkingLevel: "medium" as const, sessionManager, modelRegistry: { getAll: () => [worker] } };
+  const config = parseConfig({ model: "session:low", models: ["session:high"] });
+  const selected = () => resolveExtractionSelection(config, ctx);
+  const fallback = resolveExtractionSelection({ models: ["session:high"] }, ctx);
+  assert.equal(fallback.source, "default");
+  assert.equal(fallback.selector, undefined);
+  assert.equal(fallback.thinking, "medium");
+  assert.equal(selected().source, "config");
+  assert.equal(selected().selector, "session:low");
+  assert.equal(selected().thinking, "low");
+  assert.equal(setSessionModelOverride(sessionManager, sessionId, " session "), "session");
+  assert.throws(() => setSessionModelOverride(sessionManager, sessionId, "default"), { code: "CONFIG" });
+  assert.equal(selected().source, "override");
+  assert.equal(selected().selector, "session");
+  assert.equal(selected().inherited, true);
+  assert.equal(selected().thinking, "medium");
+  const explicit = resolveExtractionSelection(config, ctx, " acme / worker:off ");
+  assert.equal(explicit.source, "override");
+  assert.equal(explicit.selector, "acme/worker:off");
+  assert.deepEqual(explicit.model, worker);
+  assert.equal(explicit.thinking, "off");
+  assert.equal(explicit.inherited, false);
+  assert.equal(getSessionModelOverride(sessionManager, sessionId), "session", "preview never changes the active override");
+
+  const reloadUrl = new URL("../../src/pi/config.js?selector-reload", import.meta.url);
+  const reload: typeof import("../../src/pi/config.js") = await import(reloadUrl.href);
+  assert.notEqual(reload.getSessionModelOverride, getSessionModelOverride);
+  assert(Object.getOwnPropertyDescriptor(globalThis, Symbol.for("pi-nunc.session-model-overrides.v1"))?.value instanceof WeakMap);
+  assert.equal(reload.getSessionModelOverride(sessionManager, sessionId), "session");
+  assert.equal(reload.getSessionModelOverride(independentManager, sessionId), undefined);
+  assert.equal(resolveExtractionSelection(config, { ...ctx, sessionManager: independentManager }).source, "config");
+  sessionId = "session-b";
+  assert.equal(selected().source, "config");
+  reload.setSessionModelOverride(sessionManager, sessionId, "acme/worker:off");
+  assert.equal(resolveExtractionModel(config, ctx), worker);
+  assert.equal(selected().thinking, "off");
+  assert.equal(selected().inherited, false);
+  assert.equal(clearSessionModelOverride(sessionManager, "session-a"), true);
+  assert.equal(reload.clearSessionModelOverride(sessionManager, "session-a"), false);
+  assert.equal(selected().source, "override");
+  assert.equal(reload.clearSessionModelOverride(sessionManager, sessionId), true);
+  assert.equal(selected().source, "config");
 });
 
 test("extraction budget validates the execution model without borrowing main compaction settings", () => {
   const main = { ...model, maxTokens: 4096 };
   const execution = { ...main, provider: "other", id: "org/large", contextWindow: 20000, maxTokens: 12000 };
-  const config = parseConfig({ extraction: { model: " other / org/large ", outputTokens: 10000 },
+  const config = parseConfig({ model: " other / org/large ", extraction: { outputTokens: 10000 },
     budget: { safetyTokens: 512, extraMainInputTokens: 43, extraExtractionInputTokens: 29 } });
   const settings = { reserveTokens: 36000, keepRecentTokens: 100 };
   assert.equal(engineConfig(config, main, settings).main.outputTokens, 4096);
-  assert.throws(() => engineConfig({ ...config, extraction: { outputTokens: 10000 } }, main, settings), { code: "CONFIG" });
+  for (const selector of [undefined, "session", "session:low", ` ${main.provider} / ${main.id} `, `${main.provider}/${main.id}:low`]) {
+    const configured = { ...config, ...(selector === undefined ? { model: undefined } : { model: selector }) };
+    assert.throws(() => engineConfig(parseConfig(configured), main, settings), { code: "CONFIG" });
+  }
   assert.throws(() => engineConfig(config, execution, settings), /reserveTokens/);
   const budget = extractionBudget(config, execution, true);
   assert.deepEqual(budget, { outputTokens: 10000, outputUncapped: true, safetyTokens: 512, extraInputTokens: 29, toolResults: "auto", headTailChars: 200 });
@@ -54,7 +167,8 @@ test("extraction budget validates the execution model without borrowing main com
   assert.deepEqual(selection.model, execution);
   assert.equal(selection.budget.outputTokens, 10000);
   assert.throws(() => extractionBudget(config, main), { code: "CONFIG" });
-  assert.throws(() => engineConfig({ extraction: { model: ` ${main.provider} / ${main.id} `, outputTokens: 10000 } }, main, settings), { code: "CONFIG" });
+  const colonModel = { ...main, id: `${main.id}:free` };
+  assert.throws(() => engineConfig({ ...config, model: `${colonModel.provider}/${colonModel.id}` }, colonModel, settings), { code: "CONFIG" });
 });
 
 test("extraction selection preserves the live model and distinguishes inherited from explicit thinking", () => {
@@ -71,45 +185,46 @@ test("extraction selection preserves the live model and distinguishes inherited 
   assert.notEqual(fallback.model, session);
   assert.equal(fallback.thinking, "xhigh");
   assert.equal(fallback.inherited, true);
-  const matching = resolveExtractionSelection({ extraction: { model: ` ${session.provider} / ${session.id} ` } }, ctx);
+  const matching = resolveExtractionSelection({ model: ` ${session.provider} / ${session.id} ` }, ctx);
   assert.deepEqual(matching.model, session);
   const configuredModel = `${cross.provider}/${cross.id}`;
-  const inherited = resolveExtractionSelection({ extraction: { model: configuredModel } }, ctx);
+  const inherited = resolveExtractionSelection({ model: configuredModel }, ctx);
   assert.deepEqual(inherited.model, cross);
   assert.notEqual(inherited.model, cross);
   assert.equal(inherited.thinking, "high");
   assert.equal(inherited.configuredThinking, undefined);
-  const explicit = resolveExtractionSelection({ extraction: { model: configuredModel, thinking: "medium" } }, ctx);
-  assert.deepEqual({ ...explicit, model: undefined, budget: undefined }, {
+  const selector = `${configuredModel}:medium`;
+  const explicit = resolveExtractionSelection({ model: selector }, ctx);
+  assert.deepEqual({ ...explicit, model: undefined, budget: undefined }, { source: "config", selector,
     configuredModel, configuredThinking: "medium", inherited: false, thinking: "medium", model: undefined, budget: undefined });
-  for (const selected of [nonReasoning, noRaw]) assert.equal(resolveExtractionSelection({ extraction: { model: `${selected.provider}/${selected.id}` } }, ctx).thinking, undefined);
+  for (const selected of [nonReasoning, noRaw]) assert.equal(resolveExtractionSelection({ model: `${selected.provider}/${selected.id}` }, ctx).thinking, undefined);
   const off = { ...ctx, thinkingLevel: "off" as const };
-  assert.equal(resolveExtractionSelection({ extraction: { model: configuredModel } }, off).thinking, "off");
-  assert.equal(resolveExtractionSelection({ extraction: { model: "other/no-raw" } }, off).thinking, undefined);
-  for (const extraction of [{ model: "missing/model" }, { model: "other/router" }, { model: configuredModel, thinking: "xhigh" },
-    { model: "other/plain", thinking: "low" }, { model: "other/no-raw", thinking: "low" }, { model: "other/gemini-2.5-pro", thinking: "off" }]) {
-    assert.throws(() => resolveExtractionSelection(parseConfig({ extraction }), ctx), { code: "CONFIG" });
+  assert.equal(resolveExtractionSelection({ model: configuredModel }, off).thinking, "off");
+  assert.equal(resolveExtractionSelection({ model: "other/no-raw" }, off).thinking, undefined);
+  for (const model of ["missing/model", "other/router", `${configuredModel}:xhigh`, "other/plain:low", "other/no-raw:low", "other/gemini-2.5-pro:off"]) {
+    assert.throws(() => resolveExtractionSelection(parseConfig({ model }), ctx), { code: "CONFIG" });
   }
+  assert.throws(() => resolveExtractionSelection({ model: "session:high" }, { ...ctx, model: nonReasoning }), { code: "CONFIG", message: /unsupported/ });
 });
 
 test("explicit Gemini 2.5 thinking is validated against the desired automatic cap, not the floor", () => {
   const flash = { ...model, api: "google-generative-ai", provider: "google", id: "gemini-2.5-flash", reasoning: true, maxTokens: 65536 };
   const pro = { ...flash, id: "gemini-2.5-pro" };
   const ctx = { model, thinkingLevel: "off" as const, modelRegistry: { getAll: () => [flash, pro] } };
-  for (const extraction of [{ thinking: "high", outputTokens: "auto" }, { thinking: "high" }, { thinking: "medium" }]) {
-    const selected = resolveExtractionSelection(parseConfig({ extraction: { ...extraction, model: "google/gemini-2.5-flash" } }), ctx);
+  for (const { thinking, outputTokens } of [{ thinking: "high", outputTokens: "auto" }, { thinking: "high" }, { thinking: "medium" }]) {
+    const selected = resolveExtractionSelection(parseConfig({ model: `google/gemini-2.5-flash:${thinking}`, extraction: { outputTokens } }), ctx);
     assert.equal(selected.budget.outputTokens, 8192);
     assert.equal(selected.budget.outputAuto, true);
     assert.equal(selected.inherited, false);
-    assert.equal(selected.thinking, extraction.thinking);
+    assert.equal(selected.thinking, thinking);
   }
-  for (const [extraction, message] of [
-    [{ model: "google/gemini-2.5-flash", thinking: "max", outputTokens: "auto" }, /unsupported/i],
-    [{ model: "google/gemini-2.5-pro", thinking: "off", outputTokens: "auto" }, /positive thinking budget/],
-    [{ model: "google/gemini-2.5-pro", thinking: "high", outputTokens: "auto" }, /below maxOutputTokens/],
-    [{ model: "google/gemini-2.5-flash", thinking: "high", outputTokens: 8192 }, /below maxOutputTokens/],
+  for (const [model, outputTokens, message] of [
+    ["google/gemini-2.5-flash:max", "auto", /unsupported/i],
+    ["google/gemini-2.5-pro:off", "auto", /positive thinking budget/],
+    ["google/gemini-2.5-pro:high", "auto", /below maxOutputTokens/],
+    ["google/gemini-2.5-flash:high", 8192, /below maxOutputTokens/],
   ] as const) {
-    assert.throws(() => resolveExtractionSelection(parseConfig({ extraction }), ctx), { code: "CONFIG", message });
+    assert.throws(() => resolveExtractionSelection(parseConfig({ model, extraction: { outputTokens } }), ctx), { code: "CONFIG", message });
   }
 });
 
@@ -306,7 +421,7 @@ test("loaded /nunc command completes details by argument prefix without side eff
   assert(command?.getArgumentCompletions);
   const entries = f.runtime.session.sessionManager.getEntries();
   const details = { value: "details", label: "details", description: "Complete memory, budget, maintenance, and diagnostic report" };
-  assert.deepEqual((await command.getArgumentCompletions(""))?.map(c => c.value), ["details", "compact-for"]);
+  assert.deepEqual((await command.getArgumentCompletions(""))?.map(c => c.value), ["details", "model", "compact-for"]);
   assert.deepEqual(await command.getArgumentCompletions(" d"), [details]);
   for (const prefix of ["d", "det", "details"]) {
     assert.deepEqual(await command.getArgumentCompletions(prefix), [details]);

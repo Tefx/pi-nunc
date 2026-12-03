@@ -3,9 +3,11 @@ import type { MaintenanceResult } from "../engine/index.js";
 import { EngineError } from "../engine/validation.js";
 
 export { SUPPORTED_PI_RANGE, isSupportedPiVersion, assertSupportedPiVersion } from "./compat.js";
-export { parseConfig, readConfig, engineConfig, extractionBudget, mergeSettingsConfig, resolveExtractionSelection,
+export { parseConfig, readConfig, engineConfig, extractionBudget, mergeSettingsConfig, resolveExtractionModel, resolveExtractionSelection,
   parseNuncSettings, validateNuncSettings, resolveMemoryTools, resolveToolResultCleanup,
-  type NuncConfig, type NuncSettings, type ExtractionConfig, type ExtractionSelection, type HostCompactionSettings } from "./config.js";
+  parseModelSelector, getSessionModelOverride, setSessionModelOverride, clearSessionModelOverride,
+  type NuncConfig, type NuncSettings, type ExtractionConfig, type ExtractionModelContext, type ExtractionSelection,
+  type HostCompactionSettings, type ParsedModelSelector } from "./config.js";
 export { deriveSlotProvenance, project, eligibleStarts, withEffectiveMemory, carrierIndexIn, isNuncCarrier, peekMemoryAnchor, currentMemoryIndex, clearMemoryAnchors, MANUAL_MEMORY_TYPE, memoryRevision, revisionApplies } from "./projection.js";
 export { createMemorySurface, memorySurface, type MemorySurface, type MemoryView, type ManualSaveResult, type MemoryPatchParams, type MemoryPatchResult, type MemoryBudgetView, type MemoryFreeze } from "./manual.js";
 export { createContextSurface, contextSurface, type ContextSurface, type ContextObserver, type ContextView, type ExtractionContextSelection, type MaintenanceStart, type CurrentContext, type LastMainContext, type LastMaintenanceContext, type ContextLayout, type ContextBudget, type ToolsLayer, type ToolDefinitionView } from "./context.js";

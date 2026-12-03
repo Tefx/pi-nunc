@@ -15,13 +15,13 @@ import { maintenanceCalibrationRecord, hasEquivalentCalibrationRecord } from "./
 import { MEMORY_WRITING_GUIDANCE } from "./engine/policy.js";
 import { EngineError, engineErrorCode, record } from "./engine/validation.js";
 import { inputLimit, mainAdmissionLimit, mainContext, observeUsage, outputFloor, requestTokens } from "./engine/accounting.js";
-import { engineConfig, loadSettingsManager, parseConfig, readConfig, resolveExtractionSelection, resolveMemoryTools, resolveToolResultCleanup, validateNuncSettings, type NuncConfig } from "./pi/config.js";
+import { clearSessionModelOverride, engineConfig, getSessionModelOverride, loadSettingsManager, parseConfig, parseModelSelector, readConfig, resolveExtractionSelection, resolveMemoryTools, resolveToolResultCleanup, setSessionModelOverride, validateNuncSettings, type NuncConfig } from "./pi/config.js";
 import { MAINTENANCE_CALIBRATION_TYPE, projectMaintenanceCalibration, branchCalibrationRecords, deriveSlotProvenance, carrierIndexIn, clearMemoryAnchors, effectiveActive, eligibleCleanupScope, compactionCleanupScope, eligibleStarts, eligibleUsageEntryIds, originalResults, searchBranchHistory, project, sealDecisions, withEffectiveMemory, memoryRevision, revisionApplies } from "./pi/projection.js";
 import { assertPiContextCompatibility, assertSupportedPiVersion } from "./pi/compat.js";
 import { createMemorySurface, markUnconfirmed, sessionUnconfirmed } from "./pi/manual.js";
-import { createContextSurface } from "./pi/context.js";
+import { createContextSurface, type ExtractionContextSelection } from "./pi/context.js";
 import { Admission, type AdmissionLayoutEvent } from "./pi/admission.js";
-import { COMMAND_USAGE, commandCompletions, NuncUi, detailsLines } from "./ui/index.js";
+import { COMMAND_USAGE, commandCompletions, NuncUi, detailsLines, EXTRACTION_SOURCE_LABELS, modelLabel } from "./ui/index.js";
 
 import type { HostSettingsBinding, HostSettingsSource, MaintenanceEvent } from "./pi/index.js";
 
@@ -33,21 +33,19 @@ function errorMessage(error: unknown): string {
 
 // Keep unrelated config validation intact while separating extraction routing errors.
 function projectExtractionRouting(value: unknown, projectFields: (fields: Record<string, unknown>) => Record<string, unknown>): unknown {
-  return record(value) && record(value.extraction)
-    ? { ...value, extraction: projectFields(value.extraction) }
-    : value;
+  return record(value) ? projectFields(value) : value;
 }
 
 function mainSettings<T extends { globalNunc: unknown; projectNunc: unknown }>(host: T) {
-  const strip = ({ model: _model, thinking: _thinking, ...rest }: Record<string, unknown>) => rest;
+  const strip = ({ model: _model, models: _models, ...rest }: Record<string, unknown>) => rest;
   return { ...host, globalNunc: projectExtractionRouting(host.globalNunc, strip), projectNunc: projectExtractionRouting(host.projectNunc, strip) };
 }
 
 function mainEngineConfig(config: NuncConfig, model: Model<Api>, compaction: Parameters<typeof engineConfig>[2]) {
   // Legacy EngineConfig requires an extraction budget, even for main-only
   // planning. Its reserve must not veto a viable main plan.
-  const { model: _model, thinking: _thinking, ...extraction } = config.extraction ?? {};
-  return engineConfig({ ...config, extraction: { ...extraction, outputTokens: outputFloor(model) } }, model, compaction);
+  const { model: _model, models: _models, ...main } = config;
+  return engineConfig({ ...main, extraction: { ...main.extraction, outputTokens: outputFloor(model) } }, model, compaction);
 }
 
 export default function nunc(pi: ExtensionAPI): void {
@@ -62,7 +60,7 @@ export default function nunc(pi: ExtensionAPI): void {
   let headroomWarned = false;
   let runwayWarned = false;
   const diagnosedModels = new Set<string>();
-  let completionRegistry: ExtensionContext["modelRegistry"] | undefined;
+  let completionContext: ExtensionContext | undefined;
   type CompactForIntent = { marker: string; sessionId: string; leafId: string | null; generation: number;
     target: NonNullable<MaintenanceInput["target"]>; claimed: boolean;
     outcome?: NonNullable<MaintenanceResult["observations"]["target"]> };
@@ -110,7 +108,7 @@ export default function nunc(pi: ExtensionAPI): void {
     };
   };
   const selectedConfig = (ctx: ExtensionContext, host = getHostSettings(ctx)): ReturnType<typeof readConfig> & {
-    routingError?: { extractionError: string; configuredModel?: string; configuredThinking?: string };
+    routingError?: { extractionError: string; configuredModel?: string; source: "config" | "default" };
   } => {
     const flag = pi.getFlag("nunc-config");
     try { return readConfig(flag, ctx.cwd, host); }
@@ -118,13 +116,12 @@ export default function nunc(pi: ExtensionAPI): void {
       // Recover only invalid routing fields; the rest must still pass the
       // canonical parser. Preserve valid siblings for best-effort admission.
       let routingError: ReturnType<typeof selectedConfig>["routingError"];
-      const validateFields = ({ model, thinking, ...rest }: Record<string, unknown>) => {
-        for (const [key, value] of [["model", model], ["thinking", thinking]] as const) {
-          try { if (value !== undefined) Object.assign(rest, parseConfig({ extraction: { [key]: value } }).extraction); }
+      const validateFields = ({ model, models, ...rest }: Record<string, unknown>) => {
+        for (const [key, value] of [["model", model], ["models", models]] as const) {
+          try { if (value !== undefined) Object.assign(rest, parseConfig({ [key]: value })); }
           catch (cause) {
-            routingError ??= { extractionError: errorMessage(cause),
-              ...(typeof model === "string" ? { configuredModel: model } : {}),
-              ...(typeof thinking === "string" ? { configuredThinking: thinking } : {}) };
+            routingError ??= { extractionError: errorMessage(cause), source: model === undefined ? "default" : "config",
+              ...(typeof model === "string" ? { configuredModel: model } : {}) };
           }
         }
         return rest;
@@ -145,13 +142,20 @@ export default function nunc(pi: ExtensionAPI): void {
       return { ...selected, ...(routingError ? { routingError } : {}) };
     }
   };
-  const describeExtraction = (ctx: ExtensionContext, selected = selectedConfig(ctx)) => {
-    if (selected.routingError) return selected.routingError;
-    try { return resolveExtractionSelection(selected.config, ctx); }
-    catch (error) {
-      const { model, thinking } = selected.config.extraction ?? {};
-      return { extractionError: errorMessage(error), ...(model === undefined ? {} : { configuredModel: model }),
-        ...(thinking === undefined ? {} : { configuredThinking: thinking }) };
+  const describeExtraction = (ctx: ExtensionContext, selected?: ReturnType<typeof selectedConfig>): ExtractionContextSelection => {
+    const override = getSessionModelOverride(ctx.sessionManager, ctx.sessionManager.getSessionId());
+    try {
+      selected ??= selectedConfig(ctx);
+      if (override === undefined && selected.routingError) {
+        const selector = selected.routingError.configuredModel ?? selected.config.model;
+        return { ...selected.routingError, ...(selector === undefined ? {} : { source: "config", selector }) };
+      }
+      return resolveExtractionSelection(selected.config, ctx, override);
+    } catch (error) {
+      const selector = override ?? selected?.config.model;
+      return { extractionError: errorMessage(error),
+        ...(override !== undefined ? { source: "override" } : selected ? { source: selector === undefined ? "default" : "config" } : {}),
+        ...(selector === undefined ? {} : { configuredModel: selector, selector }) };
     }
   };
   let lastCleanupSetting: boolean | undefined;
@@ -471,10 +475,13 @@ export default function nunc(pi: ExtensionAPI): void {
     }
   };
   const ui = new NuncUi({ memory, context: contextView, supported, prepareSave: prepareUiCleanup });
+  const emitDiagnostic = (ctx: ExtensionContext, message: string, level: "warning" | "info") => {
+    try { pi.events.emit("nunc:diagnostic", { level, message }); } catch { /* Notification only. */ }
+    try { if (ctx.hasUI) ctx.ui.notify(`Nunc: ${message}`, level); else console.error(`Nunc: ${message}`); } catch { /* Observation only. */ }
+  };
   const notify = (ctx: ExtensionContext, message: string, level: "warning" | "info" = "warning") => {
     ui.noteDiagnostic(level, message);
-    try { pi.events.emit("nunc:diagnostic", { level, message }); } catch { /* Notification only. */ }
-    try { if (ctx.hasUI) ctx.ui.notify(`Nunc: ${message}`, level); else console.error(`Nunc: ${message}`); } catch { /* Never fall through to default summary. */ }
+    emitDiagnostic(ctx, message, level);
     if (level !== "info") try { ui.refresh(ctx); } catch { /* Observation only. */ }
   };
   observeLayout = event => {
@@ -583,7 +590,7 @@ export default function nunc(pi: ExtensionAPI): void {
     contextView.resetPath();
   };
   pi.on("session_start", (_event, ctx) => {
-    completionRegistry = ctx.modelRegistry;
+    completionContext = ctx;
     diagnosedModels.clear();
     lastCleanupSetting = undefined;
     resetPath(ctx);
@@ -604,16 +611,18 @@ export default function nunc(pi: ExtensionAPI): void {
   if (legacyHost) {
     const onNavigation = pi.on.bind(pi) as unknown as (event: "session_switch" | "session_fork", handler: (event: unknown, ctx: ExtensionContext) => void) => void;
     for (const name of ["session_switch", "session_fork"] as const) onNavigation(name, (_event, ctx) => {
+      completionContext = ctx;
       lastCleanupSetting = undefined;
       resetPath(ctx); ui.resetSession(); ui.attach(ctx);
     });
   }
-  pi.on("session_tree", (_event, ctx) => { resetPath(ctx); ui.refresh(ctx); });
+  pi.on("session_tree", (_event, ctx) => { completionContext = ctx; resetPath(ctx); ui.refresh(ctx); });
   pi.on("session_shutdown", (_event, ctx) => {
-    completionRegistry = undefined;
+    completionContext = undefined;
     resetPath(ctx); owner = undefined; unbindSettings(); admission.close(ctx); ui.shutdown(ctx);
   });
   pi.on("model_select", (_event, ctx) => {
+    completionContext = ctx;
     invalidate();
     try {
       admission.ensure(ctx);
@@ -621,7 +630,7 @@ export default function nunc(pi: ExtensionAPI): void {
     } catch (error) { notify(ctx, error instanceof Error ? error.message : "Cannot estimate selected model capacity"); }
     finally { ui.refresh(ctx); }
   });
-  pi.on("thinking_level_select", (_event, ctx) => { invalidate(); ui.refresh(ctx); });
+  pi.on("thinking_level_select", (_event, ctx) => { completionContext = ctx; invalidate(); ui.refresh(ctx); });
   pi.on("agent_settled", (_event, ctx) => { admission.settled(); ui.refresh(ctx); });
   pi.on("message_end", (event, ctx) => {
     ui.refresh(ctx);
@@ -741,6 +750,9 @@ export default function nunc(pi: ExtensionAPI): void {
       const loaded = await withCancellation(() => loadPolicy({ ...selected.config, ...(selected.configFile ? { configFile: selected.configFile } : {}) }), controller.signal);
       const policy = { ...loaded, user: loaded.user + (!intent && event.customInstructions ? `\nAdditional user maintenance preferences:\n${event.customInstructions}` : "") };
       if (controller.signal.aborted) throw new EngineError("CANCELLED", "Maintenance cancelled");
+      if (getSessionModelOverride(manager, binding.sessionId) !== (selection.source === "override" ? selection.selector : undefined)) {
+        throw new EngineError("CANCELLED", "Session model override changed during maintenance preparation");
+      }
       config.toolResultCleanup = opportunity.enabled;
       ui.refresh(ctx);
       const input = { binding, model, ...(selection.thinking !== undefined ? { thinking: selection.thinking } : {}), extraction, priorCleanup: projected.cleanup, slotProvenance, ...(target ? { target } : {}), fixed: f, memory: projected.memory, active,
@@ -854,11 +866,65 @@ export default function nunc(pi: ExtensionAPI): void {
       await ui.openOverlay(ctx);
     } catch (error) { notify(ctx, error instanceof Error ? error.message : "Invalid configuration"); }
   } });
-  pi.registerCommand("nunc", { description: "Show memory/report, or compact for a target model",
-    getArgumentCompletions: prefix => commandCompletions(prefix, completionRegistry?.getAll() ?? []),
+  const modelReport = (selection: ExtractionContextSelection) => {
+    const source = selection.source === undefined ? "unknown source" : EXTRACTION_SOURCE_LABELS[selection.source];
+    return "extractionError" in selection
+      ? `Maintenance execution model: unresolved; thinking: unresolved (${source}). Extraction unavailable: ${selection.extractionError}`
+      : `Maintenance execution model: ${modelLabel(selection.model)}; thinking: ${selection.thinking ?? "not set"} (${source})`;
+  };
+  pi.registerCommand("nunc", { description: "Show memory/report, choose a maintenance model, or compact for a target model",
+    getArgumentCompletions: prefix => {
+      const ctx = completionContext;
+      if (!ctx || !/^\s*(?:model|compact-for)\s/i.test(prefix)) return commandCompletions(prefix);
+      let catalog: Model<Api>[] = [];
+      try { catalog = ctx.modelRegistry.getAll(); } catch { /* Fixed candidates are still available. */ }
+      try {
+        if (/^\s*model\s/i.test(prefix)) {
+          let selected: ReturnType<typeof selectedConfig>;
+          try { selected = selectedConfig(ctx); } catch { return commandCompletions(prefix, catalog, { ctx, config: {} }); }
+          const current = describeExtraction(ctx, selected);
+          return commandCompletions(prefix, catalog, { ctx, config: selected.config, ...("extractionError" in current ? {} : { current }) });
+        }
+        return commandCompletions(prefix, catalog);
+      } catch { return commandCompletions(prefix); }
+    },
     handler: async (args, ctx) => {
+    const mode = args.trim();
+    if (mode === "model") {
+      try {
+        supported(ctx);
+        const selection = describeExtraction(ctx);
+        emitDiagnostic(ctx, modelReport(selection), "extractionError" in selection ? "warning" : "info");
+      } catch (error) { emitDiagnostic(ctx, errorMessage(error), "warning"); }
+      return;
+    }
     try {
-      const mode = args.trim();
+      const modelMatch = /^model\s+(.+)$/.exec(mode);
+      if (modelMatch) {
+        if (attempt || uiRunning || compactFor) throw new EngineError("INPUT", "Wait for active maintenance or cleanup to finish before switching Nunc model");
+        supported(ctx);
+        const manager = ctx.sessionManager, sessionId = manager.getSessionId();
+        const selector = modelMatch[1]!;
+        let selection: ExtractionContextSelection;
+        if (selector === "default") {
+          clearSessionModelOverride(manager, sessionId);
+          selection = describeExtraction(ctx);
+        } else {
+          const { canonical } = parseModelSelector(selector);
+          selection = resolveExtractionSelection(selectedConfig(ctx).config, ctx, canonical);
+          admission.ensure(ctx, selection.model);
+          setSessionModelOverride(manager, sessionId, canonical);
+        }
+        generation++;
+        headroomWarned = false;
+        if (selector === "default") {
+          try { admission.ensure(ctx); } catch (error) { notify(ctx, `Model override cleared; admission setup failed: ${errorMessage(error)}`); }
+        }
+        try { modelDiagnostics(ctx); } catch (error) { emitDiagnostic(ctx, `Model selection updated; diagnostics unavailable: ${errorMessage(error)}`, "warning"); }
+        try { ui.refresh(ctx); } catch { /* Refresh cannot roll back a committed selection. */ }
+        notify(ctx, modelReport(selection), "extractionError" in selection ? "warning" : "info");
+        return;
+      }
       const compactMatch = /^compact-for\s+(\S+)$/.exec(mode);
       if (compactMatch) {
         supported(ctx);
@@ -891,8 +957,7 @@ export default function nunc(pi: ExtensionAPI): void {
       if (!mode && ctx.mode === "tui") { await ui.openOverlay(ctx); return; }
       const warning = ui.currentWarning();
       const report = detailsLines({ view: contextView.read(ctx), diagnostics: ui.recentDiagnostics(), ...(warning ? { currentWarning: warning } : {}) });
-      try { pi.events.emit("nunc:diagnostic", { level: "info", message: report }); } catch { /* Observer only. */ }
-      try { if (ctx.hasUI) ctx.ui.notify(`Nunc: ${report}`, "info"); else console.error(`Nunc: ${report}`); } catch { /* Never fall through to default summary. */ }
+      emitDiagnostic(ctx, report, "info");
     } catch (error) { notify(ctx, error instanceof Error ? error.message : "Invalid configuration"); }
   } });
 }

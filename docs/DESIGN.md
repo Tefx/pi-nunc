@@ -106,7 +106,7 @@ Do not move the cut one message at a time or wait for the model to declare the e
 
 ## 3. One Maintenance: Model Judgment and Code-Enforced Budget
 
-Pi schedules maintenance using the main session's model and trigger. The normal path uses one logical extraction request with inherited model and thinking by default, or the user's explicitly configured extraction selection. There is no separate extractor agent, tool loop, or fixed smaller model. Bounded transient transport retries use the same frozen source, route, and cap; a completed bad extraction is not retried.
+Pi schedules maintenance using the main session's model and trigger. The normal path uses one logical extraction request with inherited model and thinking by default, or an explicit Role B selector from configuration or the current session override. There is no separate extractor agent, tool loop, or fixed smaller model. Bounded transient transport retries use the same frozen source, route, and cap; a completed bad extraction is not retried.
 
 1. Freeze the active path, M, B, K, model roles, and policy; calculate separate main and extraction budgets.
 2. Use complete M/B/K as the source, select the wire projection under §5, ask the continuation question in §2, and state the M budget, retiring B, and retained K.
@@ -162,7 +162,7 @@ Field names, full priority ordering, and JSON/tool carriers are implementation p
 Distinguish working trigger H, the advisory maintenance budget for M, the independent saved-memory hard limit, and retention ratio q. Actual retained M/K determine L; L is not another main-request rejection threshold.
 
 - **Role A (main session):** `ctx.model` and its effective Pi settings own the model window, H, ordinary M/K planning, and main admission and runway. The extraction selection does not change them.
-- **Role B (extraction):** Configured/effective `extractionModel` and `extractionThinking` own the separate `extractionBudget`: execution model window, media support, input admission, and output reserve/cap. The effective model's native route owns authentication and transport. Measure usage, cost where known, and latency against that route.
+- **Role B (extraction):** The effective `extractionModel` and `extractionThinking` determine the separate `extractionBudget`: execution model window, media support, input admission, and output reserve/cap. A session-scoped `/nunc model` override takes precedence over `nunc.model`, then the main session supplies the default model and thinking. The effective model's native route owns authentication and transport. Measure usage, cost where known, and latency against that route.
 - **Role C (optional `compact-for` target):** `target` supplies effective Pi settings for target M/K planning and projected capacity. It is not a request or a model switch.
 
 `CurrentContext` and `LastMaintenanceContext` keep these roles distinct in `/nunc details` and F7. `extractionError` scopes failure to extraction budget/status fields and does not hide valid main metrics. When `suggestedReserveTokens` is `undefined`, report the headroom problem without a numeric reserve suggestion.
@@ -323,6 +323,8 @@ Example:
   "policyFile": "./memory-policy.md",
   "memory": { "fraction": 0.10 },
   "rolling": { "keepRecentFraction": 0.5 },
+  "model": "openai/gpt-6.2-sol:low",
+  "models": ["openai/gpt-6.1-terra:medium", "google-vertex/gemini-4-hydrogen:low"],
   "extraction": { "toolResults": "auto" }
 }
 ```
@@ -331,7 +333,7 @@ Example:
 - Optional `memory.maxTokens` bounds maintenance planning. `memory.targetTokens` (default `8192`) supplies the organizing target via `memoryTarget(config)`. Without `memory.hardMaxTokens`, the hard limit is `null`; an explicit hard limit independently bounds extraction candidates and participates in the proactive patch growth limit `min(memoryTarget, explicitHard ?? Infinity)`. It does not retroactively shrink saved M or guarantee correct forgetting. Non-growing patch recovery is allowed. Use `hardMaxTokens` for an intentional explicit saved-memory ceiling.
 - `rolling.keepRecentFraction` defaults to `0.5`. Without an explicit fraction, `keepRecentTargetTokens = settings.keepRecentTokens > 1 ? max(1, settings.keepRecentTokens) : min(32768, max(1, floor(triggerTokens * 0.15)))`. An explicit positive integer `rolling.targetTokens` sets a soft target; configuring the fraction alone does not imply the default soft target. These are retention knobs, not reductions in the maintenance model's input capacity.
 - Pi settings own automatic maintenance and H. Cached tokens count for capacity.
-- `extraction.model` and `extraction.thinking` override only Role B. Validate explicit selections without silent substitution. See [Pi configuration](PI.md#load-and-configure) for settings precedence and compatibility, resource, and cross-provider data disclosures.
+- `nunc.model` sets the configured Role B selector; `nunc.models` supplies ordered Tab completion presets, not routes to try. `/nunc model <selector>` overrides only Role B for the current session, without writing to disk; `/nunc model default` clears the override. Validate explicit selections without silent substitution. See [Pi configuration](PI.md#load-and-configure) for settings precedence and compatibility, resource, and cross-provider data disclosures.
 - `extraction.toolResults: "auto"` uses the two-stage diet in §5.2. `"full"` prohibits tool-body truncation.
 - Example settings are adjustable. No task-category router, use counters, decay function, weight DSL, or cross-session toggle.
 

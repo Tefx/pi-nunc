@@ -13,7 +13,7 @@ import { openaiCodexProvider } from "@earendil-works/pi-ai/providers/openai-code
 import { answer, input } from "../engine/fixtures.js";
 import { maintenanceCalibrationRecord } from "../../src/engine/calibration.js";
 import { requestTokens, unknownUsage } from "../../src/engine/accounting.js";
-import { engineConfig } from "../../src/pi/config.js";
+import { engineConfig, setSessionModelOverride } from "../../src/pi/config.js";
 import { MAINTENANCE_CALIBRATION_TYPE } from "../../src/pi/projection.js";
 import type { AdmissionObservation } from "../../src/pi/admission.js";
 import { memorySurface } from "../../src/pi/manual.js";
@@ -28,16 +28,18 @@ test("actual UI cleanup preserves user-selected M across response and cancellati
   let ctx: ExtensionContext | undefined, api: ExtensionAPI | undefined;
   let responseObserved = Promise.withResolvers<unknown>();
   const usageEvents: unknown[] = [];
+  const reports: string[] = [];
   const admissions: AdmissionObservation[] = [];
   const f = await fixture({ diskSettings: true, globalSettings: { nunc: { memoryTools: true } },
     extras: [{ name: "capture-ui-cleanup-update", factory(pi) {
       api = pi; pi.on("session_start", (_event, current) => { ctx = current; });
       pi.on("model_select", (_event, current) => { ctx = current; });
       pi.events.on("nunc:ui-cleanup-usage", value => { usageEvents.push(value); responseObserved.resolve(value); });
+      pi.events.on("nunc:diagnostic", value => reports.push((value as { message: string }).message));
       pi.events.on("nunc:admission", value => admissions.push(value as AdmissionObservation));
     } }] });
   t.after(() => f.close());
-  for (const updateMode of ["nonempty", "empty", "legacy", "calibrated", "errorMessage", "endTurn", "deferred", "responseModel", "toolCall", "invalid-json", "hung-cancel", "hung-timeout", "policy-cancel", "policy-timeout", "wire-omitted", "wire-narrowed", "configured-route", "configured-failure", "configured-invalid", "configured-clamp-explicit", "configured-clamp-inherited"] as const) await t.test(updateMode, { timeout: 5000 }, async t => {
+  for (const updateMode of ["nonempty", "empty", "legacy", "calibrated", "errorMessage", "endTurn", "deferred", "responseModel", "toolCall", "invalid-json", "hung-cancel", "override-changed", "hung-timeout", "policy-cancel", "policy-timeout", "wire-omitted", "wire-narrowed", "configured-route", "configured-failure", "configured-invalid", "configured-clamp-explicit", "configured-clamp-inherited"] as const) await t.test(updateMode, { timeout: 5000 }, async t => {
   await f.runtime.newSession();
   assert(api);
   bindHostSettings(api.events, f.settings, { uiCleanupTimeoutMs: updateMode.endsWith("timeout") ? 200 : 60_000 });
@@ -54,8 +56,8 @@ test("actual UI cleanup preserves user-selected M across response and cancellati
   if (extraction) {
     new ModelRegistry(f.modelRuntime).registerProvider(extraction.provider);
     if (clamp) f.runtime.session.setThinkingLevel("high");
-    await writeFile(f.configFile, JSON.stringify({ ...f.config, extraction: { model: `acme/${extractionId}`,
-      thinking: clamp ? explicitClamp ? "high" : undefined : updateMode === "configured-invalid" ? "fast" : "low" } }));
+    const suffix = clamp ? explicitClamp ? ":high" : "" : updateMode === "configured-invalid" ? ":fast" : ":low";
+    await writeFile(f.configFile, JSON.stringify({ ...f.config, model: `acme/${extractionId}${suffix}` }));
     t.after(() => writeFile(f.configFile, JSON.stringify(f.config)));
   }
   const wireCaps: unknown[] = [];
@@ -178,7 +180,7 @@ test("actual UI cleanup preserves user-selected M across response and cancellati
   t.after(() => releaseCleanup.resolve());
   f.respond(async context => {
     cleanupStarted.resolve();
-    if (updateMode === "hung-cancel" || updateMode === "hung-timeout") await releaseCleanup.promise;
+    if (updateMode === "hung-cancel" || updateMode === "hung-timeout" || updateMode === "override-changed") await releaseCleanup.promise;
     assert(JSON.stringify(context.messages).includes(proposalText), "cleanup model must receive the user's proposed M");
     const response = fauxAssistantMessage(patch);
     if (updateMode === "invalid-json") response.content = [{ type: "text", text: '{"secret":"PRIVATE_RESPONSE_SNIPPET", broken' }];
@@ -269,6 +271,9 @@ test("actual UI cleanup preserves user-selected M across response and cancellati
   if (updateMode === "hung-cancel") {
     await cleanupStarted.promise;
     assert.equal(overlay.layerName, "saving");
+    await f.runtime.session.prompt("/nunc model session:low");
+    assert.equal(reports.at(-1), "Wait for active maintenance or cleanup to finish before switching Nunc model");
+    assert.equal(overlay.layerName, "saving");
     overlay.handleInput("\x1b");
     // Settlement must precede the provider's completion: cancellation cannot
     // rely on an SDK stream honoring the abort signal.
@@ -280,6 +285,20 @@ test("actual UI cleanup preserves user-selected M across response and cancellati
     releaseCleanup.resolve();
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(surface.read(ctx).memory.slots[0]?.text, slot.text);
+    overlay.dispose(); done.resolve(null); await opened;
+    return;
+  }
+  if (updateMode === "override-changed") {
+    await cleanupStarted.promise;
+    const before = manager.getEntries();
+    setSessionModelOverride(tuiCtx.sessionManager, tuiCtx.sessionManager.getSessionId(), "session");
+    releaseCleanup.resolve();
+    await responseObserved.promise;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(overlay.layerName, "edit");
+    assert.equal(overlay.draftText(), proposalText);
+    assert.match(overlay.render(120).join("\n"), /draft was not committed/);
+    assert.deepEqual(manager.getEntries(), before);
     overlay.dispose(); done.resolve(null); await opened;
     return;
   }
@@ -297,7 +316,7 @@ test("actual UI cleanup preserves user-selected M across response and cancellati
   if (routed) {
     assert.equal(f.calls.length - callsBefore, 1, "only the main anchor runs on Role A");
     assert.equal(extraction?.state.callCount, updateMode === "configured-invalid" || explicitClamp ? 0 : 1);
-    if (updateMode === "configured-invalid") assert.match(overlay.render(120).join("\n"), /Cleanup skipped .*Invalid extraction\.thinking/);
+    if (updateMode === "configured-invalid") assert.match(overlay.render(120).join("\n"), /Cleanup skipped .*Invalid thinking level "fast"/);
     else if (explicitClamp) {
       assert.equal(usageEvents.length, usageBeforeSave, "a preflight rejection is not an attempted call with unknown usage");
       assert.equal(admissions.length, admissionsBeforeSave, "preflight rejection never reaches admission");

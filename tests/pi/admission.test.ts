@@ -2,14 +2,14 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { runInNewContext } from "node:vm";
 import { createAssistantMessageEventStream, fauxProvider, InMemoryCredentialStore, type Api, type SimpleStreamOptions, type TranscriptContext, fauxAssistantMessage, getCurrentSystemPrompt, getCurrentTools, getSystemMessageText, normalizeContext, renderSystemMessageUpdate, type AssistantMessage, type AzureOpenAIResponsesOptions, type Model, type Context, type SystemMessage, type Tool, type ToolReference } from "@earendil-works/pi-ai";
-import { fixture, memoryPatch, responsesSSE } from "./fixtures.js";
+import { fixture, memoryPatch, preparedSurface, responsesSSE } from "./fixtures.js";
 import { answer, sourceRecords } from "../engine/fixtures.js";
 import { project } from "../../src/pi/projection.js";
 import { outputFloor, messageTokens, requestTokens, textTokens } from "../../src/engine/accounting.js";
 import { Admission, type AdmissionObservation } from "../../src/pi/admission.js";
 import { Type } from "typebox";
 import { createEventBus, ModelRuntime, ModelRegistry, type ExtensionAPI, type ExtensionContext, type ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { contextSurface } from "pi-nunc/pi";
+import { clearSessionModelOverride, contextSurface, setSessionModelOverride } from "pi-nunc/pi";
 import { buildContextNodes } from "../../src/ui/context-tree.js";
 import { engineConfig } from "../../src/pi/config.js";
 import { omitsRouteOutputCap } from "../../src/engine/pi-model.js";
@@ -693,7 +693,7 @@ async function harness(t: { after(fn: () => void): void }, api: Api = "openai-co
 }
 
 for (const target of ["secondary/large", "missing/large"]) test(`main turns tolerate extraction routing to ${target}`, async t => {
-  const f = await fixture({ config: { extraction: { model: target, outputTokens: 10000 } } });
+  const f = await fixture({ config: { model: target, extraction: { outputTokens: 10000 } } });
   t.after(() => f.close());
   const registry = new ModelRegistry(f.modelRuntime);
   const secondary = fauxProvider({ api: "openai-completions", provider: "secondary", models: [{ id: "large", contextWindow: 22000, maxTokens: 12000 }] });
@@ -706,6 +706,41 @@ for (const target of ["secondary/large", "missing/large"]) test(`main turns tole
   assert.equal(f.faux.state.callCount, 1);
   assert.equal(secondary.state.callCount, 0);
   assert.equal(registry.getRegisteredNativeProvider("secondary") !== secondary.provider, target === "secondary/large");
+});
+
+test("a session override wraps its provider on a main turn and bypasses a settings routing error for maintenance", async t => {
+  const { f, ctx, context, admissions } = await preparedSurface(t, { configFlag: false, diskSettings: true,
+    globalSettings: { nunc: { model: "session:fast", models: ["session", "secondary/large"] } } });
+  const registry = new ModelRegistry(f.modelRuntime);
+  const secondary = fauxProvider({ api: "openai-completions", provider: "secondary",
+    models: [{ id: "large", contextWindow: 60000, maxTokens: 8192, reasoning: true }] });
+  registry.registerProvider(secondary.provider);
+  const manager = ctx().sessionManager;
+  const sessionId = manager.getSessionId();
+  assert.match(context().read(ctx()).current.extractionError ?? "", /Invalid nunc\.model/);
+  assert.equal(registry.getRegisteredNativeProvider("secondary"), secondary.provider);
+  setSessionModelOverride(manager, sessionId, "secondary/large:low");
+  f.seed();
+  await f.runtime.session.prompt("Keep using the main model for this turn.");
+  assert.notEqual(registry.getRegisteredNativeProvider("secondary"), secondary.provider, "Admission.ensure wrapped the override before maintenance");
+  assert.equal(admissions.findLast(observation => observation.kind === "main")?.outcome, "delegate");
+  assert.equal(f.calls.length, 1);
+  assert.equal(secondary.state.callCount, 0);
+  const current = context().read(ctx()).current;
+  assert.equal(current.extractionError, undefined);
+  assert.equal(current.extractionModel?.provider, "secondary");
+
+  secondary.setResponses([(request, options) => {
+    assert.partialDeepStrictEqual(options, { reasoningEffort: "low" });
+    return memoryPatch(request);
+  }]);
+  await f.runtime.session.compact();
+  assert.equal(f.events.at(-1)?.result.ok, true);
+  assert.equal(secondary.state.callCount, 1);
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.runtime.session.model?.provider, f.faux.getModel().provider);
+  assert.equal(clearSessionModelOverride(manager, sessionId), true);
+  assert.match(context().read(ctx()).current.extractionError ?? "", /Invalid nunc\.model/);
 });
 
 test("actual native Responses serialization sends the post-authorization clamp and final observation", async t => {

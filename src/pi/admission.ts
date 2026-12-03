@@ -10,7 +10,7 @@ import { carrierIndexIn, isNuncCarrier, peekMemoryAnchor } from "./projection.js
 import { EngineError, engineErrorCode, integer, record } from "../engine/validation.js";
 import { omitsRouteOutputCap, recordMaintenanceWireOutputCap } from "../engine/pi-model.js";
 import { authorizePayload, hasCoupledThinkingBudget, jsonView, outputCapPaths, type PayloadObservation } from "./payload.js";
-import { loadSettingsManager, readConfig, resolveExtractionModel, type NuncConfig } from "./config.js";
+import { getSessionModelOverride, loadSettingsManager, readConfig, resolveExtractionModel, type NuncConfig } from "./config.js";
 
 type Installation = {
   wrapper: Provider;
@@ -286,9 +286,9 @@ export class Admission {
       : new Set(ctx.model ? [ctx.model.provider] : []);
     for (const id of ids) this.install(ctx, id);
     try {
-      const config = this.selectedConfig?.(ctx) ?? this.readSelectedConfig(ctx);
-      if (config.extraction?.model === undefined) return;
-      const selected = resolveExtractionModel(config, ctx);
+      const override = getSessionModelOverride(ctx.sessionManager, ctx.sessionManager.getSessionId());
+      const config = override === undefined ? this.selectedConfig?.(ctx) ?? this.readSelectedConfig(ctx) : {};
+      const selected = resolveExtractionModel(config, ctx, override);
       if (!ids.has(selected.provider)) this.install(ctx, selected.provider);
     } catch { /* Maintenance resolves and reports its own configuration failures. */ }
   }

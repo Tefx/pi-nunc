@@ -3,16 +3,23 @@ import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
 import { ModelRegistry } from "@earendil-works/pi-coding-agent";
-import { fixture, memoryPatch } from "./fixtures.js";
+import { fixture, memoryPatch, preparedSurface } from "./fixtures.js";
+import { setSessionModelOverride } from "../../src/pi/config.js";
 import { project } from "../../src/pi/projection.js";
 
 test("user cancellation discards targeted extraction and releases the intent for ordinary compaction", async t => {
-  const f = await fixture(); t.after(() => f.close()); f.seed();
+  const reports: string[] = [];
+  const { f } = await preparedSurface(t, { bus: bus => bus.on("nunc:diagnostic", value => reports.push((value as { message: string }).message)) });
+  f.seed();
   const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  t.after(() => release.resolve());
   const before = project(f.runtime.session.sessionManager.buildContextEntries());
   f.respond(async context => { entered.resolve(); await release.promise; return memoryPatch(context); });
   const work = f.runtime.session.prompt("/nunc compact-for nunc-pi-fixture/small");
-  await entered.promise;
+  await Promise.race([entered.promise, work]);
+  assert.equal(f.calls.length, 1);
+  await f.runtime.session.prompt("/nunc model session:medium");
+  assert.equal(reports.at(-1), "Wait for active maintenance or cleanup to finish before switching Nunc model");
   f.runtime.session.abortCompaction(); release.resolve(); await work;
   assert.equal(f.calls.length, 1);
   assert.equal(f.runtime.session.sessionManager.getEntries().filter(e => e.type === "compaction").length, 0);
@@ -38,9 +45,9 @@ test("a changed session branch cannot receive a stale targeted checkpoint", asyn
   assert.deepEqual(manager.getEntries(), before);
 });
 
-for (const change of ["catalog model", "configured thinking", "provider error"] as const) test(`compact-for does not save or fall back after Role B ${change}`, async t => {
+for (const change of ["catalog model", "configured thinking", "session override", "provider error"] as const) test(`compact-for does not save or fall back after Role B ${change}`, async t => {
   const reports: string[] = [];
-  const f = await fixture({ config: { extraction: { model: "acme/extract", thinking: "low" } },
+  const f = await fixture({ config: { model: "acme/extract:low" },
     bus: bus => bus.on("nunc:diagnostic", value => reports.push((value as { message: string }).message)) });
   t.after(() => f.close());
   const b = fauxProvider({ provider: "acme", api: "openai-completions",
@@ -61,7 +68,12 @@ for (const change of ["catalog model", "configured thinking", "provider error"] 
   assert.equal(b.state.callCount, 1);
   if (change === "catalog model") registry.registerProvider({ ...b.provider,
     getModels: () => b.provider.getModels().map(model => ({ ...model, contextWindow: model.contextWindow + 1000 })) });
-  if (change === "configured thinking") await writeFile(f.configFile, JSON.stringify({ ...f.config, extraction: { ...f.config.extraction, thinking: "medium" } }));
+  if (change === "configured thinking") await writeFile(f.configFile, JSON.stringify({ ...f.config, model: "acme/extract:medium" }));
+  if (change === "session override") {
+    // Same physical model and thinking; ownership/selector alone changed at the shared seam.
+    const { sessionManager } = f.runtime.services.resourceLoader.getExtensions().runtime.createContext();
+    setSessionModelOverride(sessionManager, sessionManager.getSessionId(), "acme/extract:low");
+  }
   release.resolve(); await pending;
   assert.equal(f.calls.length, 0);
   assert.equal(b.state.callCount, 1);

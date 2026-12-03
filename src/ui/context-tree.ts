@@ -1,6 +1,6 @@
 import type { ContextLayout, ContextMessage, ContextView, CurrentContext, LastMainContext, LastMaintenanceContext, ToolDefinitionView } from "../pi/context.js";
 import type { Slot, SlotProvenance } from "../engine/index.js";
-import { budgetLines, cleanupLines, extractionLines, firstLine, lastMainLines, maintenanceLines, memoryIndexLine, memoryOccupancy, modelLabel, planningLines, thousands, type DiagnosticNote } from "./status.js";
+import { budgetLines, cleanupLines, EXTRACTION_SOURCE_LABELS, extractionLines, firstLine, lastMainLines, maintenanceLines, memoryIndexLine, memoryOccupancy, modelLabel, planningLines, thousands, type DiagnosticNote } from "./status.js";
 
 export interface CtxNode {
   id: string;
@@ -30,10 +30,11 @@ function scopeCurrent(current: CurrentContext, add: (node: CtxNode) => string): 
     add({ id: "current:budget", label: "Budget", preview: budgetLines(current).join("\n"), children: [] }),
     add({ id: "current:counts", label: "Counts", preview: countsPreview(current.layout), children: [] }),
   ];
+  const source = current.extractionSource === undefined ? "" : ` · ${EXTRACTION_SOURCE_LABELS[current.extractionSource]}`;
   return {
     id: "scope:current",
     label: "Current projection",
-    description: `main ${modelLabel(current.model)}${current.extractionError === undefined ? "" : " · extraction unavailable"}`,
+    description: `main ${modelLabel(current.model)}${source}${current.extractionError === undefined ? "" : " · extraction unavailable"}`,
     preview: [
       `Main session model: ${modelLabel(current.model)}`,
       ...extractionLines(current),
@@ -166,10 +167,11 @@ function scopeLastMaintenance(last: LastMaintenanceContext | undefined, add: (no
       ],
     }));
   }
+  const source = last.extractionSource === undefined ? "" : ` · ${EXTRACTION_SOURCE_LABELS[last.extractionSource]}`;
   return {
     id: "scope:last-maintenance",
     label: "Last maintenance",
-    description: `${last.native}${last.engine ? `/${last.engine}` : ""}${last.extractionModel ? ` · execution ${modelLabel(last.extractionModel)}` : ""}`,
+    description: `${last.native}${last.engine ? `/${last.engine}` : ""}${source}${last.extractionModel ? ` · execution ${modelLabel(last.extractionModel)}` : ""}`,
     preview: summary,
     children,
   };

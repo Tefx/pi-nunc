@@ -18588,7 +18588,7 @@ phases:
       ([F3b], [F6], [F1], [F2b])'
 - id: nunc-model-command-and-presets
   name: Top-Level Nunc Model Config, Presets, and /nunc model Command
-  status: pending
+  status: done
   gate: Top-level nunc.model and nunc.models replace unpublished extraction.model
     and extraction.thinking with zero duplicate aliases; /nunc model supports inspection,
     session-scoped WeakMap reload-safe switching, default reset, fail-closed pre-commit
@@ -18725,7 +18725,7 @@ phases:
   - id: nunc-model-command-and-presets.selector-config-and-override
     name: Top-level model/models selector grammar, two-stage colon resolution, WeakMap
       override store, and Admission/Role-A routing seam
-    status: pending
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -18826,10 +18826,31 @@ phases:
       node --test pass counts for config.test.js and admission.test.js plus migrated
       suites.
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-03T16:25:27.716342Z'
+    done_at: '2026-12-03T16:34:40.786355+00:00'
+    evidence: 'Artifact:
+
+      - Commit: fast-forwarded from 67f530569e348c83363f2d9535121226831011ef (vectl/selector-config-and-override)
+      onto main; worktree and branch removed; codegraph synced.
+
+
+      Verification:
+
+      - Run: env -u NODE_OPTIONS npm run build && env -u NODE_OPTIONS node --test
+      dist/tests/pi/config.test.js dist/tests/pi/admission.test.js ... -> passed (build/bundle
+      ok; 198 targeted Pi tests including 46/46 config and 49/49 admission passed;
+      304/304 engine tests passed; git diff --check and literal CJK/private-path scan
+      passed across all 14 changed files).
+
+
+      Spec link:
+
+      - nunc-model-command-and-presets.selector-config-and-override ([SEL1]-[SEL7])'
   - id: nunc-model-command-and-presets.command-context-and-ui
     name: /nunc model command, Tab candidate completions, Context/Status reporting,
       and UI/TUI test closure
-    status: pending
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ contract-and-simplicity]\n\nDeliver:\n- [CMD1] src/ui/status.ts & src/ui/index.ts:\
       \ Update COMMAND_USAGE to \"Usage: /nunc [details | model [<provider/model-id[:thinking]>\
@@ -18909,10 +18930,37 @@ phases:
     depends_on:
     - nunc-model-command-and-presets.selector-config-and-override
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-03T16:34:45.083652Z'
+    done_at: '2026-12-03T16:47:11.582399+00:00'
+    evidence: 'Artifact:
+
+      - Commit: rebased de78154f8c2b9fc21b6d5fc63dc31a1928de65b3 onto main (6baf2901
+      / b3446de) and fast-forwarded to f738d8f17846443ac566d38ef64af2e4f1c219fe on
+      main; worktree and branch removed; codegraph synced.
+
+
+      Verification:
+
+      - Run (before docs-only rebase, zero src/scripts/tests diff after rebase): env
+      -u NODE_OPTIONS npm run build && env -u NODE_OPTIONS node --test dist/tests/pi/{footer,reporting,context-view,compact-for,compact-for-lifecycle,maintenance-calibration,ui-cleanup-update,overlay-contract,ui-panel}.test.js
+      -> 140/140 passed (0 failures, 0 skips) including stock PTY TUI test (scripts/observe-ui.mjs).
+
+      - Run after completion-filter fix (de78154f): env -u NODE_OPTIONS npm run build
+      && env -u NODE_OPTIONS node --test dist/tests/pi/compact-for.test.js -> 9/9
+      passed (verified /nunc model mod filters presets vs fallback physical catalog).
+
+      - git diff --check and zero-CJK / zero-private-path hygiene checks passed.
+
+
+      Spec link:
+
+      - nunc-model-command-and-presets.command-context-and-ui ([CMD1]-[CMD3], [CTX1],
+      [UI1])'
   - id: nunc-model-command-and-presets.docs-and-hygiene
     name: Documentation update for top-level nunc.model, nunc.models, and /nunc model
       command
-    status: pending
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -19002,10 +19050,30 @@ phases:
     depends_on:
     - nunc-model-command-and-presets.selector-config-and-override
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-03T16:34:45.083853Z'
+    done_at: '2026-12-03T16:39:26.418934+00:00'
+    evidence: 'Artifact:
+
+      - Commit: fast-forwarded from 6baf29016a94221026fc38203aad17f3dea64163 (vectl/docs-and-hygiene)
+      onto main; worktree and branch removed.
+
+
+      Verification:
+
+      - Run: docs hygiene script -> "docs hygiene OK"; link/anchor check across 17
+      Markdown files -> 129 relative links and 61 heading anchors resolved; zero legacy
+      extraction.model / extraction.thinking in README.md, docs/*.md, or policies/**;
+      git diff --check clean.
+
+
+      Spec link:
+
+      - nunc-model-command-and-presets.docs-and-hygiene ([DOC1]-[DOC6])'
   - id: nunc-model-command-and-presets.gate
     name: 'Phase acceptance gate: full CI, tarball smoke, doc links, hygiene, and
       contract audit'
-    status: pending
+    status: done
     description: 'step_type: gate
 
       repo_change_policy: no_repo_change
@@ -19075,4 +19143,120 @@ phases:
     depends_on:
     - nunc-model-command-and-presets.command-context-and-ui
     - nunc-model-command-and-presets.docs-and-hygiene
+    - nunc-model-command-and-presets.gate-repair
     agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2026-12-03T16:56:12.889861Z'
+    done_at: '2026-12-03T16:59:15.142448+00:00'
+    evidence: 'Gate PASS (PHASE_GATE DELTA at git:d355df84a856908e9d4823a2cda139d5003ed06e;
+      prior FULL gate at git:31e17a2de9111ad69dd949769ec6bd46e7e8acec):
+
+      - Validator: review_report_validator.py --kind gate --binding /tmp/nunc-gate-delta-binding-fokeebpe.json
+      /tmp/nunc-gate-delta-report-fokeebpe.json -> valid:true, binding_checked:true,
+      evidence_disposition:POSITIVE_GATE_EVIDENCE, findings:[].
+
+      - G1 PROVEN: unified top-level nunc.model / nunc.models (zero extraction.model/extraction.thinking
+      aliases), two-stage colon resolution, WeakMap reload-safe override store, /nunc
+      model inspection/switching/default delegating to parseModelSelector, pre-commit
+      Admission.ensure, Tab completions, Context/Status reporting.
+
+      - G2 PROVEN: npm run build + npm run check:ci exited 0 (916 passed, 0 failed,
+      2 optional external Dasein skips across 64 files; unpacked tarball smoke and
+      stock TUI ui-panel passed).
+
+      - G3 PROVEN: all 65 relative links and 24 heading fragments resolved; zero private
+      identifiers or unexpected CJK across changed code, docs, and active phase; 46
+      historical completed phases in plan.yaml untouched.'
+  - id: nunc-model-command-and-presets.gate-repair
+    name: 'Post-gate repair: /nunc model selector delegation and completion test update'
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+      [REQUIRES_SKILL: contract-and-simplicity]
+
+
+      Deliver:
+
+      - [G1] src/index.ts: Delegate `/nunc model <selector>` parsing to the single
+      shared `parseModelSelector` grammar authority by replacing `/^model\s+(\S+)$/`
+      with `/^model\s+(.+)$/` so whitespace around the first `/` (e.g., `/nunc model
+      nunc-pi-fixture / large:low`) canonicalizes and commits cleanly while `"session
+      extra"`, `"default extra"`, and malformed internal whitespace fail with a validation
+      error without mutating `S_pre`, preserving busy guards (`attempt || uiRunning
+      || compactFor`), `supported(ctx)`, and pre-commit `admission.ensure(ctx, selection.model)`.
+
+      - [G1-test] tests/pi/reporting.test.ts: Verify `/nunc model nunc-pi-fixture
+      / large:low` canonicalizes and commits `"nunc-pi-fixture/large:low"` while `"model
+      session extra"` and `"model default extra"` fail with selector validation errors
+      and leave the prior session override unchanged.
+
+      - [G2] tests/pi/config.test.ts: Update the loaded `/nunc` command completion
+      assertion (line 424) from `["details", "compact-for"]` to `["details", "model",
+      "compact-for"]`, preserving all existing prefix and non-mutation assertions.
+
+
+      Implementation Notes (Non-Binding):
+
+      - `src/index.ts:902` currently uses `/^model\s+(\S+)$/` on trimmed `mode`, causing
+      whitespace around `/` to fall through to `COMMAND_USAGE` instead of reaching
+      `parseModelSelector(selector)` in `src/pi/config.ts`.
+
+      - `tests/pi/reporting.test.ts:95` currently asserts `/Usage:/` for `"model session
+      extra"`; update it to match the `parseModelSelector` validation error and cover
+      `"model default extra"` alongside `"model nunc-pi-fixture / large:low"`.
+
+
+      Boundary:
+
+      - Owner: frontend-engineer; surgical post-gate repository repair scoped to the
+      three listed files only.
+
+      - scope.allowed_paths: ["src/index.ts", "tests/pi/reporting.test.ts", "tests/pi/config.test.ts"]
+
+      - scope.blocked_paths: ["src/engine/**", "src/pi/config.ts", "src/pi/admission.ts",
+      "src/pi/context.ts", "src/ui/**", "docs/**", "README.md", "plan.yaml", "package.json"]
+
+
+      Admit:
+
+      - Clean build and passing targeted suite: `env -u NODE_OPTIONS npm run build
+      && env -u NODE_OPTIONS node --test dist/tests/pi/config.test.js dist/tests/pi/reporting.test.js
+      dist/tests/pi/compact-for.test.js`.
+
+
+      Recovery:
+
+      - Fix regressions within allowed_paths in the worktree; stop and report if any
+      contract change outside allowed_paths is required.'
+    verification: env -u NODE_OPTIONS npm run build && env -u NODE_OPTIONS node --test
+      dist/tests/pi/config.test.js dist/tests/pi/reporting.test.js dist/tests/pi/compact-for.test.js
+    depends_on:
+    - nunc-model-command-and-presets.command-context-and-ui
+    - nunc-model-command-and-presets.docs-and-hygiene
+    agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-03T16:53:59.732455Z'
+    done_at: '2026-12-03T16:56:06.592862+00:00'
+    evidence: 'Artifact:
+
+      - Commit: 4a3de2b9c79fb19ba90622584aac6165a071b84d fast-forwarded onto main;
+      worktree and branch removed; codegraph synced.
+
+
+      Verification:
+
+      - Run: env -u NODE_OPTIONS npm run build && env -u NODE_OPTIONS node --test
+      dist/tests/pi/config.test.js dist/tests/pi/reporting.test.js dist/tests/pi/compact-for.test.js
+      -> build passed; 82/82 tests passed across 3 files (0 failures, 0 skips).
+
+      - Diff verified: src/index.ts delegates /nunc model <selector> directly to parseModelSelector
+      (/^model\s+(.+)$/), tests/pi/reporting.test.ts verifies "model nunc-pi-fixture
+      / large:low" canonicalization and invalid selector S_pre preservation, tests/pi/config.test.ts:424
+      expects ["details", "model", "compact-for"].
+
+
+      Spec link:
+
+      - nunc-model-command-and-presets.gate-repair ([G1], [G1-test], [G2])'

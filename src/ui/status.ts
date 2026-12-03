@@ -1,5 +1,7 @@
-import { VERSION } from "@earendil-works/pi-coding-agent";
+import type { Api, Model } from "@earendil-works/pi-ai";
+import { VERSION, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { PlanningEstimate } from "../engine/types.js";
+import { resolveExtractionModel, resolveExtractionSelection, type ExtractionSelection, type NuncConfig } from "../pi/config.js";
 import type { ContextLayout, ContextView, CurrentContext, LastMainContext, LastMaintenanceContext } from "../pi/context.js";
 
 export type FooterTone = "dim" | "accent" | "warning" | "error";
@@ -14,28 +16,76 @@ export interface CompactFooterInput {
 }
 export interface DiagnosticNote { level: "warning" | "error" | "info"; message: string }
 
-export const COMMAND_USAGE = "Usage: /nunc [details | compact-for <provider/model-id>]";
+export const COMMAND_USAGE = "Usage: /nunc [details | model [<provider/model-id[:thinking]> | session[:thinking] | default] | compact-for <provider/model-id>]";
 export const UNLOAD_LIMIT = "Manual edits not yet absorbed by the next native compaction need a current Nunc to interpret; unload or older Nunc still reads the last native summary.";
 export const DIAGNOSTIC_LIMIT = 20;
 
 const COMPLETIONS = [
   { value: "details", label: "details", description: "Complete memory, budget, maintenance, and diagnostic report" },
+  { value: "model", label: "model", description: "Inspect or change the maintenance execution model for this session" },
   { value: "compact-for", label: "compact-for", description: "Compact for a target model without switching the session model" },
 ] as const;
 
-export function commandCompletions(prefix: string, models: readonly { provider: string; id: string; name: string; contextWindow: number }[] = []): { value: string; label: string; description: string }[] | null {
+type Completion = { value: string; label: string; description: string };
+type ModelCompletions = {
+  ctx: Pick<ExtensionContext, "model" | "thinkingLevel" | "modelRegistry">;
+  config: NuncConfig;
+  current?: ExtractionSelection;
+};
+
+function modelCompletions(query: string, catalog: Model<Api>[], options?: ModelCompletions): Completion[] {
+  const { config = {}, ctx, current } = options ?? {};
+  const order = new Set(config.models);
+  if (config.model !== undefined) order.add(config.model);
+  order.add("session").add("default");
+  const matches = (selector: string, model?: Model<Api>) => selector.toLowerCase().includes(query) || model?.name.toLowerCase().includes(query) === true;
+  if (!config.models?.length) {
+    const physical = catalog.filter(model => model.api !== "pi-virtual");
+    let authenticated: Model<Api>[] = [];
+    try { if (ctx) authenticated = physical.filter(model => ctx.modelRegistry.hasConfiguredAuth(model)); } catch { /* Use the physical catalog. */ }
+    const fallback = (authenticated.length ? authenticated : physical)
+      .filter(model => !order.has(modelLabel(model)) && matches(modelLabel(model), model))
+      .sort((a, b) => modelLabel(a).localeCompare(modelLabel(b))).slice(0, 50);
+    for (const model of fallback) order.add(modelLabel(model));
+  }
+  const resolution = { model: ctx?.model, modelRegistry: { getAll: () => catalog } };
+  return [...order].flatMap(selector => {
+    if (selector === "default") return matches(selector) ? [{ value: "model default", label: selector,
+      description: current?.source === "default" ? "Clear session override · current" : "Clear session override" }] : [];
+    let model: Model<Api> | undefined;
+    let isCurrent = current?.selector === selector;
+    try { model = resolveExtractionModel(config, resolution, selector); } catch { /* Keep unavailable presets visible. */ }
+    if (!matches(selector, model)) return [];
+    if (ctx && model && current && modelLabel(model) === modelLabel(current.model) && !isCurrent) {
+      const thinkingLevel = ctx.thinkingLevel;
+      try { isCurrent = resolveExtractionSelection(config, { ...resolution, ...(thinkingLevel === undefined ? {} : { thinkingLevel }) }, selector).thinking === current.thinking; } catch { /* Not an effective selection. */ }
+    }
+    const base = selector.includes("/") ? model && modelLabel(model) : "session";
+    const thinking = base && selector !== base ? selector.slice(base.length) : undefined;
+    return [{ value: `model ${selector}`, label: selector, description: [
+      model ? `${model.name} · ${thousands(model.contextWindow)} context` : selector === "session" ? "Use the session model" : "Unavailable model",
+      thinking, isCurrent ? "current" : undefined,
+    ].filter(Boolean).join(" · ") }];
+  });
+}
+
+export function commandCompletions(prefix: string, models: Model<Api>[] = [], options?: ModelCompletions): Completion[] | null {
   const trimmed = prefix.trimStart();
+  const model = /^model\s+(.*)$/i.exec(trimmed);
+  if (model) {
+    const hits = modelCompletions(model[1]!.trim().toLowerCase(), models, options);
+    return hits.length ? hits : null;
+  }
   const target = /^compact-for\s+(\S*)$/.exec(trimmed);
   if (target) {
     const query = target[1]!.toLowerCase();
-    const hits = models.filter(m => `${m.provider}/${m.id} ${m.name}`.toLowerCase().includes(query))
-      .sort((a, b) => `${a.provider}/${a.id}`.localeCompare(`${b.provider}/${b.id}`))
-      .slice(0, 50).map(m => ({ value: `compact-for ${m.provider}/${m.id}`, label: `${m.provider}/${m.id}`,
-        description: `${m.name} · ${m.contextWindow.toLocaleString("en-US")} context · target only` }));
+    const hits = models.filter(m => `${modelLabel(m)} ${m.name}`.toLowerCase().includes(query))
+      .sort((a, b) => modelLabel(a).localeCompare(modelLabel(b)))
+      .slice(0, 50).map(m => ({ value: `compact-for ${modelLabel(m)}`, label: modelLabel(m),
+        description: `${m.name} · ${thousands(m.contextWindow)} context · target only` }));
     return hits.length ? hits : null;
   }
-  if (trimmed.includes(" ")) return null;
-  const hits = COMPLETIONS.filter(item => item.value.startsWith(trimmed));
+  const hits = COMPLETIONS.filter(item => item.value.startsWith(trimmed.toLowerCase()));
   return hits.length ? hits.map(item => ({ ...item })) : null;
 }
 
@@ -95,15 +145,18 @@ export function modelLabel(model: CurrentContext["model"]): string {
   return model ? `${model.provider}/${model.id}` : "no model";
 }
 
+export const EXTRACTION_SOURCE_LABELS = { override: "session override", config: "configured", default: "session default" } satisfies Record<ExtractionSelection["source"], string>;
+
 export function extractionLines(context: CurrentContext | LastMaintenanceContext): string[] {
   const lines = [];
   if (context.extractionModel || context.extractionError !== undefined) {
-    const configuredModel = context.configuredExtractionModel ?? (context.extractionModel ? "session default" : undefined);
-    lines.push(`Maintenance execution model: ${context.extractionModel ? modelLabel(context.extractionModel) : "unresolved"}${configuredModel === undefined ? "" : ` · configured ${configuredModel}`}`);
+    const source = context.extractionSource === undefined ? undefined : EXTRACTION_SOURCE_LABELS[context.extractionSource];
+    const selector = context.extractionSelector;
+    lines.push(`Maintenance execution model: ${context.extractionModel ? modelLabel(context.extractionModel) : "unresolved"}${source === undefined ? "" : ` · ${source}${selector === undefined ? "" : ` ${selector}`}`}`);
     const thinking = context.extractionThinking ?? (context.extractionError !== undefined ? "unresolved" : "not set");
-    const source = context.configuredExtractionThinking !== undefined ? ` · configured ${context.configuredExtractionThinking}`
+    const thinkingSource = context.configuredExtractionThinking !== undefined ? ` · ${context.extractionSource === "override" ? "explicit" : "configured"} ${context.configuredExtractionThinking}`
       : context.extractionThinkingInherited ? " · inherited from session" : "";
-    lines.push(`Maintenance thinking: ${thinking}${source}`);
+    lines.push(`Maintenance thinking: ${thinking}${thinkingSource}`);
   }
   if (context.extractionError !== undefined) lines.push(`Extraction unavailable: ${context.extractionError}`);
   return lines;

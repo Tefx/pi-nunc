@@ -4,7 +4,7 @@ import type { MemoryFreeze, MemoryView } from "../pi/manual.js";
 import { NuncOverlay, type OverlayHost } from "./overlay.js";
 import { compactFooter, DIAGNOSTIC_LIMIT, type DiagnosticNote } from "./status.js";
 
-export { COMMAND_USAGE, commandCompletions, detailsLines } from "./status.js";
+export { COMMAND_USAGE, commandCompletions, detailsLines, EXTRACTION_SOURCE_LABELS, modelLabel } from "./status.js";
 
 export class NuncUi {
   private warning: string | undefined;

@@ -42,6 +42,54 @@ test("compact-for completes registered model identities dynamically without requ
   assert.equal(f.events[0]!.result.observations.target!.provider, "nunc-pi-fixture");
 });
 
+test("model Tab completion keeps presets ordered and switches to the filtered physical catalog when cleared", async t => {
+  const { f, ctx, context } = await preparedSurface(t, { config: { model: "nunc-pi-fixture/large", models: ["acme/worker:low", "acme/worker:tag", "session:off"] } });
+  const registry = ctx().modelRegistry;
+  const provider = fauxProvider({ provider: "acme", api: "openai-completions", models: [
+    { id: "worker", name: "Reasoning Worker", contextWindow: 48000, reasoning: true },
+    { id: "worker:tag", name: "Tagged Worker", contextWindow: 49000 },
+    ...Array.from({ length: 55 }, (_, i) => ({ id: `model-${String(54 - i).padStart(2, "0")}`, name: `Number ${54 - i}`, contextWindow: 32000 })),
+  ] });
+  registry.registerProvider(provider.provider);
+  registry.registerVirtualModel({ provider: "virtual-test", id: "router", name: "Virtual Router", contextWindow: 48000, maxTokens: 4096,
+    route: () => ({ model: f.faux.getModel(), thinkingLevel: "off" }) });
+  const command = commandOf(f);
+  const complete = (prefix = "model ") => command.getArgumentCompletions!(prefix);
+  const values = async (prefix?: string) => (await complete(prefix))?.map(c => c.value);
+  const before = f.runtime.session.sessionManager.getEntries();
+  await f.runtime.session.prompt("/nunc model acme/worker:low");
+  assert.deepEqual(await values(), ["model acme/worker:low", "model acme/worker:tag", "model session:off", "model nunc-pi-fixture/large", "model session", "model default"]);
+  assert.equal(await values("model mod"), undefined);
+  assert.match((await complete("model REASONING WORK"))![0]!.description!, /Reasoning Worker.*48,000 context.*:low.*current/);
+  const tagged = (await complete("model TAGGED"))![0]!;
+  assert.equal(tagged.label, "acme/worker:tag");
+  assert.match(tagged.description!, /Tagged Worker.*49,000 context/);
+  assert.doesNotMatch(tagged.description!, /:tag|current/);
+  const native = new CombinedAutocompleteProvider([command], f.cwd);
+  const input = "/nunc model ACME/WORKER:L";
+  const suggestions = await native.getSuggestions([input], 0, input.length, { signal: new AbortController().signal });
+  assert(suggestions?.items[0]);
+  assert.equal(native.applyCompletion([input], 0, input.length, suggestions.items[0], suggestions.prefix).lines[0]!.trimEnd(), "/nunc model acme/worker:low");
+
+  await writeFile(f.configFile, JSON.stringify({ ...f.config, models: [] }));
+  await f.modelRuntime.setRuntimeApiKey("acme", "offline-test-key");
+  const fallback = (await values())!;
+  assert.deepEqual(fallback.slice(0, 4), ["model nunc-pi-fixture/large", "model session", "model default", "model acme/model-00"]);
+  assert.equal(fallback.length, 53);
+  assert.equal(fallback.at(-1), "model acme/model-49");
+  assert.deepEqual(await values("model mod"), fallback.slice(3));
+  assert.deepEqual(await values("model NUMBER 54"), ["model acme/model-54"], "filtering precedes the catalog cap");
+  assert.equal(await values("model virtual-test"), undefined);
+  await writeFile(f.configFile, "{");
+  assert.deepEqual(await values("model NUMBER 54"), ["model acme/model-54"], "invalid config does not disable physical completions");
+  await writeFile(f.configFile, JSON.stringify(f.config));
+  await f.runtime.session.prompt("/nunc model default");
+  assert.equal(context().read(ctx()).current.extractionSource, "config");
+  assert.match((await complete("model nunc-pi-fixture/large"))![0]!.description!, /current/);
+  assert.deepEqual(f.runtime.session.sessionManager.getEntries(), before);
+  assert.equal(f.calls.length, 0);
+});
+
 test("compact-for saves once using the current model, preserves full sources, and leaves auto-compaction off", async t => {
   const notes: string[] = [];
   const f = await fixture({ bus: bus => bus.on("nunc:diagnostic", value => notes.push((value as { message: string }).message)) });
@@ -87,7 +135,7 @@ test("compact-for plans with Role C but uses independently wrapped Role B and fu
   const registry = new ModelRegistry(f.modelRuntime);
   registry.registerProvider(extraction.provider);
   const settings = { compaction: f.settings.getCompactionSettings(),
-    nunc: { extraction: { model: "acme/extract", thinking: "low", outputTokens: 4096 } } };
+    nunc: { model: "acme/extract:low", extraction: { outputTokens: 4096 } } };
   bindHostSettings(pi().events, SettingsManager.inMemory(settings));
   f.runtime.session.setThinkingLevel("medium");
   const main = f.runtime.session.model!;
@@ -148,7 +196,7 @@ test("native compaction validates explicit thinking inside maintain and clamps i
   const manager = f.runtime.session.sessionManager;
   const before = manager.getEntries();
   const route = { model: `acme/${modelId}` };
-  await writeFile(f.configFile, JSON.stringify({ ...f.config, extraction: { ...route, thinking: "high" } }));
+  await writeFile(f.configFile, JSON.stringify({ ...f.config, model: `${route.model}:high` }));
   await assert.rejects(f.runtime.session.compact(), /cancel/i);
   const explicit = f.events.at(-1)?.result;
   assert(explicit && !explicit.ok);
@@ -161,7 +209,7 @@ test("native compaction validates explicit thinking inside maintain and clamps i
   assert(cap && cap >= 8192 && cap < 24576);
   assert.equal(explicit.observations.accounting?.outputLimitedBy, "window");
 
-  await writeFile(f.configFile, JSON.stringify({ ...f.config, extraction: route }));
+  await writeFile(f.configFile, JSON.stringify({ ...f.config, ...route }));
   extraction.setResponses([(request, options) => {
     assert.partialDeepStrictEqual(options, { maxTokens: cap, thinking: { enabled: true, budgetTokens: cap - 1024 } });
     return memoryPatch(request);

@@ -15,7 +15,7 @@ Compaction:    F | M | B | K   -->   updated M + retained K
 
 1. **Verbatim recent history (`R` / `K`):** Recent turns stay verbatim so the model sees exact tool calls, outputs, and immediate context.
 2. **Anchored working memory (`M`):** Information that still matters after older turns age out—goals, constraints, decisions, inputs, and unfinished work—lives in discrete text slots (`{ id, text }`). During normal turns, unchanged `M` stays anchored at the history boundary where it was last sent (`R_before | M | R_after`), keeping the prompt prefix stable for provider caching.
-3. **Incremental maintenance:** When Pi triggers compaction (threshold, overflow recovery, or `/compact`), Nunc splits active history into retiring `B` and retained `K`, then performs one extraction transaction using the current model and thinking by default, or the explicitly configured extraction selection. Bounded transient transport retries stay on the same route; there is no model-repair loop. The model returns a structured JSON patch (`add`, `update`, `remove`, `priority`, `required`, and optional `toolResultEdits`). All `required` items are kept together. Capacity, cancellation and provider-error failures preserve existing state. Eligible completed-response failures can instead save a mechanical window roll with unchanged `M` and retained `K`, visibly marking that retired history was not extracted. Targeted compaction does not use that fallback.
+3. **Incremental maintenance:** When Pi triggers compaction (threshold, overflow recovery, or `/compact`), Nunc splits active history into retiring `B` and retained `K`, then performs one extraction transaction using the current model and thinking by default, or the effective extraction selection described below. Bounded transient transport retries stay on the same route; there is no model-repair loop. The model returns a structured JSON patch (`add`, `update`, `remove`, `priority`, `required`, and optional `toolResultEdits`). All `required` items are kept together. Capacity, cancellation and provider-error failures preserve existing state. Eligible completed-response failures can instead save a mechanical window roll with unchanged `M` and retained `K`, visibly marking that retired history was not extracted. Targeted compaction does not use that fallback.
 4. **Tool-result cleanup & overflow calibration:** Completed business-tool outputs that have already been distilled into `M` (or duplicated in `K`) can be compacted or summarized in place while keeping raw originals in the session JSONL. If a provider undercounts tokens or rejects a maintenance request for context overflow, Nunc records branch-bound calibration so a later attempt can use a smaller eligible payload or fail without dispatching the same rejected request.
 
 ## Tools and TUI
@@ -24,6 +24,7 @@ Compaction:    F | M | B | K   -->   updated M + retained K
 
 - **`/nunc` or `F7`:** Opens the Nunc overlay in TUI mode (`Slots` tab to search, preview, edit, or delete memory slots; `Context` tab to inspect the live `F / M / R` layout, token budgets, and last maintenance record). In non-TUI modes, `/nunc` prints the full text report.
 - **`/nunc details`:** Prints the text report (slot occupancy, budgets, last main/maintenance status, and recent diagnostics) without calling a model.
+- **`/nunc model [<selector> | default]`:** With no argument, show the effective maintenance model, thinking, and source. A selector sets a session-only override; `default` clears it and returns to configuration or the session default. Press Tab after `/nunc model ` to browse presets from `nunc.models`. Neither the command nor its presets switch the main model.
 - **Footer indicator:** Shows slot count and memory-target occupancy (`🧠 8·42%`, `🧠 0` when empty, `🧠 ↻8` during maintenance/save, `🧠 !8` on warnings, `🧠 ×` on invalid config).
 
 ### Optional Model Tools (`--nunc-memory-tools`)
@@ -87,25 +88,32 @@ node node_modules/@earendil-works/pi-coding-agent/dist/cli.js \
 
 ### Pi `settings.json`
 
-In `~/.pi/agent/settings.json` or a trusted project `.pi/settings.json`, set `nunc.extraction`. Nunc's `mergeSettingsConfig` merges fields within sections: a trusted project `nunc.extraction.thinking` overrides global thinking without discarding the global `nunc.extraction.model`. Untrusted project settings are ignored.
+In `~/.pi/agent/settings.json` or a trusted project `.pi/settings.json`, set `nunc.model` to choose the maintenance and eligible UI cleanup model, and optionally `nunc.models` to list Tab completion presets. A trusted project's `model` overrides the global `model` without discarding its presets; a project `models` list replaces the global list. Nested sections still merge by field. Untrusted project settings are ignored.
 
-**Before setting `nunc.extraction`:** The selected model and native API must support the request media and thinking level, with working Pi-managed authentication. Its provider/account determines extraction billing, cache behavior, and latency separately from the main session; no savings or cache hits are guaranteed. A different extraction provider receives frozen `F`/`M` and the selected `B`/`K` transcript, including instructions, tool data, and native images when present. Check that the transfer complies with that provider's data-handling terms and your requirements.
+**Before choosing a maintenance model in settings or with `/nunc model`:** The selected model and native API must support the request media and thinking level, with working Pi-managed authentication. Its provider/account determines extraction billing, cache behavior, and latency separately from the main session; no savings or cache hits are guaranteed. A different extraction provider receives frozen `F`/`M` and the selected `B`/`K` transcript, including instructions, tool data, and native images when present. Check that the transfer complies with that provider's data-handling terms and your requirements.
 
 ```json
 {
   "nunc": {
     "memoryTools": false,
     "toolResultCleanup": true,
-    "extraction": { "model": "openrouter/openai/gpt-6.2-sol", "thinking": "low" }
+    "model": "openai/gpt-6.2-sol:low",
+    "models": ["openai/gpt-6.1-terra:medium", "google-vertex/gemini-4-hydrogen:low", "session"]
   }
 }
 ```
+
+### Model selectors
+
+Use `"<provider>/<model-id>[:<thinking>]"` or `"session[:<thinking>]"` in `nunc.model`, `nunc.models`, or `/nunc model`. `session` follows the main model; omitting thinking inherits the session's level. For a qualified model, Nunc splits at the first `/` and looks up the entire model ID first. Only if that lookup misses does it try the final colon as a thinking separator. For example, if `acme/worker:v2` is the catalog identity, it matches as-is; `acme/worker:v2:low` selects it with `low` thinking unless that entire ID also exists. Supported thinking spellings are `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, and `max`; `pi-virtual` is not an extraction route.
+
+A `/nunc model` override takes precedence over configuration for the active session, survives in-process `/reload`, and is not written to settings, config files, or the session transcript. It does not carry over to a new session or survive a process restart. See [Pi configuration](docs/PI.md#extraction-selection-and-isolation) for resolution and [command details](docs/PI.md#maintenance-model-command-and-completion) for completion behavior.
 
 ### `--nunc-config` JSON
 
 `--nunc-config` shadows the settings-based engine configuration; its fields are not filled in from `nunc` engine settings. All fields are optional. `policyFile` resolves relative to the config file's directory.
 
-**Before setting `extraction` with `--nunc-config`:** The selected model and native API must support the request media and thinking level, with working Pi-managed authentication. Its provider/account determines extraction billing, cache behavior, and latency separately from the main session; no savings or cache hits are guaranteed. A different extraction provider receives frozen `F`/`M` and the selected `B`/`K` transcript, including instructions, tool data, and native images when present. Check that the transfer complies with that provider's data-handling terms and your requirements.
+**Before setting `model` with `--nunc-config`:** The selected model and native API must support the request media and thinking level, with working Pi-managed authentication. Its provider/account determines extraction billing, cache behavior, and latency separately from the main session; no savings or cache hits are guaranteed. A different extraction provider receives frozen `F`/`M` and the selected `B`/`K` transcript, including instructions, tool data, and native images when present. Check that the transfer complies with that provider's data-handling terms and your requirements.
 
 | Field | Default | Purpose |
 | --- | --- | --- |
@@ -115,8 +123,8 @@ In `~/.pi/agent/settings.json` or a trusted project `.pi/settings.json`, set `nu
 | `memory.maxTokens` | unset | Optional advisory ceiling on the maintenance organizing target. |
 | `memory.hardMaxTokens` | unset | Optional hard cap on saved `M` (when unset, `required` slots may exceed the soft target). |
 | `rolling.keepRecentFraction` | `0.5` | Target fraction of post-`M` context kept as verbatim `K` (`(0, 1)`). |
-| `extraction.model` | unset (`ctx.model`) | Exact `"<provider>/<model-id>"`, split at the first `/`; for example, `"openrouter/openai/gpt-6.2-sol"`. `pi-virtual` is not an extraction route. |
-| `extraction.thinking` | unset (`ctx.thinkingLevel`) | `"off"`, `"minimal"`, `"low"`, `"medium"`, `"high"`, `"xhigh"`, or `"max"`. |
+| `model` | unset (inherit session model and thinking) | Maintenance and eligible UI cleanup selector, such as `"openai/gpt-6.2-sol:low"`. |
+| `models` | unset | Ordered list of completion presets; does not select a model on its own. |
 | `extraction.toolResults` | `"auto"` | `"auto"` (stage retiring-tool reduction first, tighten only as needed) or `"full"` (no tool-body truncation). |
 | `extraction.headTailChars` | `200` | Unicode code points kept at each end in the tighter stage; the retiring-only stage keeps at least 1,000 at each end. |
 | `extraction.outputTokens` | `"auto"` | `"auto"` (scales from an 8192 floor up to model output capability) or positive integer. |

@@ -17,7 +17,7 @@ test("short F7 Context viewport can scroll from the main model to the extraction
   const ctx = h.ctx();
   const context = createContextSurface({ pi: h.pi(), memory: h.memory(), fixed: () => ({ systemPrompt: "", tools: [] }),
     config: (_ctx, model) => engineConfig({}, model, { reserveTokens: 36000, keepRecentTokens: 1 }),
-    extraction: current => resolveExtractionSelection({ extraction: { model: "acme/missing" } }, current) });
+    extraction: current => resolveExtractionSelection({ model: "acme/missing" }, current) });
   const overlay = new NuncOverlay({ ctx, context, memory: h.memory(), theme: ctx.ui.theme,
     keybindings: new KeybindingsManager(TUI_KEYBINDINGS), done() {},
     tui: { terminal: { rows: 12, columns: 40 }, requestRender() {} } as TUI });
@@ -49,7 +49,8 @@ test("stock TUI: F7 overlay, /nunc details, diagnostics, editing, and in-flight 
   assert.equal(report.status, "PASS");
   assert.equal(report.footer, true);
   assert.equal(report.overlay, true);
-  assert.deepEqual(report.commands, ["details", "status-unknown", "unknown"]);
+  assert.deepEqual(report.commands, ["model override", "model inspection while busy", "details", "status-unknown", "unknown"]);
+  assert.equal(report.contextShowsOverride, true);
   assert.equal(report.diagnosticsNav, true);
   assert.equal(report.savedManual, true);
   assert.equal(report.inflightPreserved, true);

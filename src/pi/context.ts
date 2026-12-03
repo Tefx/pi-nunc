@@ -95,6 +95,8 @@ interface ExtractionBudgetView {
 }
 interface ExtractionContext {
   extractionModel?: ModelIdentity;
+  extractionSource?: ExtractionSelection["source"];
+  extractionSelector?: string;
   configuredExtractionModel?: string;
   extractionThinking?: ModelThinkingLevel;
   configuredExtractionThinking?: string;
@@ -103,6 +105,8 @@ interface ExtractionContext {
 }
 export type ExtractionContextSelection = ExtractionSelection | {
   extractionError: string;
+  source?: ExtractionSelection["source"];
+  selector?: string;
   configuredModel?: string;
   configuredThinking?: string;
 };
@@ -273,7 +277,7 @@ export function createContextSurface(options: {
         ? describeExtraction(() => resolveExtraction(ctx))
         : sessionModel && config ? describeExtraction(() => ({
           model: sessionModel, budget: config.extraction, thinking: ctx.thinkingLevel,
-          configuredModel: undefined, configuredThinking: undefined, inherited: true,
+          source: "default", selector: undefined, configuredModel: undefined, configuredThinking: undefined, inherited: true,
         })) : {};
       Object.assign(budget, extraction.budget);
       const active = effectiveActive(projected, memory.cleanup?.enabled ?? false);
@@ -537,6 +541,8 @@ function describeExtraction(resolve: () => ExtractionContextSelection): { contex
   const context: ExtractionContext = {};
   try {
     const selected = resolve();
+    if (selected.source !== undefined) context.extractionSource = selected.source;
+    if (selected.selector !== undefined) context.extractionSelector = selected.selector;
     if (selected.configuredModel !== undefined) context.configuredExtractionModel = selected.configuredModel;
     if (selected.configuredThinking !== undefined) context.configuredExtractionThinking = selected.configuredThinking;
     if ("extractionError" in selected) return { context: { ...context, extractionError: selected.extractionError } };

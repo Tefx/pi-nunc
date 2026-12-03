@@ -616,6 +616,7 @@ test("context Budget, Last maintenance accounting, Diagnostics, and warning summ
       current: {
         scope: "current" as const, sessionId: "s", leafId: "l",
         model: { id: "m", provider: "p", api: "openai-completions" }, revision: "old",
+        extractionSource: "override" as const, extractionSelector: "q/worker",
         configuredExtractionModel: "q/worker",
         ...(extractionError !== undefined ? { extractionError } : {
           extractionModel: { id: "worker", provider: "q", api: "openai-completions" },
@@ -639,6 +640,7 @@ test("context Budget, Last maintenance accounting, Diagnostics, and warning summ
         scope: "last-maintenance" as const, observedAt: 2, sessionId: "s", leafId: "l",
         model: { id: "m", provider: "p", api: "openai-completions" }, reason: "threshold", engine: "ok" as const, native: "saved" as const,
         extractionModel: { id: "worker", provider: "q", api: "openai-completions" },
+        extractionSource: "config" as const, extractionSelector: "q/worker:off",
         configuredExtractionModel: "q/worker", extractionThinking: "off" as const, configuredExtractionThinking: "off" as const,
         target: { provider: "r", modelId: "small", inputLimit: 30000, plannedInputLimit: 22000, growthReserve: 2000, estimatedInputTokens: 12000, fits: true },
         before: {
@@ -661,7 +663,7 @@ test("context Budget, Last maintenance accounting, Diagnostics, and warning summ
   assert.match(root, /warning Admission CAPACITY/);
   assert.match(root, /Diagnostics/);
   assert.match(root, /Main session model: p\/m/);
-  assert.match(root, /Maintenance execution model: q\/worker · configured q\/worker/);
+  assert.match(root, /Maintenance execution model: q\/worker · session override q\/worker/);
   overlay.handleInput("\r");
   overlay.handleInput("\x1b[B");
   overlay.handleInput("\x1b[B");
