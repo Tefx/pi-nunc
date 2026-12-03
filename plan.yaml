@@ -19762,7 +19762,7 @@ phases:
   - id: nunc-readiness-and-capacity-warnings.runtime-and-ci-verification
     name: Full CI suite, tarball smoke, public doc hygiene, and live Pi 1.7.0 runtime
       verification
-    status: claimed
+    status: pending
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
       Deliver:\n- Full workspace CI verification: run env -u NODE_OPTIONS npm run\
       \ check:ci (TypeScript build, bundle, unpacked tarball smoke + negative control,\
@@ -19817,8 +19817,6 @@ phases:
     depends_on:
     - nunc-readiness-and-capacity-warnings.lifecycle-health-and-wiring
     agent: integration-verifier
-    claimed_by: integration-verifier
-    claimed_at: '2026-12-03T19:42:44.946513Z'
   - id: nunc-readiness-and-capacity-warnings.tui-surface-audit
     name: TUI footer, overlay narrow-width layout, and completion surface audit
     status: claimed
