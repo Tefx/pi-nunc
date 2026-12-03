@@ -20047,7 +20047,7 @@ phases:
       clean English docs/UI.md parity.'
   - id: nunc-readiness-and-capacity-warnings.overlay-hidden-search-fix
     name: Close compact browse hidden search input and invisible filter regression
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ contract-and-simplicity]\n\nDeliver:\n- [TUI-DELTA-01] Hidden search input\
       \ & filter consistency in compact browse (src/ui/overlay.ts): When compact browse\
@@ -20105,3 +20105,5 @@ phases:
     depends_on:
     - nunc-readiness-and-capacity-warnings.tui-and-overlay-remediation
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-03T20:27:27.993200Z'
