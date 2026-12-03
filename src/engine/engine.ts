@@ -5,7 +5,7 @@ import { effectiveExtractionSource, extractionExecution } from "./calibration.js
 import type { ActiveEntry, Complete, MaintenanceCandidate, MaintenanceInput, MaintenanceResult, Observations, RequiredObservation, ToolResultDecision } from "./types.js";
 import { applyPatch, renderMemory } from "./memory.js";
 import { decideToolResultCleanup, applyToolResultCleanup, disabledToolResultCleanup, projectCleanedMessage, retainedToolResultCleanup } from "./cleanup.js";
-import { mainAdmissionLimit, chooseCut, extractionOutputPlan, hardMemoryLimit, historyPlanningEstimate, mainPlanningEstimate, memoryPlan, memoryTokens, messagePlanningEstimate, observeUsage, unknownUsage } from "./accounting.js";
+import { mainAdmissionLimit, chooseCut, evaluateTriggerHeadroom, hardMemoryLimit, hasNativeImage, historyPlanningEstimate, mainPlanningEstimate, memoryPlan, memoryTokens, messagePlanningEstimate, observeUsage, unknownUsage } from "./accounting.js";
 import { planExtractionRequest, resolveExtractionRequest, validateExtractionResponseCapacity } from "./request.js";
 import { EngineError, integer, legalCuts, nonempty, record, requireThat, validateConfig, validateExtractionBudget, validateMemory } from "./validation.js";
 
@@ -30,10 +30,6 @@ function eligibleIds(eligible: readonly string[] | undefined, activeIds: Readonl
   const ids = new Set(eligible);
   requireThat(ids.size === eligible.length && [...ids].every(id => activeIds.has(id)), "INPUT", `Invalid host ${kind} restriction`);
   return ids;
-}
-
-function hasImage(message: ActiveEntry["messages"][number]): boolean {
-  return typeof message.content !== "string" && message.content.some(block => block.type === "image");
 }
 
 /** Each saved replacement starts saving tokens once the sweep reaches its oldest dependency.
@@ -61,7 +57,7 @@ function targetCuts(active: readonly ActiveEntry[], cuts: readonly number[], pri
   const acceptsImages = model.input.includes("image");
   for (let index = active.length - 1; index >= 0; index--) {
     const entry = active[index]!;
-    if (!acceptsImages && entry.messages.some(hasImage)) break; // Cleanup never removes media.
+    if (!acceptsImages && entry.messages.some(hasNativeImage)) break; // Cleanup never removes media.
     tokens += historyPlanningEstimate([entry], model, config.imageTokens).tokens - (savings.get(index) ?? 0);
     if (boundary.has(index) && tokens <= trigger) fits.push(index);
   }
@@ -101,7 +97,7 @@ export async function maintain(frozen: MaintenanceInput, complete: Complete): Pr
     const disabled = config.toolResultCleanup === false;
     const savedCleanup = frozen.priorCleanup ?? [];
     const priorCleanup = disabled ? [] : savedCleanup;
-    requireThat(extractionModel.input.includes("image") || !frozen.active.some(entry => entry.messages.some(hasImage)),
+    requireThat(extractionModel.input.includes("image") || !frozen.active.some(entry => entry.messages.some(hasNativeImage)),
       "UNSUPPORTED_INPUT", "Extraction model does not accept native images; refusing silent removal");
     const fullSource = effectiveExtractionSource(frozen);
     const mainPlan = memoryPlan(frozen.fixed, frozen.model, config, frozen.memory.slots,
@@ -152,41 +148,32 @@ export async function maintain(frozen: MaintenanceInput, complete: Complete): Pr
     const mainBeforeTokens = beforePlan.tokens;
     const mainBeforeVisibleTokens = beforePlan.visibleTokens;
     const extraction = planExtractionRequest(frozen, cut, organizingTarget, fullSource, extractionInputLimit);
-    const { fullExtractionTokens, fullFeedback: feedback } = extraction;
-    const calibratedUndercountTokens = extraction.feedback.calibratedUndercountTokens;
+    const { fullExtractionTokens, fullFeedback: feedback, resolved: plan } = extraction;
+    const { calibratedUndercountTokens } = plan;
     observations.omissions = extraction.omissions;
     // The trigger already uses provider tokens; shared main/extraction error cancels here.
     const triggerExtraUndercount = Math.max(0, feedback.maintenanceUndercountTokens - feedback.activeUndercountTokens);
     // Sustainable-trigger advice must never veto an executable current request.
-    const normalExtractionAtTrigger = fullExtractionTokens + triggerExtraUndercount - mainBeforeVisibleTokens + effectiveTrigger;
-    const outputPlan = extractionOutputPlan(extractionModel, extractionBudget);
-    const extractionOverhead = fullExtractionTokens + triggerExtraUndercount - mainBeforeVisibleTokens;
-    const suggestedReserveTokens = Math.max(1, Math.ceil(frozen.model.contextWindow - extractionInputLimit + extractionOverhead));
-    // Lowering the trigger cannot remove current M, fixed framing or required growth,
-    // and Pi still requires the trigger to exceed its keepRecentTokens setting.
-    const minimumMainTrigger = Math.max(fixedTokens + memoryTokens(frozen.memory.slots, config.imageTokens) + config.growthTokens,
-      config.keepRecentTokens ?? 0, config.hostKeepRecentTokens ?? 0);
-    const outputCapTokens = outputPlan.uncapped ? null : outputPlan.floor;
+    const { normalExtractionAtTrigger, normalHeadroomSufficient, suggestedReserveTokens } = evaluateTriggerHeadroom(
+      effectiveTrigger, fullExtractionTokens + triggerExtraUndercount - mainBeforeVisibleTokens, plan.extractionInputLimit,
+      { model: frozen.model, config, fixedTokens, currentMemoryTokens: memoryTokens(frozen.memory.slots, config.imageTokens) });
     observations.accounting = {
-      estimator: "pi-heuristic", outputReserveTokens: outputPlan.floor, outputCapTokens, outputDesiredTokens: outputPlan.desired,
-      normalHeadroomSufficient: normalExtractionAtTrigger <= extractionInputLimit,
-      ...(frozen.model.contextWindow - suggestedReserveTokens > minimumMainTrigger ? { suggestedReserveTokens } : {}),
+      estimator: "pi-heuristic", outputReserveTokens: plan.outputTokens, outputCapTokens: plan.outputCapTokens,
+      outputDesiredTokens: plan.outputDesiredTokens, outputLimitedBy: plan.outputLimitedBy,
+      normalHeadroomSufficient,
+      ...(suggestedReserveTokens === undefined ? {} : { suggestedReserveTokens }),
       inputExceededPlan: false, outputExceededPlan: false,
-      fixedTokens, mainBeforeTokens, mainInputLimit, extractionInputLimit,
+      fixedTokens, mainBeforeTokens, mainInputLimit, extractionInputLimit: plan.extractionInputLimit,
       effectiveTrigger, memoryLimit, memoryReserveTokens, organizingTarget, memoryHardLimit: hardMemoryLimit(config), memoryTargetExceeded: false,
       keepTarget, keptTokens: keptPlan.tokens, planning: { before: beforePlan, kept: keptPlan, after: null },
-      fullExtractionTokens, extractionTokens: extraction.extractionTokens,
-      calibratedUndercountTokens, extractionPlanningTokens: extraction.extractionPlanningTokens,
+      fullExtractionTokens, extractionTokens: plan.extractionTokens,
+      calibratedUndercountTokens, extractionPlanningTokens: plan.extractionPlanningTokens,
       extractionUncertainties: calibratedUndercountTokens > 0 ? ["maintenance-usage-undercount"] : [],
       normalExtractionAtTrigger, mainAfterTokens: null, memoryTokens: null, growthTokens: null,
     };
     requireThat(extraction.fits, "CAPACITY", "Full extraction cannot fit; selected bounded handling is disabled or insufficient. No candidate is handed off");
     const resolved = resolveExtractionRequest(frozen, extraction);
     const context = resolved.context;
-    Object.assign(observations.accounting, { outputReserveTokens: resolved.outputTokens, outputCapTokens: resolved.outputCapTokens,
-      outputDesiredTokens: resolved.outputDesiredTokens, outputLimitedBy: resolved.outputLimitedBy,
-      extractionTokens: resolved.extractionTokens, extractionInputLimit: resolved.extractionInputLimit,
-      calibratedUndercountTokens: resolved.calibratedUndercountTokens, extractionPlanningTokens: resolved.extractionPlanningTokens });
     const mode = observations.omissions.length > 0 ? "reduced" : "full";
     cancelled(signal);
     maintenanceThinkingOptions(extractionModel, frozen.thinking, resolved.outputTokens, frozen.extraction?.thinkingMode ?? "inherited");

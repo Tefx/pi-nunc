@@ -116,6 +116,152 @@ test("context separates session, frozen maintenance execution, and target identi
   assert.match(maintenanceLines(failed).join("\n"), /Main before: [\d,]+ \/ input plan [\d,]+/);
 });
 
+test("static trigger deficit is only reported when both resolved budgets establish inversion", async t => {
+  const h = await prepared(t);
+  const ctx = h.ctx();
+  const model = ctx.model!;
+  const config = engineConfig({ budget: { extraMainInputTokens: 100 } }, model, { reserveTokens: 36000, keepRecentTokens: 1 });
+  let failConfig = false;
+  let routing: NuncConfig = { model: "nunc-pi-fixture/small", budget: { extraExtractionInputTokens: 200 } };
+  const surface = createContextSurface({ pi: h.pi(), memory: h.memory(), fixed: () => ({ systemPrompt: "", tools: [] }),
+    config: () => { if (failConfig) throw new Error("Unavailable main budget"); return config; },
+    extraction: current => resolveExtractionSelection(routing, current) });
+  const current = () => surface.read(ctx).current;
+  assert.equal(current().budget.staticTriggerBudgetDeficit, undefined);
+
+  routing.budget = { extraExtractionInputTokens: 15000 };
+  const inverted = current().budget;
+  const deficit = inverted.staticTriggerBudgetDeficit!;
+  assert.equal(deficit.normalExtractionAtTrigger, inverted.effectiveTrigger! + 14900);
+  assert.equal(deficit.extractionInputLimit, 45000 - 8192 - 1024);
+  const health = surface.readHealth(ctx);
+  assert.equal(health.capacityAdvisory, true);
+  assert.equal(health.headroomAdvisory?.source, "static");
+  assert.equal(health.activeWarningSummary, health.headroomAdvisory?.summary);
+  assert.deepEqual(surface.readHealth(ctx), health, "reads leave the episode unchanged");
+
+  failConfig = true;
+  assert.equal(current().budget.staticTriggerBudgetDeficit, undefined);
+  assert.equal(surface.readHealth(ctx).capacityAdvisory, false);
+  failConfig = false;
+  routing = { ...routing, model: "acme/missing" };
+  assert.equal(current().budget.staticTriggerBudgetDeficit, undefined);
+  assert.match(surface.readHealth(ctx).routeFault ?? "", /Unknown extraction model/);
+  routing.model = "nunc-pi-fixture/small";
+  assert.equal(surface.read({ ...ctx, model: undefined }).current.budget.staticTriggerBudgetDeficit, undefined);
+});
+
+test("committed headroom and runway survive newer attempts and bind to independent live inputs", async t => {
+  const h = await prepared(t);
+  const ctx = h.ctx();
+  const manager = h.f.runtime.session.sessionManager;
+  const model = ctx.model!;
+  const config = engineConfig({}, model, { reserveTokens: 36000, keepRecentTokens: 1 });
+  const s = await input();
+  manager.appendMessage({ role: "user", content: "Previous work", timestamp: 1 });
+  manager.appendMessage({ role: "user", content: "Indivisible current work " + "x".repeat(60000), timestamp: 2 });
+  const active = project(manager.buildContextEntries()).active;
+  const memory = h.memory();
+  const selected = resolveExtractionSelection({}, ctx);
+  const before = { ...selected, model: { ...selected.model, id: "extraction", contextWindow: 28000, maxTokens: 3000 },
+    budget: { ...selected.budget, outputTokens: 2000, outputAuto: false } };
+  let extraction = before;
+  const surface = createContextSurface({ pi: h.pi(), memory,
+    fixed: () => { throw new Error("Health must not inspect fixed context"); }, config: () => config, extraction: () => extraction });
+  const start = { ctx, model, config, fixed: s.fixed, active, memory: s.memory, reason: "manual", extraction };
+  surface.beginMaintenance(start);
+  const result = await maintain({ ...s, ...start, extraction }, async request => answer({
+    priority: ["fact"], required: ["fact"], remove: [], add: [{ key: "fact", text: "Retain this important constraint." }],
+  }, request.model));
+  assert(result.ok, result.ok ? "" : result.message);
+  surface.noteEngine(result);
+  const { candidate } = result;
+  const checkpoint = manager.appendCompaction(candidate.summary, candidate.firstKeptEntryId, result.observations.accounting!.mainBeforeTokens,
+    { nunc: candidate.memory }, true);
+  surface.noteNative("saved");
+  const health = (current = ctx) => surface.readHealth(current, memory.read(current));
+  const committed = health();
+  assert.equal(committed.headroomAdvisory?.source, "measured");
+  assert(committed.runwayAdvisory);
+  assert(committed.episodeKeys.headroom && committed.episodeKeys.runway);
+  assert.equal(committed.activeWarningSummary, committed.headroomAdvisory?.summary);
+
+  surface.beginMaintenance({ ...start, memory: candidate.memory });
+  assert.deepEqual(health(), committed);
+  const failed = await maintain({ ...s, ...start, config, extraction }, async request => ({ ...answer(undefined, request.model), content: [{ type: "text", text: "Incomplete response" }] }));
+  assert(!failed.ok && failed.fallbackCandidate);
+  surface.noteEngine(failed);
+  surface.noteNative("failed");
+  assert.deepEqual(health(), committed);
+
+  const changedThinking = health({ ...ctx, thinkingLevel: "high" });
+  assert.equal(changedThinking.runwayAdvisory, undefined);
+  assert.equal(changedThinking.episodeKeys.headroom, committed.episodeKeys.headroom);
+  extraction = { ...before, model: { ...before.model, id: "wider", contextWindow: 50000 } };
+  assert.equal(health().headroomAdvisory, undefined);
+  assert.equal(health().episodeKeys.runway, committed.episodeKeys.runway);
+  extraction = before;
+  const revision = memory.read(ctx).revision;
+  assert(memory.patch(ctx, { expectedRevision: revision, remove: [candidate.memory.slots[0]!.id] }).ok);
+  assert.equal(memory.read(ctx).contextLayout.latestCompactionId, checkpoint);
+  assert.equal(health().runwayAdvisory, undefined);
+  assert.equal(health().episodeKeys.headroom, committed.episodeKeys.headroom);
+
+  surface.beginMaintenance({ ...start, memory: candidate.memory });
+  surface.noteEngine(failed);
+  const fallback = failed.fallbackCandidate;
+  const fallbackInfo = { code: "RESPONSE" as const, message: failed.message,
+    firstKeptEntryId: fallback.firstKeptEntryId, retiredEntryCount: fallback.retiredEntryIds.length };
+  surface.noteFallback(fallbackInfo, fallback);
+  manager.appendCompaction(renderMemoryWithFallback(fallback.memory.slots, fallbackInfo), fallback.firstKeptEntryId, 20000,
+    { nunc: fallback.memory, mechanicalFallback: fallbackInfo }, true);
+  surface.noteNative("saved");
+  assert.equal(health().capacityAdvisory, false, "an older checkpoint cannot advise the active fallback path");
+  manager.branch(checkpoint);
+  assert.deepEqual(health(), committed, "a fallback never replaces the last confirmed normal evidence");
+});
+
+test("health distinguishes benign empty sessions and scans edited native images only for text-only extraction", async t => {
+  const h = await prepared(t);
+  const ctx = h.ctx();
+  const manager = h.f.runtime.session.sessionManager;
+  const model = ctx.model!;
+  const config = engineConfig({}, model, { reserveTokens: 36000, keepRecentTokens: 1 });
+  let routing: NuncConfig = {};
+  let inputs = model.input;
+  const surface = createContextSurface({ pi: h.pi(), memory: h.memory(),
+    fixed: () => { throw new Error("Health must not build a layout"); }, config: () => config,
+    extraction: current => { const selected = resolveExtractionSelection(routing, current); return { ...selected, model: { ...selected.model, input: inputs } }; } });
+  const missing = { ...ctx, model: undefined };
+  assert.equal(surface.readHealth(missing, h.memory().read(missing)).routeFault, undefined);
+  routing.model = "session:low";
+  assert.equal(surface.readHealth(missing, h.memory().read(missing)).routeFault, undefined);
+  routing.model = "acme/missing";
+  assert.match(surface.readHealth(missing, h.memory().read(missing)).routeFault ?? "", /Unknown extraction model/);
+  delete routing.model;
+
+  const id = manager.appendMessage({ role: "user", timestamp: 1, content: [{ type: "image", data: "AA==", mimeType: "image/png" }] });
+  const snapshot = h.memory().read(ctx);
+  assert.match(surface.readHealth(missing, snapshot).routeFault ?? "", /No session model/);
+  let scans = 0;
+  const observed = { ...ctx, sessionManager: new Proxy(ctx.sessionManager, { get(target, key) {
+    if (key === "buildSessionProjection") return () => { scans++; return target.buildSessionProjection(); };
+    const value: unknown = Reflect.get(target, key);
+    return typeof value === "function" ? value.bind(target) : value;
+  } }) };
+  assert.equal(surface.readHealth(observed, snapshot).routeFault, undefined);
+  assert.equal(scans, 0);
+  inputs = ["image"];
+  assert.match(surface.readHealth(observed, snapshot).routeFault ?? "", /cannot accept text/);
+  assert.equal(scans, 0);
+  inputs = ["text"];
+  assert.match(surface.readHealth(observed, snapshot).routeFault ?? "", /cannot accept native images/);
+  assert.equal(scans, 1);
+  manager.appendContextEdit(id, { content: "Native image removed" });
+  assert.equal(surface.readHealth(observed, h.memory().read(ctx)).routeFault, undefined);
+  assert.equal(scans, 2);
+});
+
 test("current memory position becomes unknown after native edits lose the sent boundary correspondence", async t => {
   const { f, memory, context, ctx } = await prepared(t);
   const manager = f.runtime.session.sessionManager;
@@ -502,7 +648,9 @@ test("rejected requests are not sent; candidate is not saved; fail/cancel have n
   const saved = context2().read(ctx2());
   assert.equal(saved.lastMaintenance?.engine, "ok");
   assert.equal(saved.lastMaintenance?.native, "saved");
-  assert(saved.lastMaintenance?.after);
+  assert(saved.lastMaintenance?.compactionEntryId);
+  assert.equal(saved.lastMaintenance.compactionEntryId, saved.current.contextLayout.latestCompactionId);
+  assert(saved.lastMaintenance.after);
   assert(saved.lastMaintenance.cut?.retiredEntryIds.length);
   assert.deepEqual(saved.current.layout.entries?.map(entry => entry.entryId), saved.lastMaintenance.cut?.keptEntryIds);
   const retired = saved.lastMaintenance.cut!.retiredEntryIds[0]!;
@@ -536,6 +684,7 @@ test("rejected requests are not sent; candidate is not saved; fail/cancel have n
   assert.equal(failed.lastMaintenance?.native, "saved");
   assert(failed.lastMaintenance?.after);
   assert.equal(failed.lastMaintenance?.fallback?.code, "RESPONSE");
+  assert.equal(failed.lastMaintenance?.compactionEntryId, undefined);
   assert(failed.lastMaintenance?.cut?.firstKeptEntryId);
 });
 

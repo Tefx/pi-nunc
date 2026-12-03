@@ -1,12 +1,12 @@
 import { getCurrentSystemPrompt, getCurrentTools, normalizeContext, type Api, type Context, type Message, type Model, type ModelThinkingLevel } from "@earendil-works/pi-ai";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { convertToLlm, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Accounting, ActiveEntry, CleanupUnavailable, EngineConfig, FixedContext, MaintenanceCandidate, MaintenanceResult, MechanicalFallbackInfo, Memory, Observations, PlanningEstimate, Slot, SlotProvenance, ToolResultCleanupResult } from "../engine/index.js";
-import { extractionOutputPlan, hardMemoryLimit, memoryTarget, imageTokenEstimate, inputLimit, isSystemMessage, mainAdmissionLimit, memoryPlan, memoryTokens, messageTokens, mainPlanningEstimate, messagePlanningEstimate, omitsSerializedOutputCap, textTokens } from "../engine/accounting.js";
+import { evaluateTriggerHeadroom, extractionOutputPlan, hardMemoryLimit, hasNativeImage, isNarrowRunway, memoryTarget, imageTokenEstimate, inputLimit, isSystemMessage, mainAdmissionLimit, memoryPlan, memoryTokens, messageTokens, mainPlanningEstimate, messagePlanningEstimate, omitsSerializedOutputCap, textTokens, type TriggerHeadroom } from "../engine/accounting.js";
 import { readSourceRecords } from "../engine/request.js";
 import { engineErrorCode, record } from "../engine/validation.js";
 import { renderMemoryWithFallback } from "../engine/memory.js";
 import type { AdmissionLayoutEvent, AdmissionObservation } from "./admission.js";
-import type { ExtractionSelection } from "./config.js";
+import { parseModelSelector, type ExtractionSelection } from "./config.js";
 import type { MemorySurface, MemoryView } from "./manual.js";
 import type { PayloadObservation } from "./payload.js";
 import { currentMemoryIndex, effectiveActive, isNuncCarrier, project } from "./projection.js";
@@ -112,7 +112,11 @@ export type ExtractionContextSelection = ExtractionSelection | {
 };
 type ModelIdentity = { id: string; provider: string; api: string };
 
+type TriggerBudgetDeficit = Pick<TriggerHeadroom, "effectiveTrigger" | "normalExtractionAtTrigger" | "extractionInputLimit" | "suggestedReserveTokens">;
+
 export interface ContextBudget extends ExtractionBudgetView {
+  /** Overhead-only comparison at Role B's floor, not evidence of sufficient capacity. */
+  staticTriggerBudgetDeficit?: TriggerBudgetDeficit;
   modelWindow: number | null;
   triggerTokens: number | null;
   effectiveTrigger?: number;
@@ -176,6 +180,7 @@ export interface LastMainContext {
   payload?: LastMainPayload;
 }
 export interface LastMaintenanceContext extends ExtractionContext {
+  compactionEntryId?: string;
   modelWindow?: number;
   /** Best-effort main estimate when extraction could not be planned. */
   mainPlan?: Pick<Accounting, "mainBeforeTokens" | "mainInputLimit" | "effectiveTrigger">;
@@ -223,10 +228,24 @@ export interface MaintenanceStart {
   /** Before asynchronous preparation when supplied by the lifecycle owner. */
   entry?: Pick<CurrentContext, "sessionId" | "leafId">;
 }
+export interface ContextHealth {
+  routeFault?: string;
+  headroomAdvisory?: TriggerBudgetDeficit & { source: "static" | "measured"; summary: string };
+  runwayAdvisory?: { effectiveTrigger: number; mainAfterTokens: number; growthTokens: number; summary: string };
+  capacityAdvisory: boolean;
+  activeWarningSummary?: string;
+  episodeKeys: { routeFault?: string; headroom?: string; runway?: string };
+}
+
+export type ContextHealthMemory = Pick<MemoryView, "budget" | "contextLayout">;
+
 export interface ContextSurface {
   read(ctx: ExtensionContext, memory?: MemoryView): ContextView;
+  /** Without a current memory projection, report only route and static capacity evidence. */
+  readHealth?(ctx: ExtensionContext, memory?: ContextHealthMemory): ContextHealth;
 }
 export interface ContextObserver extends ContextSurface {
+  readHealth(ctx: ExtensionContext, memory?: ContextHealthMemory): ContextHealth;
   observeAdmission(event: AdmissionLayoutEvent): void;
   beginMaintenance(input: MaintenanceStart): void;
   noteEngine(result: MaintenanceResult): void;
@@ -247,12 +266,22 @@ export function createContextSurface(options: {
   extraction?: (ctx: ExtensionContext) => ExtractionContextSelection;
 }): ContextObserver {
   const resolveExtraction = options.extraction;
-  const state: { lastMain?: LastMainContext; lastMaintenance?: LastMaintenanceContext } = {};
+  const state: {
+    lastMain?: LastMainContext;
+    lastMaintenance?: LastMaintenanceContext;
+    lastCommittedMaintenance?: CommittedMaintenance;
+  } = {};
+  let pending: { manager: ExtensionContext["sessionManager"]; keys: ReadinessBindings } | undefined;
   let owner: ExtensionContext["sessionManager"] | undefined;
   let closed = false;
+  const checkOwner = (ctx: ExtensionContext) => {
+    if (owner && owner !== ctx.sessionManager) throw new Error("Context surface belongs to a different session");
+  };
+  const currentExtraction = (ctx: ExtensionContext, config: EngineConfig | undefined) => resolveExtraction
+    ? describeExtraction(() => resolveExtraction(ctx)) : describeDefaultExtraction(ctx, ctx.model, config);
   const surface: ContextObserver = {
     read(ctx, snapshot) {
-      if (owner && owner !== ctx.sessionManager) throw new Error("Context surface belongs to a different session");
+      checkOwner(ctx);
       const projected = project(ctx.sessionManager.buildContextEntries());
       const memory = snapshot ?? options.memory.read(ctx, projected);
       const fixed = options.fixed(ctx);
@@ -273,13 +302,10 @@ export function createContextSurface(options: {
           budget.memoryUnknown = true;
         }
       } else if (sessionModel) budget.memoryUnknown = true;
-      const extraction = resolveExtraction
-        ? describeExtraction(() => resolveExtraction(ctx))
-        : sessionModel && config ? describeExtraction(() => ({
-          model: sessionModel, budget: config.extraction, thinking: ctx.thinkingLevel,
-          source: "default", selector: undefined, configuredModel: undefined, configuredThinking: undefined, inherited: true,
-        })) : {};
+      const extraction = currentExtraction(ctx, config);
       Object.assign(budget, extraction.budget);
+      const deficit = staticTriggerDeficit(budget.effectiveTrigger, config, extraction);
+      if (deficit) budget.staticTriggerBudgetDeficit = deficit;
       const active = effectiveActive(projected, memory.cleanup?.enabled ?? false);
       const memoryIndex = locateMemory(sessionId, memory.memory, active, projected.mechanicalFallback, ctx.sessionManager);
       const layout = layoutFromProjection(fixed, memory.memory, active, imageTokens, extraInputTokens, memoryIndex, ctx.model, memory.slotProvenance, projected.mechanicalFallback);
@@ -305,6 +331,13 @@ export function createContextSurface(options: {
         ...(applicable(state.lastMain, ctx) ? { lastMain: structuredClone(state.lastMain) } : {}),
         ...(applicable(state.lastMaintenance, ctx) ? { lastMaintenance: structuredClone(state.lastMaintenance) } : {}),
       };
+    },
+    readHealth(ctx, memory) {
+      checkOwner(ctx);
+      const model = ctx.model;
+      const config = model ? readConfig(options, ctx, model) : undefined;
+      const extraction = currentExtraction(ctx, config);
+      return contextHealth(ctx, memory, config, extraction, state.lastCommittedMaintenance);
     },
     observeAdmission(event) {
       try {
@@ -355,7 +388,10 @@ export function createContextSurface(options: {
       } catch { /* Read-only; never change admission. */ }
     },
     beginMaintenance(input) {
-      state.lastMaintenance = maintenanceStart(input);
+      const { ctx, config, model, extraction: frozenSelection } = input;
+      const extraction = frozenSelection ? describeExtraction(() => frozenSelection) : describeDefaultExtraction(ctx, model, config);
+      state.lastMaintenance = maintenanceStart(input, frozenSelection ? extraction : {});
+      pending = { manager: ctx.sessionManager, keys: readinessBindings(model, config, ctx.thinkingLevel, extraction) };
     },
     noteEngine(result) {
       const current = state.lastMaintenance;
@@ -392,9 +428,19 @@ export function createContextSurface(options: {
     noteNative(status) {
       const current = state.lastMaintenance;
       if (!current || current.native !== "pending") return;
+      const attempt = pending;
+      pending = undefined;
       current.native = status;
       if (status === "saved" && (current.engine === "ok" || current.fallback) && !current.invalidated && current.candidate && current.cut) {
         current.after = { memory: structuredClone(current.candidate.memory), keptEntryIds: [...current.cut.keptEntryIds] };
+        if (attempt && current.engine === "ok" && !current.fallback && current.accounting && current.sessionId === attempt.manager.getSessionId()) {
+          const checkpoint = confirmedCheckpoint(attempt.manager, current.leafId);
+          if (checkpoint) {
+            current.compactionEntryId = checkpoint;
+            state.lastCommittedMaintenance = { sessionId: current.sessionId, compactionEntryId: checkpoint,
+              keys: attempt.keys, accounting: current.accounting, target: current.target };
+          }
+        }
       }
     },
     noteInvalidated(error) {
@@ -410,6 +456,9 @@ export function createContextSurface(options: {
     resetPath() {
       delete state.lastMain;
       delete state.lastMaintenance;
+      pending = undefined;
+      // A reset of attempt diagnostics does not erase confirmed evidence.
+      // Reads still require the exact active checkpoint and session.
     },
   };
   options.pi.on("session_start", (_event, ctx) => { if (!closed) owner = ctx.sessionManager; });
@@ -422,6 +471,7 @@ export function createContextSurface(options: {
   options.pi.on("session_shutdown", (_event, ctx) => {
     if (!closed && (!owner || owner === ctx.sessionManager)) {
       owner = undefined;
+      delete state.lastCommittedMaintenance;
       closed = true;
       unbind();
     }
@@ -445,9 +495,8 @@ export function contextSurface(pi: { events: { emit: (channel: string, data: unk
   return found.size === 1 ? found.values().next().value : undefined;
 }
 
-function maintenanceStart(input: MaintenanceStart): LastMaintenanceContext {
-  const { ctx, model, reason, fixed, memory, active, config, slotProvenance, extraction } = input;
-  const execution = extraction ? describeExtraction(() => extraction) : {};
+function maintenanceStart(input: MaintenanceStart, execution: ExtractionDescription): LastMaintenanceContext {
+  const { ctx, model, reason, fixed, memory, active, config, slotProvenance } = input;
   let mainPlan: LastMaintenanceContext["mainPlan"];
   if (execution.context?.extractionError !== undefined && model && config) {
     try {
@@ -537,7 +586,20 @@ function measureMainBudget(model: Model<Api>, config: EngineConfig, fixed: Fixed
   };
 }
 
-function describeExtraction(resolve: () => ExtractionContextSelection): { context?: ExtractionContext; budget?: ExtractionBudgetView } {
+interface ExtractionDescription {
+  context?: ExtractionContext;
+  budget?: ExtractionBudgetView;
+  selection?: ExtractionSelection;
+}
+
+function describeDefaultExtraction(ctx: ExtensionContext, model: Model<Api> | undefined, config: EngineConfig | undefined): ExtractionDescription {
+  return model && config ? describeExtraction(() => ({
+    model, budget: config.extraction, thinking: ctx.thinkingLevel,
+    source: "default", selector: undefined, configuredModel: undefined, configuredThinking: undefined, inherited: true,
+  })) : {};
+}
+
+function describeExtraction(resolve: () => ExtractionContextSelection): ExtractionDescription {
   const context: ExtractionContext = {};
   try {
     const selected = resolve();
@@ -550,7 +612,7 @@ function describeExtraction(resolve: () => ExtractionContextSelection): { contex
     context.extractionThinkingInherited = selected.inherited;
     if (selected.thinking !== undefined) context.extractionThinking = selected.thinking;
     const output = extractionOutputPlan(selected.model, selected.budget);
-    return { context, budget: {
+    return { context, selection: selected, budget: {
       extractionInputLimit: inputLimit(selected.model, output.budget),
       extractionOutputTokens: output.floor,
       extractionOutputCapTokens: output.uncapped || output.automatic ? null : output.floor,
@@ -561,6 +623,121 @@ function describeExtraction(resolve: () => ExtractionContextSelection): { contex
   } catch (error) {
     return { context: { ...context, extractionError: error instanceof Error ? error.message : String(error) } };
   }
+}
+
+interface ReadinessBindings {
+  effectiveTrigger?: number;
+  headroom?: string;
+  runway?: string;
+}
+
+interface CommittedMaintenance {
+  sessionId: string;
+  compactionEntryId: string;
+  keys: ReadinessBindings;
+  accounting: Accounting;
+  target: Observations["target"];
+}
+
+function confirmedCheckpoint(manager: ExtensionContext["sessionManager"], preLeaf: string | null): string | undefined {
+  // noteNative("saved") is called only after the host reconciles checkpoint ownership.
+  // A native append can be followed by auxiliary entries before that event arrives.
+  const branch = manager.getBranch();
+  const pre = preLeaf === null ? -1 : branch.findIndex(entry => entry.id === preLeaf);
+  if (pre < 0 && preLeaf !== null) return;
+  const index = branch.findLastIndex(entry => entry.type === "compaction");
+  return index > pre ? branch[index]?.id : undefined;
+}
+
+function readinessBindings(model: Model<Api> | undefined, config: EngineConfig | undefined,
+  thinking: ModelThinkingLevel | undefined, extraction: ExtractionDescription): ReadinessBindings {
+  if (!model || !config) return {};
+  let effectiveTrigger: number;
+  try { effectiveTrigger = Math.min(config.triggerTokens, inputLimit(model, config.main)); }
+  catch { return {}; }
+  const roleA = [model.provider, model.id, model.contextWindow, effectiveTrigger, config.main.extraInputTokens, config.imageTokens];
+  const { selection } = extraction;
+  return { effectiveTrigger, runway: JSON.stringify([...roleA, thinking]),
+    ...(selection && extraction.budget?.extractionInputLimit != null ? {
+      headroom: JSON.stringify([...roleA, selection.model.provider, selection.model.id, selection.model.contextWindow,
+        extraction.budget.extractionInputLimit, selection.thinking, selection.budget.extraInputTokens]),
+    } : {}) };
+}
+
+function triggerDeficit({ effectiveTrigger, normalExtractionAtTrigger, extractionInputLimit, suggestedReserveTokens,
+  normalHeadroomSufficient }: TriggerHeadroom | Accounting): TriggerBudgetDeficit | undefined {
+  if (normalHeadroomSufficient) return;
+  return { effectiveTrigger, normalExtractionAtTrigger, extractionInputLimit,
+    ...(suggestedReserveTokens === undefined ? {} : { suggestedReserveTokens }) };
+}
+
+function staticTriggerDeficit(effectiveTrigger: number | undefined, config: EngineConfig | undefined,
+  { selection, budget }: ExtractionDescription): TriggerBudgetDeficit | undefined {
+  if (effectiveTrigger === undefined || !config || !selection || budget?.extractionInputLimit == null) return;
+  const overhead = selection.budget.extraInputTokens - config.main.extraInputTokens;
+  return triggerDeficit(evaluateTriggerHeadroom(effectiveTrigger, overhead, budget.extractionInputLimit));
+}
+
+function extractionRouteFault(ctx: ExtensionContext, extraction: ExtractionDescription,
+  memory: ContextHealthMemory | undefined): string | undefined {
+  const { context, selection } = extraction;
+  if (context?.extractionError !== undefined) {
+    // The existing resolver distinguishes missing inheritance from selector/catalog failures.
+    const selector = context.extractionSelector ?? context.configuredExtractionModel;
+    if (!ctx.model && context.extractionError === "No session model selected for extraction" &&
+        (memory ? memory.contextLayout.activeEntries === 0 && memory.contextLayout.latestCompactionId === undefined : ctx.sessionManager.getLeafId() === null)) {
+      try { if (selector === undefined || parseModelSelector(selector).kind === "session") return; }
+      catch { /* A broken selector is not benign missing inheritance. */ }
+    }
+    return context.extractionError;
+  }
+  if (!selection) return;
+  const { input } = selection.model;
+  if (!input.includes("text")) return "Extraction model cannot accept text maintenance input";
+  if (!input.includes("image") && memory?.contextLayout.activeEntries !== 0 && ctx.sessionManager.getLeafId() !== null &&
+      ctx.sessionManager.buildSessionProjection().entries.some(({ sourceEntry, messages }) =>
+        sourceEntry.type !== "compaction" && convertToLlm(messages).some(hasNativeImage))) {
+    return "Extraction model cannot accept native images in the active history";
+  }
+}
+
+function contextHealth(ctx: ExtensionContext, memory: ContextHealthMemory | undefined, config: EngineConfig | undefined,
+  extraction: ExtractionDescription, committed: CommittedMaintenance | undefined): ContextHealth {
+  const keys = readinessBindings(ctx.model, config, ctx.thinkingLevel, extraction);
+  const sessionId = ctx.sessionManager.getSessionId();
+  const checkpoint = committed?.sessionId === sessionId && committed.compactionEntryId === memory?.contextLayout.latestCompactionId
+    ? committed : undefined;
+  const staticDeficit = staticTriggerDeficit(keys.effectiveTrigger, config, extraction);
+  const measured = checkpoint && keys.headroom !== undefined && keys.headroom === checkpoint.keys.headroom
+    ? triggerDeficit(checkpoint.accounting) : undefined;
+  const deficit = measured ?? staticDeficit;
+  const headroomAdvisory: ContextHealth["headroomAdvisory"] = deficit && { ...deficit, source: measured ? "measured" : "static",
+    summary: `${measured ? "Estimated normal-trigger extraction" : "Static extraction budget at trigger"} (${deficit.normalExtractionAtTrigger} tokens) exceeds the extraction input limit (${deficit.extractionInputLimit} tokens).` };
+
+  const accounting = checkpoint?.accounting;
+  let runwayAdvisory: ContextHealth["runwayAdvisory"];
+  if (checkpoint && checkpoint.target === undefined && accounting && memory && keys.runway !== undefined && keys.runway === checkpoint.keys.runway &&
+      accounting.memoryTokens !== null && memory.budget.tokens >= accounting.memoryTokens &&
+      accounting.mainAfterTokens !== null && accounting.growthTokens !== null && isNarrowRunway(accounting.growthTokens, accounting.effectiveTrigger)) {
+    const { effectiveTrigger, mainAfterTokens, growthTokens } = accounting;
+    runwayAdvisory = { effectiveTrigger, mainAfterTokens, growthTokens,
+      summary: `Post-compaction growth runway is narrow (${growthTokens} tokens at trigger ${effectiveTrigger}).` };
+  }
+  const routeFault = extractionRouteFault(ctx, extraction, memory);
+  const activeWarningSummary = routeFault ?? headroomAdvisory?.summary ?? runwayAdvisory?.summary;
+  return {
+    ...(routeFault === undefined ? {} : { routeFault }),
+    ...(headroomAdvisory ? { headroomAdvisory } : {}),
+    ...(runwayAdvisory ? { runwayAdvisory } : {}),
+    capacityAdvisory: headroomAdvisory !== undefined || runwayAdvisory !== undefined,
+    ...(activeWarningSummary === undefined ? {} : { activeWarningSummary }),
+    episodeKeys: {
+      ...(routeFault === undefined ? {} : { routeFault: JSON.stringify([sessionId, extraction.context?.extractionSelector,
+        extraction.selection?.model.provider, extraction.selection?.model.id, routeFault]) }),
+      ...(headroomAdvisory ? { headroom: JSON.stringify([sessionId, keys.headroom]) } : {}),
+      ...(runwayAdvisory ? { runway: JSON.stringify([sessionId, keys.runway]) } : {}),
+    },
+  };
 }
 
 function payloadView(observation: PayloadObservation | undefined, growth: AdmissionLayoutEvent["payloadGrowth"]): LastMainPayload | undefined {

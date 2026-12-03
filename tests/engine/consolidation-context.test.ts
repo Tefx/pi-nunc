@@ -2,7 +2,7 @@ import { test } from "node:test";
 import type { Context } from "@earendil-works/pi-ai";
 import assert from "node:assert/strict";
 import { extractionContext, readSourceRecords } from "../../src/engine/request.js";
-import { memoryPlan, memoryTokens } from "../../src/engine/accounting.js";
+import { evaluateTriggerHeadroom, isNarrowRunway, memoryPlan, memoryTokens } from "../../src/engine/index.js";
 import { RESPONSE_CONTRACT } from "../../src/engine/memory.js";
 import { MEMORY_WRITING_GUIDANCE } from "../../src/engine/policy.js";
 import { maintain } from "../../src/engine/engine.js";
@@ -40,32 +40,26 @@ test("response contract supplies a parseable multiline operation example", async
   const prompt = extractionContext(s, 1, 8192, s.active, []).systemPrompt ?? "";
   assert.equal(prompt.split(MEMORY_WRITING_GUIDANCE).length - 1, 1);
 });
-test("normal headroom uses the minimum output reserve when capability exceeds window", async () => {
+test("measured headroom uses the resolved extraction limit without changing the full-source forecast", async () => {
   const s = await input();
+  s.config.triggerTokens = 40000;
   s.model.maxTokens = s.model.contextWindow * 2;
   s.config.extraction.outputAuto = true;
   const result = await maintain(s, async request => answer(undefined, request.model));
   assert(result.ok, result.ok ? "" : result.message);
   const a = result.observations.accounting!;
-  const limit = s.model.contextWindow - a.outputReserveTokens - s.config.extraction.safetyTokens;
-  // The resolved cap may consume more than the floor; reconstruct the planning limit.
-  const planningLimit = Math.min(s.model.contextWindow - Math.min(8192, s.model.maxTokens),
-    s.config.extraction.inputLimit ?? s.model.contextWindow) - s.config.extraction.safetyTokens;
-  assert.equal(a.normalHeadroomSufficient, a.normalExtractionAtTrigger <= planningLimit);
-  assert.equal(a.normalHeadroomSufficient, true);
-  assert.equal(a.suggestedReserveTokens, Math.max(1, Math.ceil(s.model.contextWindow - planningLimit + a.fullExtractionTokens - a.mainBeforeTokens)));
-  assert(a.suggestedReserveTokens < s.model.contextWindow);
-  assert(limit >= 0);
-
-  const { suggestedReserveTokens, ...accounting } = a;
+  assert.equal(a.extractionInputLimit, s.model.contextWindow - a.outputReserveTokens - s.config.extraction.safetyTokens);
+  assert.equal(a.normalExtractionAtTrigger, a.fullExtractionTokens - a.planning!.before.visibleTokens + a.effectiveTrigger);
+  assert(a.normalExtractionAtTrigger <= s.model.contextWindow - 8192 - s.config.extraction.safetyTokens);
+  assert(a.normalExtractionAtTrigger > a.extractionInputLimit);
+  assert.equal(a.normalHeadroomSufficient, false);
+  const { suggestedReserveTokens } = a;
+  assert(suggestedReserveTokens !== undefined);
   const last = { scope: "last-maintenance" as const, model: s.model, native: "pending" as const, observedAt: 0,
     sessionId: s.binding.sessionId, leafId: s.binding.leafId,
     before: { memory: s.memory, entries: [], messages: [], system: { text: "", tokens: 0 },
-      tools: { count: 0, names: [], tokens: 0, unknown: false, definitions: [] } },
-    accounting: { ...accounting, normalHeadroomSufficient: false } };
-  assert(maintenanceLines(last).includes("Normal-trigger headroom: insufficient"));
-  assert(maintenanceLines({ ...last, accounting: { ...last.accounting, suggestedReserveTokens } })
-    .includes(`Normal-trigger headroom: insufficient; suggest reserveTokens ≥ ${suggestedReserveTokens.toLocaleString("en-US")}`));
+      tools: { count: 0, names: [], tokens: 0, unknown: false, definitions: [] } }, accounting: a };
+  assert(maintenanceLines(last).includes(`Normal-trigger headroom: insufficient; suggest reserveTokens ≥ ${suggestedReserveTokens.toLocaleString("en-US")}`));
 });
 test("reserve advice compares A's window to B's minimum-reserve input limit and omits impossible settings", async () => {
   const s = await input();
@@ -86,9 +80,12 @@ test("reserve advice compares A's window to B's minimum-reserve input limit and 
   const narrow = await maintain(s, async request => answer(undefined, request.model));
   assert(narrow.ok, narrow.ok ? "" : narrow.message);
   assert.equal(narrow.candidate.firstKeptEntryId, wide.candidate.firstKeptEntryId);
-  assert.equal(narrow.observations.accounting!.mainBeforeTokens, a.mainBeforeTokens);
-  assert.equal(narrow.observations.accounting!.normalHeadroomSufficient, false);
-  assert.equal(narrow.observations.accounting!.suggestedReserveTokens, undefined);
+  const reduced = narrow.observations.accounting!;
+  assert.equal(reduced.mainBeforeTokens, a.mainBeforeTokens);
+  assert(reduced.extractionTokens < reduced.fullExtractionTokens, "the narrow route actually reduces retiring tool text");
+  assert.equal(reduced.normalExtractionAtTrigger, a.normalExtractionAtTrigger, "the future forecast still uses full-source accounting");
+  assert.equal(reduced.normalHeadroomSufficient, false);
+  assert.equal(reduced.suggestedReserveTokens, undefined);
 });
 
 test("reserve advice respects Pi's keep-recent bound with fractional retention", async () => {
@@ -121,6 +118,37 @@ test("reserve advice respects Pi's keep-recent bound with fractional retention",
       assert.throws(() => engineConfig(nunc, s.model, { ...settings, reserveTokens }), { code: "CONFIG" });
     }
   }
+});
+
+test("headroom certifies the smallest reserve against both Role A triggers and the memory floor", async () => {
+  const s = await input();
+  const model = { ...s.model, contextWindow: 10000, maxTokens: 3000 };
+  const config = engineConfig({ budget: { safetyTokens: 100, growthTokens: 500, inputLimit: 9500 } }, model,
+    { reserveTokens: 1000, keepRecentTokens: 7099 });
+  const main = { model, config, fixedTokens: 6000, currentMemoryTokens: 499 };
+  const evaluate = () => evaluateTriggerHeadroom(8900, 10, 7010, main);
+  assert.equal(evaluate().suggestedReserveTokens, 2900, "the native output reserve and safety bind before the raw trigger");
+  assert.equal(evaluateTriggerHeadroom(8900, 10, 6810, { ...main, fixedTokens: 5000,
+    config: { ...config, hostKeepRecentTokens: 0 } }).suggestedReserveTokens, 3200, "the raw trigger binds after output reserve saturates");
+  config.hostKeepRecentTokens = 7100;
+  assert.equal(evaluate().suggestedReserveTokens, undefined, "raw trigger must exceed Pi retention");
+  config.hostKeepRecentTokens = 7099;
+  config.memory.hardMaxTokens = 500;
+  assert.equal(evaluate().suggestedReserveTokens, undefined, "the effective trigger must strictly exceed an explicit memory floor");
+  delete config.memory.hardMaxTokens;
+  main.currentMemoryTokens = 500;
+  assert.equal(evaluate().suggestedReserveTokens, undefined, "current memory can bind even without a hard cap");
+  assert.equal(evaluateTriggerHeadroom(7000, 10, 7010, main).normalHeadroomSufficient, true);
+  assert.equal(evaluateTriggerHeadroom(7001, 10, 7010, main).normalHeadroomSufficient, false);
+  assert.equal(evaluateTriggerHeadroom(800, -100, 700).normalHeadroomSufficient, true);
+});
+
+test("narrow runway is strict at 35 percent and never infers absent growth", () => {
+  assert.equal(isNarrowRunway(34, 100), true);
+  assert.equal(isNarrowRunway(35, 100), false);
+  assert.equal(isNarrowRunway(36, 100), false);
+  assert.equal(isNarrowRunway(null, 100), false);
+  assert.equal(isNarrowRunway(undefined, 100), false);
 });
 
 test("maintenance prompts and optional slot selection use organizing target rather than fractional reserve", async () => {

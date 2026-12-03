@@ -14,6 +14,6 @@ export {
   cleanTerminalText,
   type CleanupDecisionOptions,
 } from "./cleanup.js";
-export { hardMemoryLimit, memoryTarget, mainContext, memoryPlan, memoryTokens, messageTokens, requestTokens, messagePlanningEstimate, historyPlanningEstimate, mainPlanningEstimate, observeUsage } from "./accounting.js";
+export { evaluateTriggerHeadroom, isNarrowRunway, type TriggerHeadroom, hardMemoryLimit, memoryTarget, mainContext, memoryPlan, memoryTokens, messageTokens, requestTokens, messagePlanningEstimate, historyPlanningEstimate, mainPlanningEstimate, observeUsage } from "./accounting.js";
 export { legalCuts, EngineError, validateConfig, validateExtractionBudget, validateInterruptedToolBatch, validateMemory } from "./validation.js";
 export { validateExtractionResponseCapacity } from "./request.js";

@@ -102,6 +102,9 @@ function messageTokenParts(message: Message, imageTokens?: number): { framing: n
   }
   return { framing, content };
 }
+export function hasNativeImage(message: Message): boolean {
+  return typeof message.content !== "string" && message.content.some(block => block.type === "image");
+}
 export function messageTokens(message: Message, imageTokens?: number): number {
   const { framing, content } = messageTokenParts(message, imageTokens);
   return framing + content;
@@ -263,6 +266,48 @@ export function mainAdmissionLimit(model: Model<Api>, budget: RequestBudget): nu
   if (budget.inputLimit !== undefined) requireThat(limit > 0, "CAPACITY", "Model output floor leaves no main input capacity");
   return Math.max(0, limit);
 }
+export interface TriggerHeadroom {
+  effectiveTrigger: number;
+  overheadTokens: number;
+  extractionInputLimit: number;
+  normalExtractionAtTrigger: number;
+  normalHeadroomSufficient: boolean;
+  suggestedReserveTokens?: number;
+}
+
+export function evaluateTriggerHeadroom(effectiveTrigger: number, overheadTokens: number, extractionInputLimit: number,
+  main?: { model: Model<Api>; config: EngineConfig; fixedTokens: number; currentMemoryTokens: number }): TriggerHeadroom {
+  const projectedInput = (trigger: number) => overheadTokens + trigger;
+  const fits = (trigger: number) => projectedInput(trigger) <= extractionInputLimit;
+  const result = { effectiveTrigger, overheadTokens, extractionInputLimit, normalExtractionAtTrigger: projectedInput(effectiveTrigger),
+    normalHeadroomSufficient: fits(effectiveTrigger) };
+  if (result.normalHeadroomSufficient || !main) return result;
+
+  const { model, config, fixedTokens, currentMemoryTokens } = main;
+  const window = model.contextWindow;
+  const latestTrigger = extractionInputLimit - overheadTokens;
+  const budget = config.main;
+  // Either Pi's raw trigger or Role A's input plan can bind first. Native
+  // output reserve follows Pi's setting up to the model's output ceiling.
+  const reserveBudget = (reserve: number) => budget.nativeOutputReserve === undefined ? budget
+    : { ...budget, nativeOutputReserve: Math.min(budget.outputTokens, Math.max(outputFloor(model), reserve)) };
+  const triggerAt = (reserve: number) => Math.min(window - reserve, inputLimit(model, reserveBudget(reserve)));
+  try {
+    const nativeReserve = Math.ceil(window - budget.safetyTokens - latestTrigger);
+    const proposedReserve = fits(triggerAt(1)) ? 1 : Math.max(1, Math.min(Math.ceil(window - latestTrigger),
+      budget.nativeOutputReserve !== undefined && nativeReserve <= budget.outputTokens ? nativeReserve : Infinity));
+    if (window - proposedReserve <= Math.max(0, config.hostKeepRecentTokens ?? 0)) return result;
+    const minimumMainTrigger = fixedTokens + Math.max(currentMemoryTokens, hardMemoryLimit(config) ?? 0) + config.growthTokens;
+    const trigger = triggerAt(proposedReserve);
+    if (trigger > minimumMainTrigger && fits(trigger)) return { ...result, suggestedReserveTokens: proposedReserve };
+  } catch { /* A reserve that leaves an invalid Role A budget is not viable. */ }
+  return result;
+}
+
+export function isNarrowRunway(growthTokens: number | null | undefined, effectiveTrigger: number): boolean {
+  return growthTokens !== null && growthTokens !== undefined && growthTokens < 0.35 * effectiveTrigger;
+}
+
 export const retentionRounding = "nearest-feasible" as const;
 export function chooseCut(active: ActiveEntry[], cuts: number[], fixedTokens: number, memoryLimit: number, keepTarget: number, trigger: number, config: EngineConfig, model?: Model<Api>, priorCleanup: ToolResultDecision[] = []): { cut: number; keptTokens: number } {
   const sizes = active.map(e => model ? historyPlanningEstimate([e], model, config.imageTokens).tokens : e.messages.reduce((sum, m) => sum + messageTokens(m, config.imageTokens), 0));
