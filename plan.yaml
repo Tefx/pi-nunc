@@ -19923,7 +19923,7 @@ phases:
   - id: nunc-readiness-and-capacity-warnings.tui-and-overlay-remediation
     name: Short-height overlay layout, projection advisory parity, sync failure state,
       and warning deduplication
-    status: pending
+    status: claimed
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ contract-and-simplicity]\n\nDeliver:\n- [TUI-01] Short-height overlay layout\
       \ (src/ui/overlay.ts, src/ui/index.ts): Close layout and row-budget regressions\
@@ -20013,3 +20013,5 @@ phases:
     depends_on:
     - nunc-readiness-and-capacity-warnings.lifecycle-health-and-wiring
     agent: frontend-engineer
+    claimed_by: frontend-engineer
+    claimed_at: '2026-12-03T20:01:47.053103Z'
