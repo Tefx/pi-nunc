@@ -19762,7 +19762,7 @@ phases:
   - id: nunc-readiness-and-capacity-warnings.runtime-and-ci-verification
     name: Full CI suite, tarball smoke, public doc hygiene, and live Pi 1.7.0 runtime
       verification
-    status: pending
+    status: claimed
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
       Deliver:\n- Full workspace CI verification: run env -u NODE_OPTIONS npm run\
       \ check:ci (TypeScript build, bundle, unpacked tarball smoke + negative control,\
@@ -19817,9 +19817,11 @@ phases:
     depends_on:
     - nunc-readiness-and-capacity-warnings.overlay-hidden-search-fix
     agent: integration-verifier
+    claimed_by: integration-verifier
+    claimed_at: '2026-12-03T20:30:45.876984Z'
   - id: nunc-readiness-and-capacity-warnings.tui-surface-audit
     name: TUI footer, overlay narrow-width layout, and completion surface audit
-    status: pending
+    status: claimed
     description: "step_type: review\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
       - Audit TUI surface and visual/layout conformance across src/ui/status.ts, src/ui/overlay.ts,\
       \ src/ui/index.ts, and docs/UI.md:\n  (1) Compact footer 6-tier strict precedence\
@@ -19862,6 +19864,8 @@ phases:
     depends_on:
     - nunc-readiness-and-capacity-warnings.overlay-hidden-search-fix
     agent: uiux-auditor
+    claimed_by: uiux-auditor
+    claimed_at: '2026-12-03T20:30:45.877128Z'
   - id: nunc-readiness-and-capacity-warnings.gate
     name: Phase FULL acceptance gate
     status: pending
