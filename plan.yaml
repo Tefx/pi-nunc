@@ -19923,7 +19923,7 @@ phases:
   - id: nunc-readiness-and-capacity-warnings.tui-and-overlay-remediation
     name: Short-height overlay layout, projection advisory parity, sync failure state,
       and warning deduplication
-    status: claimed
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ contract-and-simplicity]\n\nDeliver:\n- [TUI-01] Short-height overlay layout\
       \ (src/ui/overlay.ts, src/ui/index.ts): Close layout and row-budget regressions\
@@ -20015,3 +20015,33 @@ phases:
     agent: frontend-engineer
     claimed_by: frontend-engineer
     claimed_at: '2026-12-03T20:01:47.053103Z'
+    done_at: '2026-12-03T20:14:32.353024+00:00'
+    evidence: 'Artifact:
+
+      - Commit: 08f3ff60d9e6fe5addf1707518896ae1d4f84906 (fast-forwarded to main;
+      worktree removed)
+
+      - Modified files: src/ui/overlay.ts, src/ui/index.ts, src/index.ts, docs/UI.md,
+      tests/pi/overlay-contract.test.ts, tests/pi/overlay.test.ts, tests/pi/ui-panel.test.ts,
+      tests/pi/lifecycle.test.ts
+
+
+      Verification:
+
+      - Command: env -u NODE_OPTIONS npm run build && env -u NODE_OPTIONS node --test
+      dist/tests/pi/footer.test.js dist/tests/pi/overlay-contract.test.js dist/tests/pi/overlay.test.js
+      dist/tests/pi/ui-panel.test.js dist/tests/pi/lifecycle.test.js
+
+      - Result: 132/132 passed (0 failed), plus 23/23 passed on dist/tests/pi/ui-cleanup-update.test.js,
+      real Pi 1.7.0 compositor tests at 90x5/90x7/90x8/90x9/90x10/90x12, and stock
+      TUI smoke test.
+
+
+      Spec link:
+
+      - TUI-01..TUI-04 closed: borderless short-height layout at 90x5 keeping Saving.../cancel
+      within maxAllowed, status/exit at 90x7, >=1 preview row for PageDown/PageUp
+      at 90x8/90x9; projection-only capacity advisory parity across footer, NuncOverlay,
+      and /nunc details without latching transientWarning; Unavailable status on inspector
+      read/sync failure + clean recovery; single-copy post-commit warning per frame;
+      clean English docs/UI.md parity.'
