@@ -19762,7 +19762,7 @@ phases:
   - id: nunc-readiness-and-capacity-warnings.runtime-and-ci-verification
     name: Full CI suite, tarball smoke, public doc hygiene, and live Pi 1.7.0 runtime
       verification
-    status: claimed
+    status: done
     description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
       Deliver:\n- Full workspace CI verification: run env -u NODE_OPTIONS npm run\
       \ check:ci (TypeScript build, bundle, unpacked tarball smoke + negative control,\
@@ -19819,7 +19819,34 @@ phases:
     agent: integration-verifier
     claimed_by: integration-verifier
     claimed_at: '2026-12-03T20:57:01.220762Z'
-    done_at: '2026-12-03T20:36:22.372924+00:00'
+    done_at: '2026-12-03T21:07:43.902861+00:00'
+    evidence: 'Verifier: integration-verifier (verifier.report.v2, POSITIVE_EVIDENCE,
+      validator_exit_status: 0, target_ref: git:de3573700e3dda6118e431140ba892624c7cbd7c,
+      report: integration-report-delta4.json)
+
+
+      Verification:
+
+      - CI-CHECK-FULL & TARBALL-SMOKE: env -u NODE_OPTIONS npm run check:ci exited
+      0 in detached checkout of de357370 (Node 26.13.1, npm 11.20.0): TypeScript build,
+      bundle, unpacked tarball imports + missing policies/default.md negative control,
+      64 test files (18 engine, 46 pi), 945 passed, 0 failed, 2 expected external
+      Dasein skips, 0 unexpected skips.
+
+      - LIVE-PI-1.7-COMPLETIONS-64COL: stock Pi 1.7.0 64x24 PTY preserved selector
+      order/values/labels, prefixed only inverted candidates with "below trigger ·
+      ", left "default" unprefixed, Tab accepted without submitting.
+
+      - LIVE-PI-1.7-OVERLAY-90COL: stock Pi 1.7.0 90x9 PTY matched footer/F7 capacity
+      warning, kept slots visible and selectable on unmatched typing, and retained
+      90x5/7/8/12 compositor controls and preview tails.
+
+      - LIVE-PI-1.7-READINESS-RECOVERY: stock Pi 1.7.0 PTY moved from 🧠 !0·cap ->
+      1 native compaction (200,500 tokens) -> 🧠 !2·cap -> /nunc model 1.05M -> immediate
+      dim 🧠 2·1% with 1 headroom note, 1 extraction request, and 1 checkpoint.
+
+      - PUBLIC-DOC-HYGIENE: git diff 181c781c..de357370 clean English with zero CJK/machine-local
+      paths, 130/130 relative links/anchors resolved, zero stray docs under docs/.'
     rejection_reason: Sanitize host-local temp report path in completion evidence
       for public repository hygiene and re-bind to post-remediation commit.
     rejection_history:
