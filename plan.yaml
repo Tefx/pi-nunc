@@ -19990,6 +19990,7 @@ phases:
     depends_on:
     - nunc-readiness-and-capacity-warnings.runtime-and-ci-verification
     - nunc-readiness-and-capacity-warnings.tui-surface-audit
+    - nunc-readiness-and-capacity-warnings.gate-reverification
     agent: gate-reviewer
   - id: nunc-readiness-and-capacity-warnings.tui-and-overlay-remediation
     name: Short-height overlay layout, projection advisory parity, sync failure state,
@@ -20202,3 +20203,139 @@ phases:
       and compact error banners suspend hidden search input and hidden filtering while
       preserving status, exit/cancel hints, >=1 preview row at 90x8/90x9, and filter
       restoration on resize back to normal height.'
+  - id: nunc-readiness-and-capacity-warnings.gate-remediation
+    name: Eliminate structuredClone from parseConfig and hot footer health paint paths
+    status: pending
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ contract-and-simplicity]\n\nDeliver:\n- [GATE-S2-HOT-PAINT-MODEL-CLONE] Eliminate\
+      \ structuredClone from hot footer paints and read-only health/config inspection\
+      \ (src/pi/config.ts, src/pi/context.ts, src/index.ts):\n  (1) Replace structuredClone\
+      \ in parseConfig (src/pi/config.ts) with a plain validated copy of the allowed\
+      \ NuncConfig fields so settings/config parsing never invokes structuredClone.\n\
+      \  (2) Eliminate structuredClone from read-only describeExtraction, ContextSurface.readHealth,\
+      \ and hot NuncUi.paintFooter paths (triggered on message_end and observeAdmission),\
+      \ including any unnecessary settings/model cloning along the hot paint path,\
+      \ while preserving structuredClone isolation for frozen maintenance selection\
+      \ (beginMaintenance / maintain).\n  (3) Preserve all route resolution, budget\
+      \ accounting, thinking-level clamping, live host-settings rebind, and read-only\
+      \ isolation semantics.\n- [Tests] tests/pi/footer.test.ts, tests/pi/context-view.test.ts:\
+      \ Add discriminating regressions verifying zero structuredClone invocations\
+      \ during hot paintFooter (message_end / observeAdmission) and readHealth / describeExtraction\
+      \ calls, while confirming that frozen maintenance selection still isolates its\
+      \ model snapshot from subsequent host mutations.\n\nImplementation Notes (Non-Binding):\n\
+      - Keep the read-only vs frozen-clone distinction explicit at the selection/freeze\
+      \ boundary rather than adding ad-hoc caching layers.\n- Ensure existing config,\
+      \ lifecycle, reporting, footer, and context-view suites stay green without weakening\
+      \ assertions.\n\nBoundary:\n- Owner: software-engineer; repository changes strictly\
+      \ scoped to config/context/wiring and affected footer/context-view tests.\n\
+      - scope.allowed_paths: [\"src/pi/config.ts\", \"src/pi/context.ts\", \"src/index.ts\"\
+      , \"tests/pi/footer.test.ts\", \"tests/pi/context-view.test.ts\"]\n- scope.blocked_paths:\
+      \ [\"plan.yaml\", \"package.json\", \"tsconfig.json\"]\n\nAdmit:\n- Clean TypeScript\
+      \ build and all 5 compiled test suites pass via the verification command with\
+      \ zero failures or skips.\n- Zero structuredClone calls on hot footer paint\
+      \ / readHealth / parseConfig paths, with preserved maintenance freeze isolation.\n\
+      \nRecovery:\n- Fix regressions within allowed_paths in the step worktree; stop\
+      \ and report if an upstream contract contradiction blocks closure."
+    verification: env -u NODE_OPTIONS npm run build && env -u NODE_OPTIONS node --test
+      dist/tests/pi/footer.test.js dist/tests/pi/context-view.test.js dist/tests/pi/lifecycle.test.js
+      dist/tests/pi/reporting.test.js dist/tests/pi/config.test.js
+    evidence_template: 'Artifact:
+
+      - Commit: <sha>
+
+      - Modified files: <list>
+
+
+      Verification:
+
+      - Command: env -u NODE_OPTIONS npm run build && env -u NODE_OPTIONS node --test
+      dist/tests/pi/footer.test.js dist/tests/pi/context-view.test.js dist/tests/pi/lifecycle.test.js
+      dist/tests/pi/reporting.test.js dist/tests/pi/config.test.js
+
+      - Result: <pass/fail counts>
+
+
+      Spec link:
+
+      - GATE-S2-HOT-PAINT-MODEL-CLONE remediation (zero structuredClone on parseConfig
+      / readHealth / hot paintFooter while preserving frozen maintenance selection
+      isolation)'
+    refs:
+    - src/pi/config.ts
+    - src/pi/context.ts
+    - src/index.ts
+    - tests/pi/footer.test.ts
+    - tests/pi/context-view.test.ts
+    depends_on:
+    - nunc-readiness-and-capacity-warnings.overlay-hidden-search-fix
+    agent: software-engineer
+  - id: nunc-readiness-and-capacity-warnings.gate-reverification
+    name: Post-remediation CI, hot-paint structuredClone, and phase diff hygiene verification
+    status: pending
+    description: 'step_type: verification
+
+      repo_change_policy: no_repo_change
+
+
+      Deliver:
+
+      - Run full workspace CI via env -u NODE_OPTIONS npm run check:ci and confirm
+      exit code 0, 0 failures, and 0 unexpected skips (outside external NUNC_DASEIN_INJECTOR
+      skips when unset).
+
+      - Confirm zero structuredClone invocations on hot footer paints (message_end
+      / observeAdmission -> paintFooter -> readHealth) and preserved maintenance freeze
+      isolation.
+
+      - Audit git diff 181c781c..HEAD across all code, docs, and current-phase plan.yaml
+      additions to confirm strictly English copy, zero CJK characters, and zero machine-local
+      paths or private hostnames.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Keep any temporary sandbox under system tmpdir and clean it up before finishing;
+      do not record machine-local absolute paths in completion evidence or plan receipts.
+
+      - Report structured results via verifier.report.v2.
+
+
+      Boundary:
+
+      - Owner: integration-verifier; strictly read-only repository verification (no_repo_change).
+
+      - scope.blocked_paths: ["plan.yaml", "src/**", "tests/**", "docs/**", "README.md",
+      "package.json", "tsconfig.json"]
+
+
+      Admit:
+
+      - Passing verifier.report.v2 confirming npm run check:ci pass, zero structuredClone
+      on hot footer paints, and clean git diff 181c781c..HEAD hygiene.
+
+
+      Recovery:
+
+      - Report concrete reproduction steps and failing checks for parent-directed
+      repair; do not edit repository files.'
+    verification: env -u NODE_OPTIONS npm run check:ci
+    evidence_template: 'Verification Report (verifier.report.v2):
+
+      - npm run check:ci: <exit code, file/test counts, tarball smoke result>
+
+      - Hot paint structuredClone check: <observed result>
+
+      - git diff 181c781c..HEAD hygiene audit (English, zero CJK, zero machine-local
+      paths): <result>
+
+      - Findings: <none or itemized list>'
+    refs:
+    - scripts/check.mjs
+    - src/pi/config.ts
+    - src/pi/context.ts
+    - src/index.ts
+    - tests/pi/footer.test.ts
+    - tests/pi/context-view.test.ts
+    depends_on:
+    - nunc-readiness-and-capacity-warnings.gate-remediation
+    agent: integration-verifier
