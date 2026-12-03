@@ -48,7 +48,7 @@ Use `ctx.ui.setStatus("nunc", …)` without replacing Pi's footer, adding a perm
 | `🧠 ↻8` | Maintenance in progress, including waiting for Pi to commit |
 | `🧠 !8` | Diagnostic or unconfirmed save needs attention |
 | `🧠 !8·roll` | Mechanical Window Roll saved unchanged M after extraction failed; retired history may need explicit reconciliation |
-| `🧠 !8·cap` | Capacity advisory (`🧠 !N·cap` for N slots): insufficient extraction headroom or narrow post-compaction runway; empty M shows `🧠 !0·cap` |
+| `🧠 !8·cap` | Capacity advisory (`🧠 !N·cap` for N slots): insufficient extraction headroom, narrow post-compaction runway, or a main projection over its input limit; empty M shows `🧠 !0·cap` |
 | `🧠 ×` | Current configuration or state is unavailable |
 
 The footer shows only the highest-priority state: (1) unavailable (`error`), (2) occupied (`accent`), (3) mechanical fallback (`warning`), (4) unconfirmed save or operational warning (`warning`), (5) capacity advisory (`warning`), then (6) normal occupancy (`dim`). Symbols distinguish states independently of color. In the normal tier, an unknown ratio is `🧠 8·?`, not zero or the prior model's ratio. Empty M shows `🧠 0`; a zero budget shows `🧠 8` without division. Do not clamp overshoot to 100% (for example, `🧠 8·142%`).
@@ -65,7 +65,7 @@ Pi's default footer combines and truncates status items. A custom footer must co
 
 ### 3.1 Shared Layout
 
-The design uses a centered dialog with rounded border, one-column padding, light shadow, search and list above, and details below. Suggested dimensions are 90% width, at most 90% height, and margin 1. Within the same terminal size, keep the panel height, divider, and bottom hints stable as selection, tab, search, or edit/confirmation changes. Pad unused list and preview rows. Long previews show current and total line counts at the divider. Adapt to narrow or short terminals; essential hints and the exit path remain accessible without forcing fixed dimensions on tiny screens.
+The design uses a centered dialog with rounded border, one-column padding, light shadow, search and list above, and details below. Suggested dimensions are 90% width, at most 90% height, and margin 1. Within the same terminal size, keep the panel height, divider, and bottom hints stable as selection, tab, search, or edit/confirmation changes. Pad unused list and preview rows. Long previews show current and total line counts at the divider. On short terminals, remove the frame when fewer than five overlay rows fit. Keep the current state and selected item visible in browse, and the title and exit hint visible in edit and confirmation. At 90 columns by 8 or 9 rows, reserve a preview row for paging to the end of a slot or Context item instead of showing the search field. Pending edits and deletions show `Saving…` and the key that cancels the entire save.
 
 Use the current Pi theme and native `Input`, `SelectList`, `Editor`, and Markdown components. Respect display width, ANSI-safe cropping, wrapping, and invalidation so theme changes do not leave stale colors. Forward focus to inputs and support IME, paste, and native cursor operations. Cropping affects only the preview, not memory or real context.
 
@@ -88,7 +88,7 @@ Use the current Pi theme and native `Input`, `SelectList`, `Editor`, and Markdow
 ╰─────────────────────────────────────────────╯
 ```
 
-Values and contents are illustrative. The browse header puts the concise state cue and `Current warning:` before optional slot, memory, and cleanup counts, so narrow or short views keep the status visible. The overlay and `/nunc details` use the same warning priority: transient operational warning, extraction route fault, headroom advisory, runway advisory, then `none`. The Diagnostics node shows history only; a historical entry does not become a current warning.
+Values and contents are illustrative. The browse header puts the concise state cue and `Current warning:` before optional slot, memory, and cleanup counts, so narrow or short views keep the status visible. The overlay and `/nunc details` use the same warning priority: transient operational warning, extraction route fault, headroom advisory, runway advisory, main-projection advisory, then `none`. The main projection compares an estimate with the selected model's input limit; it does not describe the next provider payload or latch an operational warning. The Diagnostics node shows history only; a historical entry does not become a current warning. If the inspector cannot refresh, the overlay shows `Unavailable` and the read error rather than marking retained data `Ready`. A successful refresh restores the live state.
 
 ### 3.2 Interactions
 
@@ -180,7 +180,8 @@ Bind the revision to the read session, selected path, and effective memory state
 
 | Result | User and state behavior |
 | --- | --- |
-| Saved | Refresh tabs/footer from saved view; §5.4 is the only eligible pre-save model call |
+| Saved | Refresh tabs/footer from the saved view; §5.4 is the only eligible pre-save model call |
+| Saved with warning | Keep the acknowledged save, show its warning once in the browse frame, and retain it in Diagnostics; a failed inspector refresh does not turn a committed save back into a draft |
 | Cancel / invalid | No append or M change; failed save keeps draft and reason |
 | Revision conflict | Keep draft and require reconciliation rather than overwrite |
 | Maintenance occupied | Keep draft; wait for maintenance without aborting it |

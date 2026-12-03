@@ -10,6 +10,7 @@ import { createContextSurface } from "../../src/pi/context.js";
 import { engineConfig, resolveExtractionSelection } from "../../src/pi/config.js";
 import { NuncOverlay } from "../../src/ui/overlay.js";
 import { memoryPatch, preparedSurface } from "./fixtures.js";
+import { emptyMemory, renderMemory } from "../../src/engine/memory.js";
 
 test("short F7 Context viewport can scroll from the main model to the extraction error", async t => {
   initTheme();
@@ -78,6 +79,47 @@ test("confirmed F7 edit clears a command failure without clearing active capacit
   await opening;
   assert.equal(status, "🧠 !1·cap");
   assert.equal(f.faux.state.callCount, 1, "this edit has no eligible tool cleanup request");
+});
+
+test("F7 shows Unavailable on a corrupt checkpoint refresh and recovers on a valid checkpoint", { timeout: 5000 }, async t => {
+  initTheme();
+  const { f, ctx } = await preparedSurface(t);
+  const session = f.runtime.session;
+  const manager = session.sessionManager;
+  const opened = Promise.withResolvers<NuncOverlay>();
+  const closed = Promise.withResolvers<null>();
+  t.after(() => closed.resolve(null));
+  const plain = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, "");
+  let footer: string | undefined;
+  await session.bindExtensions({ mode: "tui", uiContext: { ...ctx().ui, notify() {},
+    setStatus(_key, text) { footer = text === undefined ? undefined : plain(text); },
+    custom: async factory => {
+      const overlay = factory({ terminal: { rows: 12, columns: 90 }, requestRender() {} } as TUI,
+        ctx().ui.theme, new KeybindingsManager(TUI_KEYBINDINGS) as Parameters<typeof factory>[2], () => closed.resolve(null));
+      assert("handleInput" in overlay);
+      opened.resolve(overlay as NuncOverlay);
+      return await closed.promise as never;
+    },
+  } });
+  const shortcut = f.runtime.services.resourceLoader.getExtensions().extensions.map(extension => extension.shortcuts.get("f7")).find(Boolean);
+  assert(shortcut);
+  const opening = shortcut.handler(ctx());
+  try {
+    const overlay = await opened.promise;
+    const frame = () => plain(overlay.render(81).join("\n"));
+    assert.match(frame(), /Ready · Current warning: none/);
+    const { kept } = f.seed("corrupt checkpoint");
+    manager.appendCompaction(renderMemory([]), kept, 1000, { nunc: { ...emptyMemory(), version: 99 } });
+    await session.setModel(f.faux.getModel("small")!);
+    assert.equal(footer, "🧠 ×");
+    assert.match(frame(), /Unavailable · Current warning: none/);
+    assert.match(frame(), /Invalid memory snapshot/);
+    manager.appendCompaction(renderMemory([]), kept, 1000, { nunc: emptyMemory() });
+    await session.setModel(f.faux.getModel("large")!);
+    assert.equal(footer, "🧠 0");
+    assert.match(frame(), /Ready · Current warning: none/);
+    assert.doesNotMatch(frame(), /Invalid memory snapshot/);
+  } finally { closed.resolve(null); await opening; }
 });
 
 test("Pi 1.7 editor shows the below-trigger cue at 64 columns and Tab accepts it", { timeout: 5000 }, async t => {

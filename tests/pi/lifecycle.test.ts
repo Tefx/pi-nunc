@@ -14,6 +14,8 @@ import { initTheme, ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { sourceRecords, answer } from "../engine/fixtures.js";
 import { assertOnlyCalibrationAppend, fixture, memoryPatch, surfacePort, preparedSurface } from "./fixtures.js";
 import { NuncUi } from "../../src/ui/index.js";
+import type { NuncOverlay } from "../../src/ui/overlay.js";
+import { KeybindingsManager, TUI_KEYBINDINGS, type TUI } from "@earendil-works/pi-tui";
 import { buildContextNodes } from "../../src/ui/context-tree.js";
 import { project, MANUAL_MEMORY_TYPE } from "../../src/pi/projection.js";
 
@@ -582,6 +584,58 @@ test("startup, native compaction, and live Role B switch reconcile one cross-win
   assert.equal(diagnostics.at(-1)?.level, "info");
   assert.match(diagnostics.at(-1)!.message, /worker-272k.*configured/);
   assert.equal(footer, themed("warning", "🧠 !2·cap"));
+});
+
+test("projection-only capacity advice reaches footer, F7 and details without latching an operational warning", { timeout: 5000 }, async t => {
+  initTheme();
+  const diagnostics: string[] = [];
+  const { f, ctx } = await preparedSurface(t, { bus: bus => bus.on("nunc:diagnostic", value =>
+    diagnostics.push((value as { message: string }).message)) });
+  const ample = fauxProvider({ api: "openai-completions", provider: "acme-capacity", models: [
+    { id: "ample", contextWindow: 1_000_000, maxTokens: 8192 },
+  ] });
+  new ModelRegistry(f.modelRuntime).registerProvider(ample.provider);
+  const session = f.runtime.session;
+  const manager = session.sessionManager;
+  manager.appendMessage({ role: "user", content: "x".repeat(280_000), timestamp: 1 });
+  const entries = manager.getEntries();
+  const opened = Promise.withResolvers<NuncOverlay>();
+  const closed = Promise.withResolvers<null>();
+  const plain = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, "");
+  let footer: string | undefined;
+  await session.bindExtensions({ mode: "tui", uiContext: { ...ctx().ui, notify() {},
+    setStatus(_key, value) { footer = value === undefined ? undefined : plain(value); },
+    custom: async factory => {
+      const component = factory({ terminal: { rows: 12, columns: 90 }, requestRender() {} } as TUI,
+        ctx().ui.theme, new KeybindingsManager(TUI_KEYBINDINGS) as Parameters<typeof factory>[2], () => closed.resolve(null));
+      assert("handleInput" in component);
+      opened.resolve(component as NuncOverlay);
+      return await closed.promise as never;
+    },
+  } });
+  assert.equal(footer, "🧠 !0·cap");
+  const shortcut = f.runtime.services.resourceLoader.getExtensions().extensions.map(extension => extension.shortcuts.get("f7")).find(Boolean);
+  assert(shortcut);
+  const opening = shortcut.handler(ctx());
+  try {
+    const overlay = await opened.promise;
+    const frame = () => plain(overlay.render(81).join("\n"));
+    await session.prompt("/nunc details");
+    const report = diagnostics.at(-1)!;
+    const summary = /Current warning: (Main estimate: \d+ > 59999 tokens)/.exec(report)?.[1];
+    assert(summary, report);
+    assert(frame().includes(`Capacity advisory · Current warning: ${summary}`));
+    assert.equal(footer, "🧠 !0·cap");
+
+    await session.setModel(ample.getModel("ample")!);
+    assert.equal(footer, "🧠 0");
+    assert.match(frame(), /Ready · Current warning: none/);
+    await session.prompt("/nunc details");
+    assert.match(diagnostics.at(-1)!, /Current warning: none/);
+    assert.match(diagnostics.at(-1)!, /warning: Selected model context estimate/);
+    assert.deepEqual(manager.getEntries().filter(entry => entry.type !== "model_change"), entries.filter(entry => entry.type !== "model_change"));
+    assert.equal(f.faux.state.callCount + ample.state.callCount, 0);
+  } finally { closed.resolve(null); await opening; }
 });
 
 test("fallback carrier occupancy matches current layout and bound receipt", async t => {

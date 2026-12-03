@@ -628,7 +628,7 @@ export default function nunc(pi: ExtensionAPI): void {
     }
   };
   const mainProjectionDiagnostic = (ctx: ExtensionContext) => {
-    let message: string | undefined;
+    let advisory: { summary: string; diagnostic: string } | undefined;
     try {
       const model = ctx.model;
       if (model) {
@@ -636,10 +636,13 @@ export default function nunc(pi: ExtensionAPI): void {
         const projected = project(ctx.sessionManager.buildContextEntries());
         const estimate = requestTokens(mainContext(fixed(ctx), projected.memory.slots, effectiveActive(projected, cleanupEnabled(ctx)), projected.mechanicalFallback), config.imageTokens) + config.main.extraInputTokens;
         const limit = mainAdmissionLimit(model, config.main);
-        if (estimate > limit) message = `Selected model context estimate ${estimate} exceeds input limit ${limit}. Native automatic recovery may require compaction; success is not guaranteed. With automatic compaction disabled, compact explicitly or choose a larger model. This is a projection, not the next provider payload.`;
+        if (estimate > limit) advisory = {
+          summary: `Main estimate: ${estimate} > ${limit} tokens`,
+          diagnostic: `Selected model context estimate ${estimate} exceeds input limit ${limit}. Native automatic recovery may require compaction; success is not guaranteed. With automatic compaction disabled, compact explicitly or choose a larger model. This is a projection, not the next provider payload.`,
+        };
       }
     } catch { /* No static projection is available. Admission remains independent. */ }
-    if (ui.setProjectionAdvisory(message !== undefined) && message !== undefined) noteWarning(ctx, message);
+    if (ui.setProjectionAdvisory(advisory?.summary) && advisory) noteWarning(ctx, advisory.diagnostic);
   };
   const resetPath = (ctx: ExtensionContext) => {
     invalidate();

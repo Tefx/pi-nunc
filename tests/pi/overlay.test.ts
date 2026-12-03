@@ -385,6 +385,7 @@ for (const { action, mode, inspector } of [
   { action: "save", mode: "prepared", inspector: "context" },
   { action: "delete", mode: "sync", inspector: "memory" },
   { action: "delete", mode: "cleanup-warning", inspector: "both" },
+  { action: "save", mode: "cleanup-warning", inspector: "healthy" },
 ] as const)
 test(`NuncUi ${action}/${mode} persists post-commit ${inspector} warning after close`, async t => {
   const { memory, context, ctx, overlay: unused, f } = await prepared(t);
@@ -399,7 +400,7 @@ test(`NuncUi ${action}/${mode} persists post-commit ${inspector} warning after c
     memory: {
       ...realMem,
       read(...args) {
-        if (committed && inspector !== "context") throw new Error("memory-inspector-fault-after-commit");
+        if (committed && (inspector === "memory" || inspector === "both")) throw new Error("memory-inspector-fault-after-commit");
         return realMem.read(...args);
       },
       replace(...args) { const result = realMem.replace(...args); committed = result.ok; return result; },
@@ -407,7 +408,7 @@ test(`NuncUi ${action}/${mode} persists post-commit ${inspector} warning after c
       patch(...args) { const result = realMem.patch(...args); committed = result.ok; return result; },
     },
     context: { read(c) {
-      if (committed && inspector !== "memory") throw new Error("context-inspector-fault-after-commit");
+      if (committed && (inspector === "context" || inspector === "both")) throw new Error("context-inspector-fault-after-commit");
       return realCtx.read(c);
     } },
     supported() {},
@@ -416,7 +417,9 @@ test(`NuncUi ${action}/${mode} persists post-commit ${inspector} warning after c
   let overlay: NuncOverlay | undefined;
   const closed = Promise.withResolvers<null>();
   // Implement only the headless host's public custom-component lifecycle.
-  const host: ReturnType<typeof ctx> = { ...ctx(), mode: "tui", hasUI: true, ui: { ...ctx().ui, custom: async factory => {
+  let footer: string | undefined;
+  const host: ReturnType<typeof ctx> = { ...ctx(), mode: "tui", hasUI: true, ui: { ...ctx().ui,
+    setStatus(_key, value) { footer = value; }, custom: async factory => {
     // The overlay consumes TUI bindings only, without host keybinding-file persistence.
     const bindings = new KeybindingsManager(TUI_KEYBINDINGS) as Parameters<typeof factory>[2];
     const component = await factory(mockTui(), ctx().ui.theme, bindings, () => closed.resolve(null));
@@ -440,13 +443,18 @@ test(`NuncUi ${action}/${mode} persists post-commit ${inspector} warning after c
     assert.equal(overlay.selectedSlotId(), persisted.slots[0]?.id, "acknowledged view remains usable if refresh fails");
     const warning = ui.currentWarning();
     assert(warning);
-    if (inspector !== "memory") assert.match(warning, /context-inspector-fault-after-commit/);
-    if (inspector !== "context") assert.match(warning, /memory-inspector-fault-after-commit/);
-    if (mode === "cleanup-warning") {
-      assert.match(warning, /Cleanup failed after proposed mutation/);
-      assert.equal([...visible(overlay.render(180)).matchAll(/Cleanup failed after proposed mutation/g)].length, 2,
-        "reentrant UI refresh retains cleanup in both the status line and local error");
+    if (inspector === "context" || inspector === "both") assert.match(warning, /context-inspector-fault-after-commit/);
+    if (inspector === "memory" || inspector === "both") assert.match(warning, /memory-inspector-fault-after-commit/);
+    if (mode === "cleanup-warning") assert.match(warning, /Cleanup failed after proposed mutation/);
+    const frame = visible(overlay.render(180));
+    assert(frame.includes(`${inspector === "healthy" ? "Warning" : "Unavailable"} · Current warning: ${warning}`));
+    assert.equal(frame.split(warning).length - 1, 1, "the post-commit warning appears once");
+    if (mode === "cleanup-warning" && inspector === "both") {
+      const narrow = visible(overlay.render(90));
+      assert.equal([...narrow.matchAll(/Cleanup failed after proposed mutation/g)].length, 1);
+      assert.match(narrow, /context-inspector-fault-after-commit/, "the banner keeps the warning tail readable");
     }
+    assert.equal(footer, host.ui.theme.fg("warning", `🧠 !${persisted.slots.length}`));
     assert(ui.recentDiagnostics().some(note => note.level === "warning" && note.message === warning));
     assert.match(await readFile(f.runtime.session.sessionFile!, "utf8"), /nunc\.memory/);
     overlay.handleInput("\x1b");

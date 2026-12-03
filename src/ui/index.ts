@@ -11,7 +11,7 @@ export class NuncUi {
   // Ordinary messages advance R, not the saved memory, budget or checkpoint.
   private footerSnapshot: { manager: ExtensionContext["sessionManager"]; sessionId: string; leaf: string | null; health: ContextHealthMemory;
     occupied: boolean; fallback: boolean } | undefined;
-  private projectionAdvisory = false;
+  private projectionAdvisory: string | undefined;
   private diagnostics: DiagnosticNote[] = [];
   private lastCtx: ExtensionContext | undefined;
   private opening: { ctx: ExtensionContext; overlay?: NuncOverlay } | undefined;
@@ -25,7 +25,9 @@ export class NuncUi {
   }) {}
 
   recentDiagnostics(): DiagnosticNote[] { return this.diagnostics.slice(); }
-  currentWarning(health?: ContextHealth): string | undefined { return this.transientWarning ?? health?.activeWarningSummary; }
+  currentWarning(health?: ContextHealth): string | undefined {
+    return this.transientWarning ?? health?.activeWarningSummary ?? this.projectionAdvisory;
+  }
 
   setTransientWarning(message: string): void {
     this.transientWarning = message;
@@ -43,14 +45,14 @@ export class NuncUi {
   resetSession(): void {
     this.diagnostics = [];
     this.footerSnapshot = undefined;
-    this.projectionAdvisory = false;
+    this.projectionAdvisory = undefined;
     this.recover();
   }
 
-  setProjectionAdvisory(active: boolean): boolean {
-    const changed = active !== this.projectionAdvisory;
-    this.projectionAdvisory = active;
-    return changed;
+  setProjectionAdvisory(message?: string): boolean {
+    const activated = message !== undefined && this.projectionAdvisory === undefined;
+    this.projectionAdvisory = message;
+    return activated;
   }
 
   attach(ctx: ExtensionContext): ContextHealth | undefined {
@@ -107,7 +109,7 @@ export class NuncUi {
       occupied: snapshot?.occupied ?? false,
       unconfirmed: unconfirmed ?? sessionUnconfirmed(manager),
       warning: Boolean(this.transientWarning || health?.routeFault),
-      capacityAdvisory: this.projectionAdvisory || health?.capacityAdvisory === true,
+      capacityAdvisory: this.projectionAdvisory !== undefined || health?.capacityAdvisory === true,
       fallback: snapshot?.fallback ?? false,
       slotCount: memory?.contextLayout.slotCount ?? 0,
       budget: memory?.budget ?? { tokens: 0, limit: null, unknown: true },
@@ -128,7 +130,9 @@ export class NuncUi {
           memory: this.options.memory,
           context: this.options.context,
           ...(this.options.prepareSave ? { prepareSave: this.options.prepareSave } : {}),
-          diagnostics: () => ({ notes: this.recentDiagnostics(), ...(this.transientWarning ? { warning: this.transientWarning } : {}) }),
+          diagnostics: () => ({ notes: this.recentDiagnostics(),
+            ...(this.transientWarning === undefined ? {} : { warning: this.transientWarning }),
+            ...(this.projectionAdvisory === undefined ? {} : { projectionAdvisory: this.projectionAdvisory }) }),
           done: () => done(null),
           onFailure: message => {
             this.setTransientWarning(message);

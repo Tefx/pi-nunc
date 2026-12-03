@@ -21,7 +21,7 @@ import {
   type TuiMouseEventResult,
 } from "@earendil-works/pi-tui";
 import type { ContextHealth, ContextSurface, ContextView } from "../pi/context.js";
-import { unknownBudget } from "../pi/context.js";
+import { emptyMemory } from "../engine/index.js";
 import type { MemorySurface, MemoryView } from "../pi/manual.js";
 import type { Memory, ToolResultRef } from "../engine/index.js";
 import { memoryTokens } from "../engine/accounting.js";
@@ -31,11 +31,9 @@ import { UNLOAD_LIMIT, firstLine, thousands, type DiagnosticNote } from "./statu
 
 export type OverlayTab = "slots" | "context";
 type EditSession = { editor: Editor; basis: { revision: string; slotId: string }; cleanText: string; currentUntrimmed: string; previousUntrimmed: string };
-type RestingModal = { kind: "browse" } | { kind: "edit"; edit: EditSession };
-type Modal = RestingModal
-  | { kind: "confirm-delete"; revision: string; slotId: string }
-  | { kind: "confirm-discard"; edit: EditSession }
-  | { kind: "saving"; controller: AbortController; source: RestingModal };
+type SaveSource = { kind: "edit"; edit: EditSession } | { kind: "confirm-delete"; revision: string; slotId: string };
+type Modal = SaveSource | { kind: "browse" } | { kind: "confirm-discard"; edit: EditSession }
+  | { kind: "saving"; controller: AbortController; source: SaveSource };
 type Layer = Modal["kind"];
 
 interface PreparedSave {
@@ -52,7 +50,7 @@ export interface OverlayHost {
   ctx: ExtensionContext;
   memory: MemorySurface;
   context: ContextSurface;
-  diagnostics?: () => { notes: readonly DiagnosticNote[]; warning?: string };
+  diagnostics?: () => { notes: readonly DiagnosticNote[]; warning?: string; projectionAdvisory?: string };
   done: () => void;
   onFailure?: (message: string) => void;
   onSuccess?: (view: MemoryView) => void;
@@ -68,7 +66,12 @@ function previewText(text: string): string {
     control.length > 1 ? control : control === "\x1b" ? "␛" : "�");
 }
 
+function inspectorMessage(error: unknown, fallback = "Inspector read failed"): string {
+  return error instanceof Error && error.message ? error.message : fallback;
+}
+
 function windowEditorLines(lines: string[], budget: number): string[] {
+  if (budget === 0) return [];
   if (lines.length <= budget) return lines;
   const cursorIndex = lines.findIndex(line => line.includes(CURSOR_MARKER));
   const target = cursorIndex >= 0 ? cursorIndex : lines.length - 1;
@@ -104,7 +107,8 @@ export class NuncOverlay implements Focusable {
   private readonly editorTui: TUI;
   private readonly mdTheme: MarkdownTheme;
   private memoryView: MemoryView;
-  private contextView: ContextView;
+  private contextView: ContextView | undefined;
+  private inspectorError: string | undefined;
   private health: ContextHealth | undefined;
   private tab: OverlayTab = "slots";
   private modal: Modal = { kind: "browse" };
@@ -143,12 +147,16 @@ export class NuncOverlay implements Focusable {
     this.mdTheme = makeMarkdownTheme(host.theme);
     this.search = new Input({ prompt: "", placeholder: "Search…", placeholderStyle: text => this.host.theme.fg("muted", text) });
     this.search.focused = true;
-    this.memoryView = host.memory.read(host.ctx);
     try {
-      this.contextView = this.readContextView();
+      this.memoryView = host.memory.read(host.ctx);
     } catch (error) {
-      this.contextView = { current: { scope: "current", sessionId: this.memoryView.revision, leafId: null, model: null, revision: this.memoryView.revision, occupied: this.memoryView.status.occupied, unconfirmed: this.memoryView.status.unconfirmed, contextLayout: this.memoryView.contextLayout, layout: { system: { text: "", tokens: 0 }, tools: { count: 0, names: [], tokens: 0, unknown: false, definitions: [] }, messages: [], messageCount: 0, blockCount: 0, packagingTokens: 0, extraInputTokens: 0, heuristic: { tokens: 0, unknown: true }, associations: [] }, budget: { ...unknownBudget(this.memoryView.budget.tokens, this.memoryView.budget.unknown), memoryLimit: this.memoryView.budget.limit } } };
-      this.error = error instanceof Error ? error.message : "Inspector read failed";
+      this.memoryView = { revision: "", memory: emptyMemory(), status: { occupied: false, unconfirmed: false },
+        budget: { tokens: 0, limit: null, unknown: true, overLimit: false }, contextLayout: { slotCount: 0, activeEntries: 0 } };
+      this.inspectorError = inspectorMessage(error, "Memory inspector read failed");
+    }
+    if (this.inspectorError === undefined) {
+      try { this.contextView = this.readContextView(); }
+      catch (error) { this.inspectorError = inspectorMessage(error); }
     }
     const overlay = this;
     this.editorTui = {
@@ -193,6 +201,7 @@ export class NuncOverlay implements Focusable {
       if (snapshot && "error" in snapshot) throw new Error(snapshot.error);
       this.memoryView = snapshot ?? this.host.memory.read(this.host.ctx);
       this.contextView = this.readContextView();
+      this.inspectorError = undefined;
       if (this.layer === "browse") this.rebuildList();
       else if (this.modal.kind === "confirm-delete" && !this.revisionApplies(this.modal.revision)) {
         this.error = "Saved memory changed before delete confirmation; cancel and review before deleting.";
@@ -201,7 +210,7 @@ export class NuncOverlay implements Focusable {
       }
     } catch (error) {
       this.health = undefined;
-      this.error = error instanceof Error ? error.message : "Inspector read failed";
+      this.inspectorError = inspectorMessage(error);
     }
     try { this.host.tui.requestRender(); } catch { /* Paint only. */ }
   }
@@ -235,7 +244,7 @@ export class NuncOverlay implements Focusable {
     if (this.modal.kind === "saving") {
       if (this.hit(data, "tui.select.cancel")) {
         this.modal.controller.abort();
-        this.transition(this.modal.source);
+        this.transition(this.modal.source.kind === "edit" ? this.modal.source : { kind: "browse" });
         this.error = "Save cancelled; no memory or cleanup was committed";
         this.host.tui.requestRender();
       }
@@ -264,22 +273,21 @@ export class NuncOverlay implements Focusable {
   render(width: number): string[] {
     const renderWidth = Math.max(1, Math.floor(width));
     const rows = Number.isFinite(this.host.tui.terminal?.rows) ? this.host.tui.terminal.rows : 24;
-    const maxAllowed = Math.min(Math.floor(rows * 0.9), rows - 2);
-    if ((this.layer === "browse" && maxAllowed < 5) || renderWidth < 8) {
-      const item = this.layer === "browse" ? this.list.getSelectedItem() : undefined;
-      return [truncateToWidth(item ? `→ ${item.label}` : "Nunc", renderWidth, "")];
-    }
+    const maxAllowed = Math.max(0, Math.min(Math.floor(rows * 0.9), rows - 2));
+    if (maxAllowed === 0) return [];
+    const framed = renderWidth >= 8 && maxAllowed >= 5;
     const withShadow = renderWidth >= 10 && maxAllowed >= 11;
     const boxWidth = withShadow ? renderWidth - 1 : renderWidth;
-    const contentWidth = Math.max(1, boxWidth - 4);
-    const outerChrome = 2 + (withShadow ? 1 : 0);
-    const innerBudget = Math.max(3, maxAllowed - outerChrome);
+    const contentWidth = framed ? boxWidth - 4 : renderWidth;
+    const innerBudget = maxAllowed - (framed ? 2 : 0) - (withShadow ? 1 : 0);
+    const active = this.modal.kind === "saving" ? this.modal.source : this.modal;
+    const inner = active.kind === "edit" ? this.renderEditor(contentWidth, innerBudget)
+      : active.kind === "confirm-delete" || active.kind === "confirm-discard" ? this.renderConfirm(active, contentWidth, innerBudget)
+      : this.renderBrowse(contentWidth, innerBudget);
+    if (!framed) return inner.map(line => this.surface(pad(line, contentWidth)));
     const title = this.host.theme.fg("accent", this.host.theme.bold("Nunc"));
     const topTitle = truncateToWidth(`─ ${title} `, boxWidth - 2);
     const topMiddle = `${topTitle}${"─".repeat(Math.max(0, boxWidth - 2 - visibleWidth(topTitle)))}`;
-    const inner = this.layer === "edit" || this.modal.kind === "saving" && this.modal.source.kind === "edit" ? this.renderEditor(contentWidth, innerBudget)
-      : this.layer === "confirm-delete" || this.layer === "confirm-discard" ? this.renderConfirm(contentWidth, innerBudget)
-      : this.renderBrowse(contentWidth, innerBudget);
     const lines = [
       this.borderRow("╭", topMiddle, "╮", boxWidth, withShadow),
       ...inner.map(line => this.boxRow(line, contentWidth, withShadow)),
@@ -491,19 +499,18 @@ export class NuncOverlay implements Focusable {
   private async savePrepared(slotId: string, untrimmed: string, basis: EditSession["basis"]): Promise<void> {
     const proposal: Memory = { ...this.memoryView.memory, slots: this.memoryView.memory.slots.map(slot =>
       slot.id === slotId ? { ...slot, text: untrimmed } : slot) };
-    await this.commitPrepared("edit", proposal,
+    await this.commitPrepared({ kind: "edit", edit: this.edit! }, proposal,
       () => ({ expectedRevision: basis.revision, update: [{ id: slotId, text: untrimmed }] }), slotId, untrimmed);
   }
 
   private async commitPrepared(
-    fromLayer: "edit" | "browse",
+    source: SaveSource,
     proposal: Memory,
     patchParams: () => Parameters<MemorySurface["patch"]>[1],
     nextSlotId: string | undefined,
     draftOnFail?: string,
   ): Promise<void> {
     const controller = new AbortController();
-    const source: RestingModal = fromLayer === "edit" ? { kind: "edit", edit: this.edit! } : { kind: "browse" };
     this.transition({ kind: "saving", controller, source });
     // Pi clears submitted editor text; keep the draft through cancellation or failure.
     if (draftOnFail !== undefined) this.editor?.setText(draftOnFail);
@@ -512,9 +519,9 @@ export class NuncOverlay implements Focusable {
     try { prepared = await this.host.prepareSave?.(this.host.ctx, proposal, controller.signal) ?? {}; }
     catch (error) { prepared = { warning: `Cleanup failed: ${error instanceof Error ? error.message : String(error)}` }; }
     if (this.closed || controller.signal.aborted || this.modal.kind !== "saving" || this.modal.controller !== controller) return;
-    this.transition(source);
+    this.transition(source.kind === "edit" ? source : { kind: "browse" });
     if (prepared.stale) {
-      this.fail(`Session/model/configuration changed while saving; ${fromLayer === "edit" ? "draft" : "delete"} was not committed`, draftOnFail);
+      this.fail(`Session/model/configuration changed while saving; ${source.kind === "edit" ? "draft" : "delete"} was not committed`, draftOnFail);
       return;
     }
     try {
@@ -535,23 +542,23 @@ export class NuncOverlay implements Focusable {
       return;
     }
     this.preferredSlot = nextSlotId;
-    this.error = warning;
-    this.memoryView = { ...this.memoryView, revision: result.revision, memory: result.memory };
-    try {
-      this.memoryView = this.host.memory.read(this.host.ctx);
-    } catch (error) {
-      warning = [warning, error instanceof Error && error.message ? error.message : "Memory inspector read failed"].filter(Boolean).join("; ");
+    const inspectorErrors: string[] = [];
+    this.memoryView = { ...this.memoryView, revision: result.revision, memory: result.memory,
+      contextLayout: { ...this.memoryView.contextLayout, slotCount: result.memory.slots.length } };
+    try { this.memoryView = this.host.memory.read(this.host.ctx); }
+    catch (error) {
+      inspectorErrors.push(inspectorMessage(error, "Memory inspector read failed"));
       // Retain the acknowledged view from result.
     }
-    try {
-      this.contextView = this.readContextView();
-    } catch (error) {
-      warning = [warning, error instanceof Error && error.message ? error.message : "Inspector read failed"].filter(Boolean).join("; ");
-    }
+    try { this.contextView = this.readContextView(); }
+    catch (error) { inspectorErrors.push(inspectorMessage(error)); }
+    this.inspectorError = inspectorErrors.length ? [warning, ...new Set(inspectorErrors)].filter(Boolean).join("; ") : undefined;
+    if (this.inspectorError !== undefined) this.health = undefined;
+    this.error = this.inspectorError === undefined ? warning : undefined;
     this.transition({ kind: "browse" });
-    if (warning) this.host.onWarning?.(warning, this.memoryView);
+    const activeWarning = this.inspectorError ?? warning;
+    if (activeWarning) this.host.onWarning?.(activeWarning, this.memoryView);
     else this.host.onSuccess?.(this.memoryView);
-    this.error = warning;
     try {
       this.host.tui.requestRender();
     } catch { /* Paint only. */ }
@@ -603,13 +610,8 @@ export class NuncOverlay implements Focusable {
       }
       return;
     }
-    void this.deletePrepared(id, neighbor, revision);
-  }
-
-  private async deletePrepared(id: string, neighbor: string | undefined, revision: string): Promise<void> {
-    const proposal: Memory = { ...this.memoryView.memory, slots: this.memoryView.memory.slots.filter(slot => slot.id !== id) };
-    await this.commitPrepared("browse", proposal,
-      () => ({ expectedRevision: revision, remove: [id] }), neighbor);
+    const proposal: Memory = { ...this.memoryView.memory, slots: slots.filter(slot => slot.id !== id) };
+    void this.commitPrepared(this.modal, proposal, () => ({ expectedRevision: revision, remove: [id] }), neighbor);
   }
 
   private revisionApplies(revision: string): boolean {
@@ -660,7 +662,7 @@ export class NuncOverlay implements Focusable {
   }
 
   private contextItems(): SelectItem[] {
-    this.nodes = buildContextNodes(this.contextView, this.host.diagnostics?.().notes ?? []);
+    this.nodes = this.contextView ? buildContextNodes(this.contextView, this.host.diagnostics?.().notes ?? []) : new Map();
     while (this.contextPath.length && !this.nodes.has(this.contextPath.at(-1)!)) this.contextPath.pop();
     const parent = this.contextPath.at(-1);
     const ids = parent ? this.nodes.get(parent)!.children : CONTEXT_ROOT_IDS;
@@ -702,16 +704,29 @@ export class NuncOverlay implements Focusable {
 
   private renderBrowse(contentWidth: number, innerBudget: number): string[] {
     const theme = this.host.theme;
-    const hint = theme.fg("dim", this.hintLine());
-    const header = [this.tabLine()];
-    if (innerBudget >= 4) header.push(this.statusLine());
-    if (innerBudget >= (this.error ? 7 : 5)) {
+    const diagnostics = this.host.diagnostics?.();
+    const warning = diagnostics?.warning ?? this.health?.activeWarningSummary ?? diagnostics?.projectionAdvisory;
+    const localError = this.inspectorError ?? this.error;
+    const operational = diagnostics?.warning !== undefined;
+    const projected = diagnostics?.projectionAdvisory !== undefined;
+    // If the status header cannot carry the whole warning, show it in the banner instead.
+    const warningInBanner = warning !== undefined && warning === localError && innerBudget >= 6
+      && (firstLine(warning) !== warning || visibleWidth(this.statusLine(warning, operational, projected, true)) > contentWidth);
+    const banner = warningInBanner || localError !== warning ? localError : undefined;
+    const compact = innerBudget <= (banner ? 6 : 4);
+    const status = this.statusLine(warningInBanner ? "see below" : warning, operational, projected, compact);
+    const header = compact ? [`[${this.tab === "slots" ? "Slots" : "Context"}] · ${status}`] : [this.tabLine(), status];
+    // A separate error banner gets two rows before the optional search field.
+    if (innerBudget >= (banner ? 8 : 6)) {
       const filterPrefix = "Search ";
       const inputWidth = Math.max(1, contentWidth - visibleWidth(filterPrefix));
       header.push(`${filterPrefix}${this.search.render(inputWidth)[0] ?? ""}`);
     }
     const room = innerBudget - header.length - 1; // Keep the hint and at least one item row.
-    const error = this.errorLines(contentWidth, Math.max(0, Math.min(2, room - 1)));
+    const error = this.errorLines(contentWidth, Math.min(2, room - 2), banner);
+    const hint = theme.fg("dim", banner && error.length === 0
+      ? `${this.keyLabel("tui.select.cancel")} ${this.tab === "slots" ? "close" : "back/close"} · ${previewText(firstLine(banner))}`
+      : this.hintLine());
     const dividerHeight = room - error.length >= 5 ? 1 : 0;
     const listHeight = Math.max(1, Math.min(8, Math.floor(innerBudget / 3), room - error.length - dividerHeight - 1));
     if (this.listHeight !== listHeight) {
@@ -730,36 +745,36 @@ export class NuncOverlay implements Focusable {
     return this.fit([...header, ...list, ...divider, ...preview, ...error, hint], innerBudget);
   }
 
-  private errorLines(width: number, limit: number): string[] {
-    return this.error && limit > 0 ? wrapTextWithAnsi(this.host.theme.fg("error", previewText(this.error)), width).slice(0, limit) : [];
+  private errorLines(width: number, limit: number, message: string | undefined): string[] {
+    return message && limit > 0 ? wrapTextWithAnsi(this.host.theme.fg("error", previewText(message)), width).slice(0, limit) : [];
   }
 
   private renderEditor(contentWidth: number, innerBudget: number): string[] {
     const theme = this.host.theme;
-    const hint = theme.fg("dim", this.layer === "saving" ? `Saving… · ${this.keyLabel("tui.select.cancel")} cancel entire save` :
+    const hint = theme.fg("dim", this.savingHint() ??
       `${this.keyLabel("tui.input.submit")} save · ${this.keyLabel("tui.select.cancel")} cancel · ${this.keyLabel("tui.input.newLine")} newline`);
-    const error = this.errorLines(contentWidth, Math.max(0, innerBudget - 3));
-    const notice = wrapTextWithAnsi(theme.fg("muted", UNLOAD_LIMIT), contentWidth).slice(0, Math.max(0, innerBudget - error.length - 4));
-    const reserved = notice.length + error.length + 1;
-    const editorBudget = Math.max(2, innerBudget - reserved);
+    const message = this.inspectorError ?? this.error;
+    const title = theme.fg("accent", `Edit ${previewText(this.editBasis?.slotId ?? "slot")}`)
+      + (message && innerBudget <= 3 ? ` · ${theme.fg("error", previewText(firstLine(message)))}` : "");
+    const error = this.errorLines(contentWidth, innerBudget - 3, message);
+    const notice = wrapTextWithAnsi(theme.fg("muted", UNLOAD_LIMIT), contentWidth).slice(0, Math.max(0, innerBudget - error.length - 5));
+    const editorBudget = Math.max(0, innerBudget - notice.length - error.length - 2);
     this.editorRows = editorBudget;
     const editorLines = this.editor ? this.editor.render(contentWidth) : [];
     const windowed = windowEditorLines(editorLines, editorBudget);
-    return this.fit([...notice, ...windowed, ...error, hint], innerBudget);
+    return this.fit([title, ...notice, ...windowed, ...error, hint], innerBudget);
   }
 
-  private renderConfirm(contentWidth: number, innerBudget: number): string[] {
+  private renderConfirm(modal: Extract<Modal, { kind: "confirm-delete" | "confirm-discard" }>, contentWidth: number, innerBudget: number): string[] {
     const theme = this.host.theme;
-    const id = this.modal.kind === "confirm-delete" ? this.modal.slotId : this.preferredSlot ?? this.list.getSelectedItem()?.value ?? "";
-    const slot = this.memoryView.memory.slots.find(item => item.id === id);
-    const title = this.layer === "confirm-delete" ? `Delete ${id}?` : "Discard unsaved edits?";
-    const summary = this.layer === "confirm-delete" ? previewText(slot?.text ?? "").replace(/\s+/g, " ").trim() : "Edited text is kept until you confirm discard.";
-    const hint = theme.fg("dim", `${this.keyLabel("tui.select.confirm")} confirm · ${this.keyLabel("tui.select.cancel")} back`);
-    const error = this.errorLines(contentWidth, Math.min(2, innerBudget - 3));
+    const slot = modal.kind === "confirm-delete" ? this.memoryView.memory.slots.find(item => item.id === modal.slotId) : undefined;
+    const title = modal.kind === "confirm-delete" ? `Delete ${previewText(modal.slotId)}?` : "Discard unsaved edits?";
+    const summary = modal.kind === "confirm-delete" ? previewText(slot?.text ?? "").replace(/\s+/g, " ").trim() : "Edited text is kept until you confirm discard.";
+    const hint = theme.fg("dim", this.savingHint() ?? `${this.keyLabel("tui.select.confirm")} confirm · ${this.keyLabel("tui.select.cancel")} back`);
+    const error = this.errorLines(contentWidth, Math.min(2, innerBudget - 2), this.inspectorError ?? this.error);
     return this.fit([
-      this.tabLine(),
       theme.fg("warning", title),
-      ...wrapTextWithAnsi(summary, contentWidth).slice(0, Math.max(0, Math.min(4, innerBudget - error.length - 3))),
+      ...wrapTextWithAnsi(summary, contentWidth).slice(0, Math.max(0, Math.min(4, innerBudget - error.length - 2))),
       ...error,
       hint,
     ], innerBudget);
@@ -778,25 +793,24 @@ export class NuncOverlay implements Focusable {
     return `${slots}   ${context}`;
   }
 
-  private statusLine(): string {
-    const { theme, diagnostics } = this.host;
+  private statusLine(warning: string | undefined, operationalWarning: boolean, projectionAdvisory: boolean, compact: boolean): string {
+    const { theme } = this.host;
     const view = this.memoryView;
-    const transientWarning = diagnostics?.().warning;
-    const warning = transientWarning ?? this.health?.activeWarningSummary;
-    const state = this.layer === "saving" ? "Saving…"
+    const state = this.inspectorError !== undefined ? "Unavailable"
       : view.status.occupied ? "Maintenance in progress"
       : view.mechanicalFallback ? "Mechanical fallback"
       : view.status.unconfirmed ? "Save unconfirmed"
-      : transientWarning !== undefined || this.health?.routeFault !== undefined ? "Warning"
-      : this.health?.capacityAdvisory ? "Capacity advisory" : "Ready";
+      : operationalWarning || this.health?.routeFault !== undefined ? "Warning"
+      : projectionAdvisory || this.health?.capacityAdvisory ? "Capacity advisory" : "Ready";
+    const summary = `${state} · Current warning: ${previewText(firstLine(warning ?? "none"))}`;
+    if (compact || this.inspectorError !== undefined) return theme.fg("dim", summary);
     const m = view.budget.unknown || view.budget.limit === null
       ? `M unknown (${thousands(view.budget.tokens)})`
       : view.budget.limit === 0
         ? `M ${thousands(view.budget.tokens)} / 0`
         : `M ≈${thousands(view.budget.tokens)} / ${thousands(view.budget.limit)}`;
     return theme.fg("dim", [
-      state,
-      `Current warning: ${previewText(firstLine(warning ?? "none"))}`,
+      summary,
       `${view.memory.slots.length} slots`, m,
       ...(view.cleanup ? [`cleanup ${view.cleanup.enabled ? "on" : "off"} · ${view.cleanup.saved} saved / ${view.cleanup.applied} applied`] : []),
       ...(view.cleanup?.unavailable.length ? [`${view.cleanup.unavailable.length} cleanup decisions unavailable`] : []),
@@ -805,7 +819,7 @@ export class NuncOverlay implements Focusable {
 
   private emptyLine(): string | undefined {
     if (this.tab === "slots") {
-      if (this.memoryView.memory.slots.length === 0) return "Empty memory";
+      if (this.memoryView.memory.slots.length === 0) return this.inspectorError === undefined ? "Empty memory" : "No slots available";
       if (!this.list.getSelectedItem()) return "No matching slots";
       return undefined;
     }
@@ -826,7 +840,7 @@ export class NuncOverlay implements Focusable {
     const node = this.currentNode();
     if (!node || !node.preview) return [theme.fg("muted", " ")];
     if (node.jumpSlot) {
-      const header = this.slotHeader(node.jumpSlot, this.contextView.current.layout.memory?.slotProvenance, contentWidth);
+      const header = this.slotHeader(node.jumpSlot, this.contextView?.current.layout.memory?.slotProvenance, contentWidth);
       const md = new Markdown(previewText(node.preview), 0, 0, this.mdTheme);
       return [header, ...md.render(contentWidth)];
     }
@@ -851,8 +865,11 @@ export class NuncOverlay implements Focusable {
     return slice;
   }
 
+  private savingHint(): string | undefined {
+    if (this.layer === "saving") return `Saving… · ${this.keyLabel("tui.select.cancel")} cancel entire save`;
+  }
+
   private hintLine(): string {
-    if (this.modal.kind === "saving") return `Saving… · ${this.keyLabel("tui.select.cancel")} cancel entire save`;
     const preview = `${this.keyLabel("tui.select.pageUp")}/${this.keyLabel("tui.select.pageDown")} preview`;
     const cancel = this.keyLabel("tui.select.cancel");
     if (this.tab === "slots") {

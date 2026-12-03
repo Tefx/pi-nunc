@@ -13,7 +13,8 @@ function clean(lines: string[]): string {
   return lines.join("\n").replace(/\x1b\[[0-9;]*m/g, "").replace(/\x1b_pi:[^\x07]*\x07/g, "");
 }
 
-function fixture(options: { rows?: number; text?: string; failure?: string; unconfirmed?: boolean; keybindings?: KeybindingsManager } = {}) {
+function fixture(options: { rows?: number; text?: string; failure?: string; unconfirmed?: boolean; keybindings?: KeybindingsManager;
+  tui?: TUI; prepareSave?: NonNullable<ConstructorParameters<typeof NuncOverlay>[0]["prepareSave"]>; diagnostics?: ConstructorParameters<typeof NuncOverlay>[0]["diagnostics"] } = {}) {
   const text = options.text ?? "original saved text";
   let view: MemoryView = {
     revision: "s\n\n\nl",
@@ -86,7 +87,9 @@ function fixture(options: { rows?: number; text?: string; failure?: string; unco
   };
   const overlay = new NuncOverlay({
     ctx: ctx as never, memory: memory as never, context: { read: () => structuredClone(contextView()) } as never,
-    tui: { requestRender() { renders++; }, terminal: { rows: options.rows ?? 40, columns: 120 } } as TUI,
+    tui: options.tui ?? { requestRender() { renders++; }, terminal: { rows: options.rows ?? 40, columns: 120 } } as TUI,
+    ...(options.prepareSave ? { prepareSave: options.prepareSave } : {}),
+    ...(options.diagnostics ? { diagnostics: options.diagnostics } : {}),
     theme: ctx.ui.theme as never,
     keybindings: options.keybindings ?? new KeybindingsManager(TUI_KEYBINDINGS),
     done() { overlay.dispose(); },
@@ -294,6 +297,63 @@ test("90-column short browse puts the unconfirmed state before optional statisti
   f.overlay.dispose();
 });
 
+for (const rows of [5, 7, 8, 9, 10, 12]) test(`Pi compositor keeps F7 controls and previews reachable at 90x${rows}`, t => {
+  let output = "";
+  const terminal = new Proxy(
+    { rows, columns: 90, write(data: string) { output += data; } },
+    { get(target, prop) { return prop in target ? (target as Record<string, unknown>)[prop as string] : () => {}; } },
+  );
+  const tui = new TuiMainScreen(terminal as never);
+  const pending = Promise.withResolvers<{ stale: true }>();
+  const f = fixture({ tui, unconfirmed: true, prepareSave: () => pending.promise,
+    diagnostics: () => ({ notes: [], warning: "Active notice" }),
+    text: Array.from({ length: 8 }, (_, i) => `Preview row ${i} ${"x".repeat(75)}`).concat("PREVIEW_TAIL").join("\n") });
+  tui.start();
+  t.after(() => { f.overlay.dispose(); pending.resolve({ stale: true }); tui.stop(); });
+  tui.showOverlay(f.overlay, { width: "90%", maxHeight: "90%", anchor: "center", margin: 1 });
+  const frame = () => {
+    const lines = f.overlay.render(81);
+    assert(lines.length <= Math.min(Math.floor(rows * 0.9), rows - 2));
+    output = "";
+    tui.renderNow(true);
+    return output.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
+  };
+  const input = (key: string, times = 1) => { for (let i = 0; i < times; i++) f.overlay.handleInput(key); };
+  const preview = () => {
+    assert.doesNotMatch(frame(), /PREVIEW_TAIL/);
+    input("\x1b[6~", 25);
+    assert.match(frame(), /PREVIEW_TAIL/);
+    input("\x1b[5~", 25);
+    assert.doesNotMatch(frame(), /PREVIEW_TAIL/);
+  };
+  assert.match(frame(), /Save unconfirmed · Current warning: Active notice/);
+  assert.match(frame(), /→ s1/);
+  assert.match(frame(), /escape close/);
+  if (rows >= 8) {
+    preview();
+    for (const key of ["\t", "\r", "\x1b[B", "\x1b[B", "\r"]) input(key); // Context → Current → M → slot
+    preview();
+    input("\t");
+  }
+  f.view.status.unconfirmed = false;
+  f.overlay.sync();
+  input("\x04");
+  assert.match(frame(), /Delete s1\?[\s\S]*escape back/);
+  input("\r");
+  assert.match(frame(), /Delete s1\?[\s\S]*Saving… · escape cancel entire save/);
+  input("\x1b");
+  assert.equal(f.overlay.layerName, "browse");
+  input("\r"); input(" draft");
+  assert.match(frame(), /Edit s1[\s\S]*enter save · escape cancel/);
+  input("\x1b");
+  assert.match(frame(), /Discard unsaved edits\?[\s\S]*escape back/);
+  input("\x1b"); input("\r");
+  assert.match(frame(), /Edit s1[\s\S]*Saving… · escape cancel entire save/);
+  input("\x1b");
+  assert.match(f.overlay.draftText() ?? "", /draft/);
+  assert.equal(f.saves.length, 0);
+});
+
 test("injected cancel binding closes browse", () => {
   const f = fixture();
   let closed = false;
@@ -380,22 +440,37 @@ test("refresh isolates inspector read failures", () => {
   });
   ui.attach(f.ctx as never);
   assert.doesNotThrow(() => ui.refresh(f.ctx as never));
-  let boom = false;
-  const overlay = new NuncOverlay({
-    ctx: f.ctx as never, memory: f.memory as never,
-    context: { read: () => {
-      if (boom) throw new Error("inspector-read-failure");
-      return { current: { scope: "current", sessionId: "s", leafId: "l", model: null, revision: "old", occupied: false, unconfirmed: false, contextLayout: { slotCount: 2, activeEntries: 0 }, layout: { system: { text: "", tokens: 0 }, tools: { count: 0, names: [], tokens: 0, unknown: false, definitions: [] }, messages: [], messageCount: 0, blockCount: 0, packagingTokens: 0, extraInputTokens: 0, heuristic: { tokens: 0, unknown: false }, associations: [] }, budget: { modelWindow: null, triggerTokens: null, plannedInputLimit: null, mainAdmissionLimit: null, extractionInputLimit: null, memoryLimit: 2000, memoryOccupied: 20, memoryUnknown: false, outputReserveTokens: null, outputCapTokens: null, outputCapKnown: false, extractionOutputTokens: null, extractionOutputCapTokens: null, extractionOutputCapKnown: false, safetyTokens: null } } };
-    } } as never,
+  const context = { read: f.contextView };
+  const makeOverlay = (read: () => MemoryView, readContext: () => ContextView) => new NuncOverlay({
+    ctx: f.ctx as never, memory: { ...f.memory, read } as never, context: { read: readContext },
     tui: { requestRender() {}, terminal: { rows: 40, columns: 120 } } as TUI,
-    theme: f.ctx.ui.theme as never, keybindings: new KeybindingsManager(TUI_KEYBINDINGS),
-    done() { overlay.dispose(); },
+    theme: f.ctx.ui.theme as never, keybindings: new KeybindingsManager(TUI_KEYBINDINGS), done() {},
   });
+  const render = (overlay: NuncOverlay) => clean(overlay.render(90));
+  let fault: "memory" | "context" | undefined;
+  const readMemory = () => { if (fault === "memory") throw new Error("memory-read-failure"); return f.memory.read(); };
+  const readContext = () => { if (fault === "context") throw new Error("context-read-failure"); return context.read(); };
+  for (const scope of ["memory", "context"] as const) {
+    fault = scope;
+    const overlay = makeOverlay(readMemory, readContext);
+    assert.match(render(overlay), /Unavailable · Current warning: none/);
+    assert(render(overlay).includes(`${scope}-read-failure`));
+    fault = undefined;
+    overlay.sync();
+    assert.match(render(overlay), /Ready · Current warning: none/);
+    assert.doesNotMatch(render(overlay), /-read-failure/);
+    overlay.dispose();
+  }
+  const overlay = makeOverlay(readMemory, readContext);
   overlay.handleInput("\r");
   overlay.handleInput(" keep-draft");
-  boom = true;
-  assert.doesNotThrow(() => overlay.sync());
+  overlay.sync({ error: "refresh-failure" });
+  assert.match(render(overlay), /refresh-failure/);
   assert.match(overlay.draftText() ?? "", /keep-draft/);
+  overlay.sync();
+  assert.doesNotMatch(render(overlay), /refresh-failure/);
+  assert.match(overlay.draftText() ?? "", /keep-draft/);
+  overlay.dispose();
 });
 
 test("native composed 12x40 terminal sink keeps cursor, error, and save/cancel hints", () => {
