@@ -33,7 +33,8 @@ test("host-provided peers follow Pi packaging; development lock is a tested repr
   const pkg = JSON.parse(await readFile(new URL("../../../package.json", import.meta.url), "utf8"));
   const lock = JSON.parse(await readFile(new URL("../../../package-lock.json", import.meta.url), "utf8"));
   for (const name of ["@earendil-works/pi-ai", "@earendil-works/pi-coding-agent", "@earendil-works/pi-tui"]) {
-    assert.equal(pkg.peerDependencies[name], "*");
+    assert.equal(pkg.peerDependencies[name], SUPPORTED_PI_RANGE);
+    assert.equal(lock.packages[""].peerDependencies[name], SUPPORTED_PI_RANGE);
     assert.equal(pkg.dependencies?.[name], undefined, "host SDK is never a runtime dependency");
     assert.equal(pkg.devDependencies[name], "1.7.0");
     assert.equal(pkg.devDependencies[name], lock.packages[`node_modules/${name}`].version);

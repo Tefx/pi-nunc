@@ -1,62 +1,62 @@
-# Nunc 状态与记忆管理界面
+# Nunc status and memory management UI
 
-状态：**紧凑 footer、Slots/Context overlay 与完整文字报告已实现**。更新于 2026-09-10。
+**Implemented:** Compact footer, Slots/Context overlay, and complete text report. The UI presents effective M, revisions, budgets, and single-slot `replace`/`delete`, alongside read-only current, main-request, and maintenance views. The delivered UI received manual IME candidate-window, resize, and theme confirmation; PTY injection of composed text is not equivalent evidence.
 
-本文记录用户确认的紧凑状态栏、Slots 管理与 Context 布局浏览方案。§1–§3 的 footer / overlay / 命令、§4 与 §6 的只读 Context 布局/请求/维护观察，以及 §5–§6 的有效 M、revision、预算与 `replace`/`delete`，均已由扩展交付。用户已确认已交付 UI 的 IME 候选窗、窗口缩放与主题；PTY CJK 注入仍不能代替该人工观察。现有核心与兼容修复的完成历史保留。
+This contract follows the session, source, original-body, capacity, and Pi ownership boundaries in [DESIGN.md](DESIGN.md). Manual saves extend the original checkpoint-only contract as described in §5. [PI.md](PI.md) and [ENGINE.md](ENGINE.md) govern budget and provider composition. Example copy, initial dimensions, internal formats, and module layout can change without changing user behavior or ownership.
 
-本设计延续 [DESIGN.md](DESIGN.md) 的 session、来源、原文、容量与 Pi 所有权边界。人工保存按 §5 扩展原先仅在 CompactionEntry 保存 M 的合同。[PI.md](PI.md) 与 [ENGINE.md](ENGINE.md) 中当前预算及 Provider 组合合同仍适用。示意文案、尺寸起点、私有数据格式和模块文件划分是推荐；实现可以替换它们，但须保持本文明确的用户行为、状态所有权、观察边界与兼容限制。
-
-已实施范围见 [ACTIVE-MEMORY.md](ACTIVE-MEMORY.md) 与 [STABLE-MEMORY.md](STABLE-MEMORY.md)：模型 CRUD（`--nunc-memory-tools`）与现有人工操作共享提交；主请求在内容不变时保持稳定 M 位置，Context 显示实际插入位置（未知则标明 unknown，不猜测尾部）。F/R/M 分类不是发送顺序。Current/Last main/Last maintenance 的观察范围、只读所有权与保守 receipt 公式不变。D 仍表示尚未交付的队列输入，不改为 M 后的历史。
+[Active memory tools](ACTIVE-MEMORY.md) (`--nunc-memory-tools`) share the commit path with manual edits. [Stable placement](STABLE-MEMORY.md) keeps unchanged M anchored; the Context tab reports the actual position or unknown, never an assumed tail. F/R/M are accounting categories, not send order. Current, Last main, and Last maintenance stay distinct. D is undelivered queued input, not everything after M.
 
 ### Pi 1.7 overlay and reporting
 
 - The footer and open overlay share one saved-memory snapshot per refresh. F7 preserves supported source SGR styling but renders other source terminal controls inert; this does not change stored text. Short viewports reserve a selectable row even when an error is visible. Context message and block focus follow stable `entryId:messageIndex` source coordinates as history changes.
 - Shutdown closes the overlay and settles its Pi `custom()` call, including when a save is still preparing. An occupied maintenance commit and an unconfirmed write require different recovery actions; budget rejection shows the candidate and limit token counts without discarding the draft.
 - `contextSurface(pi, ctx)` selects the owner on a shared bus. Without a context, an unambiguous bus reply is required. Current `memoryIndex` is a zero-based insertion point in projected R; Last main uses a zero-based index in the normalized request transcript, including system messages. F shows the effective system prompt and active tools, with a separate system/tool transcript adjustment to reconcile the heuristic. A stream failure after Context delegation does not establish a local refusal or HTTP delivery.
-- Last maintenance separates the organizing target, planning limit and native save. Its cleanup report distinguishes persisted decisions, applied decisions and unavailable decisions by reason, and labels unconfirmed candidates separately from the saved checkpoint.
+- Last maintenance separates the organizing target, planning limit, and native save. Its cleanup report distinguishes persisted, applied, and unavailable decisions by reason and labels unconfirmed candidates separately from the saved checkpoint.
 
-## 1. 用户能力与命令
+## 1. User Capabilities and Commands
 
-交付一个 footer 状态项和一个仅含 Slots、Context 两个 tab 的 overlay。浏览、搜索和只读报告不调用模型。确认编辑或删除后的保存可按 §5.4 对合格工具结果进行一次当前模型清理判断；不触发 compaction、不发送用户消息。`/nunc status` 及旧的三行短报告已被完整文字报告取代，不再是兼容别名。
+The overlay has two tabs, Slots and Context. Browsing, searching, and read-only reports do not call a model. A confirmed edit or deletion can use one current-model cleanup decision under §5.4; it does not trigger compaction or send a user message. `/nunc status` and the old short report are retired, not aliases.
 
-| 命令 | 行为 |
+| Command | Behavior |
 | --- | --- |
-| `/nunc` | TUI 打开 overlay，默认 Slots。非 TUI 输出与 `/nunc details` 相同的完整文字报告。 |
-| `/nunc details` | 任意模式输出同一完整文字报告：slots、M 占用、occupied/unconfirmed、当前 warning、全部当前预算（含维护输入规划）、最近维护与有界诊断。 |
-| `F7` | 仅 TUI 打开 overlay，不提交主编辑器草稿。行为不变。 |
+| `/nunc` | Open the TUI overlay on Slots. Outside TUI, print the same complete report as `/nunc details`. |
+| `/nunc details` | In any mode, print slots, M occupancy, occupied/unconfirmed, current warning, full budgets including maintenance input, recent maintenance, and bounded diagnostics. |
+| `F7` | Open the TUI overlay without submitting the main editor draft. |
 
-Native argument completion offers `details` and `compact-for`; `/nunc compact-for <provider/model-id>` completes fully qualified identities from the current model registry. Unknown arguments (including `status`) show `Usage: /nunc [details | compact-for <provider/model-id>]` without opening the overlay or sending a model request.只读命令不追加 session 记录；人工保存与可选模型工具（`--nunc-memory-tools`）是仅有的 M 持久化操作。自定义组件仅在 `ctx.mode === "tui"` 使用；RPC 的 `hasUI` 为真不表示有终端 overlay。不提供非 TUI 人工写入命令。
+Native completion offers `details` and `compact-for`; `/nunc compact-for <provider/model-id>` completes fully qualified identities from the current registry. Unknown arguments including `status` print `Usage: /nunc [details | compact-for <provider/model-id>]` without opening the overlay or sending a model request. Read-only commands do not append session records. The explicit memory-write surfaces outside maintenance are manual overlay saves and enabled model tools. Only `ctx.mode === "tui"` supports the overlay; RPC `hasUI` does not imply a terminal overlay. There is no non-TUI manual write command.
 
-范围为状态、Slots 浏览/搜索/单条编辑/删除、Context 分层浏览、根级 Diagnostics 及最近观察。不加入批量修改、回收站、永久 pin、AI 自动修订、跨 session 记忆、配置编辑器或维护调度器。
+Scope includes status, slot browsing/search/edit/delete, the Context tree, root Diagnostics, and recent observations. It excludes batch edits, undelete, permanent pins, AI auto-revision, cross-session memory, a settings editor, and maintenance scheduling.
 
-## 2. 紧凑 footer
-使用 `ctx.ui.setStatus("nunc", …)`，不替换 Pi footer，不增加常驻 widget，不修改其他扩展的状态。状态栏使用紧凑的前缀图标 `🧠` 表示工作记忆，显著减少横向占用。
+## 2. Compact Footer
 
-| 示例 | 语义 |
+Use `ctx.ui.setStatus("nunc", …)` without replacing Pi's footer, adding a permanent widget, or changing another extension's status. The `🧠` prefix denotes working memory in a small space.
+
+| Example | Meaning |
 | --- | --- |
-| `🧠 8·42%` | 8 个已保存有效 slots，占当前 M 规划预算约 42% |
-| `🧠 0` | 空记忆，当前无已保存 slots |
-| `🧠 ↻8` | 维护进行中，包含等待 Pi 提交的阶段 |
-| `🧠 !8` | 当前有需要查看的诊断或未确认保存 |
+| `🧠 8·42%` | Eight saved slots use about 42% of the current M planning budget |
+| `🧠 0` | No saved slots |
+| `🧠 ↻8` | Maintenance in progress, including waiting for Pi to commit |
+| `🧠 !8` | Diagnostic or unconfirmed save needs attention |
 | `🧠 !8·roll` | Mechanical Window Roll saved unchanged M after extraction failed; retired history may need explicit reconciliation |
-| `🧠 ×` | 当前配置或状态无法使用 |
+| `🧠 ×` | Current configuration or state is unavailable |
 
-通常占 4–8 列，重要信息在前。正常状态使用低对比度文字，维护使用 `accent`，诊断使用 `warning`，不可用使用 `error`，同时用符号区分状态。数值无法计算时显示 `🧠 8·?`，不用零或旧模型的比例代替；空记忆显示 `🧠 0`，零预算显示 `🧠 8` 不作除法。超额比例不截成 100% 来掩盖实际状态（如 `🧠 8·142%`）。
+Typical width is four to eight columns, with significant information first. Use dim text normally, `accent` for maintenance, `warning` for diagnostics, and `error` when unavailable; symbols distinguish states independently of color. Unknown ratio is `🧠 8·?`, not zero or the prior model's ratio. Empty M shows `🧠 0`; a zero budget shows `🧠 8` without division. Do not clamp overshoot to 100% (for example, `🧠 8·142%`).
 
-百分比表示 M 预算占用，不重复 Pi 的整体 context 使用率。H、模型、详细预算与完整诊断进入面板或完整文字报告。状态由 session、模型、维护、保存及观察事件更新，无轮询、额外模型请求或持续动画。保存前草稿不改变 footer 的已保存条数。恢复成功后清除当前警告，最近诊断仍可在 Context Diagnostics 与文字报告查看。面板状态摘要显示 slots、M 占用、occupied/unconfirmed 与当前 warning 摘要。
+The percentage is M occupancy, not Pi's overall context usage. H, model, detailed budgets, and diagnostics belong in the overlay or complete report. Refresh on session, model, maintenance, save, and observation events without polling, extra model calls, or animation. Drafts do not change saved counts. Recovery clears the current warning, not the diagnostic history. Overlay status includes slots, occupancy, occupied/unconfirmed, and the current warning summary.
 
-The mechanical-roll indicator comes from the selected checkpoint projection, including `🧠 !0·roll` for empty M. It takes precedence over normal dim states and survives `ui.recover()`, native `session_compact` and subsequent main delegation. A normal compaction or manual memory reconciliation clears it. The saved summary and model-visible carrier include the same explicit notice, so headless sessions receive it too.
+The mechanical-roll indicator comes from the selected checkpoint projection, including `🧠 !0·roll` for empty M. It takes precedence over normal dim states and survives `ui.recover()`, native `session_compact`, and subsequent main delegation. Normal compaction or manual memory reconciliation clears it. The saved summary and visible carrier include the same notice for headless sessions.
 
-`/nunc details` and the F7 maintenance observation show `Mechanical fallback: active (RESPONSE: ...)`. Extraction remains `engine: fail` with the original stop reason; a successful native mechanical save shows `native: saved` and preserved M/K in the after layout. A warning notification describes the failed extraction and mechanical roll; it does not claim that retired history was recorded into M. Use `nunc_memory_read` / `nunc_memory_patch` to reconcile relevant retired history explicitly. Google maintenance uses constrained JSON-schema decoding without changing native thinking; capacity/provider errors still cancel, and repeated identical calibration evidence is not appended again.
+`/nunc details` and F7 show `Mechanical fallback: active (RESPONSE: ...)`. Extraction remains `engine: fail` with its original stop reason. A successful mechanical save shows `native: saved` and preserved M/K in the after layout. The warning does not claim retired history was recorded in M; use `nunc_memory_read` / `nunc_memory_patch` to reconcile relevant retired history. Google maintenance uses constrained JSON-schema decoding without changing native thinking. Capacity/provider failures still cancel and identical calibration evidence is not appended again.
 
-Pi 默认 footer 会拼接并截断多个扩展状态。自定义 footer 只有消费 `getExtensionStatuses()` 才能显示它们；Nunc 不为强制可见而接管 footer。
-## 3. Overlay 与 Slots
+Pi's default footer combines and truncates status items. A custom footer must consume `getExtensionStatuses()` to display them; Nunc does not seize the footer to force visibility.
 
-### 3.1 共同布局
+## 3. Overlay and Slots
 
-视觉参考现有 Larva selector、Conversation Markdown Export 和 Sticky Reader：居中、圆角边框、一列内边距、轻阴影、上方搜索和列表、下方选中项详情。推荐宽 90%、最大高 90%、margin 1；同一终端尺寸下固定面板高度，列表与预览不足时补空行，切换 slot、tab、搜索或编辑/确认层不移动边框和底部提示。浏览列表与预览的分割线位置固定，长预览在分割线右侧显示当前行范围与总行数。按可用终端尺寸调整，短屏仍保留必要操作提示和退出路径。尺寸是起点，不要求在过小终端强行保持固定布局。
+### 3.1 Shared Layout
 
-颜色使用当前 Pi theme，采用原生 `Input`、`SelectList`、`Editor` 等组件。遵守可见列宽、ANSI 安全截断、换行和 invalidation；主题改变后不残留旧颜色。容器向输入组件传递焦点，支持中文 IME、粘贴和原生光标操作。UI 截断仅影响预览，不修改记忆或真实上下文。
+The design uses a centered dialog with rounded border, one-column padding, light shadow, search and list above, and details below. Suggested dimensions are 90% width, at most 90% height, and margin 1. Within the same terminal size, keep the panel height, divider, and bottom hints stable as selection, tab, search, or edit/confirmation changes. Pad unused list and preview rows. Long previews show current and total line counts at the divider. Adapt to narrow or short terminals; essential hints and the exit path remain accessible without forcing fixed dimensions on tiny screens.
+
+Use the current Pi theme and native `Input`, `SelectList`, `Editor`, and Markdown components. Respect display width, ANSI-safe cropping, wrapping, and invalidation so theme changes do not leave stale colors. Forward focus to inputs and support IME, paste, and native cursor operations. Cropping affects only the preview, not memory or real context.
 
 ```text
 ╭─ Nunc ──────────────────────────────────────╮
@@ -64,157 +64,160 @@ Pi 默认 footer 会拼接并截断多个扩展状态。自定义 footer 只有�
 │ Ready · 8 slots · M ≈840 / 2000              │
 │ Search…                                     │
 │                                             │
-│ › s12  必须兼容 Node 18                      │
-│   s15  上传成功后不得自动重试                │
-│   s19  尚未验证 Windows 路径处理             │
+│ › s12  Keep Node 22 compatibility            │
+│   s15  Do not retry a successful upload      │
+│   s19  Windows path handling is unverified   │
 │ ─────────────────────────────────────────── │
 │ s12                                         │
-│ 必须兼容 Node 18。Node 22 的测试通过不能      │
-│ 替代 Node 18 的兼容性验证。                  │
+│ Keep Node 22 compatibility. A passing Node   │
+│ 26 check is not proof of Node 22 support.    │
 │                                             │
 │ ↑↓ select · Enter edit · Ctrl+D delete       │
 │ Tab switch · Esc close                      │
 ╰─────────────────────────────────────────────╯
 ```
 
-内容和数字仅作布局示意。
+Values and contents are illustrative.
 
-### 3.2 交互
+### 3.2 Interactions
 
-- `/nunc` 默认 Slots；浏览态 Tab 切换两个 tab。编辑态 Tab 留给原生编辑器，避免抢占补全。导航、确认、取消使用注入的 keybindings，提示与实际绑定一致。
-- 搜索匹配 slot ID 与正文，选择即预览全文。Slot 详情预览使用原生 Markdown 组件与主题渲染（支持列表、强调、代码块等），原样保留内部存储与编辑正文，不自动修改或持久化格式化文本；多行预览支持 PageUp/PageDown 与鼠标滚轮完整滚动至末行，适用于 Slots 和 Context；Alt+滚轮按页滚动。归一化事件使用宿主给出的逻辑行数，直接收到的 SGR/X10 滚轮默认每次三行；点击和移动序列不进入搜索框。当前 Slot 只有 `id/text`，不编造来源、置信度、创建时间或过期时间。
-- Enter 进入多行编辑。沿用 Pi 默认 Enter 保存、Shift+Enter 换行、Esc 取消，并遵守其可配置按键。
-- Ctrl+D 仅在列表态删除当前 slot；确认框显示 ID 与摘要，确认一次。编辑器内的删除键仍删除文本。空正文给出校验反馈，删除通过显式删除操作完成。
-- 保存失败保留草稿；成功返回列表并维持合理的邻近选择。搜索无结果、无 slots、无观察与配置错误都有明确状态，不能伪装为空且正常。
-- Escape 优先取消最内层编辑或确认，再返回列表或关闭 overlay。取消有改动的编辑需明确丢弃意图，不能因 resize 或 tab 切换静默丢草稿。
-- 打开、关闭和嵌套 UI 不覆盖主输入框草稿。关闭面板不顺带 abort 背景 agent；普通 Pi 的主动取消行为仍可在面板关闭后使用。面板、订阅与临时状态随关闭或 session teardown 清理，不复用已销毁组件。
+- `/nunc` defaults to Slots. Tab switches tabs in browse mode and is left to the native editor while editing (for example, for completion). Navigation, confirmation, and cancellation use injected bindings and matching hints.
+- Search slot ID and text. Selection previews the full body with themed native Markdown (lists, emphasis, code fences). Rendering never reformats saved or editable text. In Slots and Context, PageUp/PageDown and wheel scroll to the last line; Alt+wheel scrolls by page. Normalized wheel events use host logical line counts; raw SGR/X10 defaults to three lines. Mouse click/motion sequences do not enter the search input. Slots have only `id`/`text`; do not invent provenance, confidence, creation dates, or expiration.
+- Enter opens multiline editing. Use the native Pi Enter save, Shift+Enter newline, and Esc cancel defaults or configured equivalents.
+- Ctrl+D deletes the selected slot only in the list, after confirmation showing ID and excerpt. Editor deletion still deletes text. Empty text is invalid; deleting a slot requires the explicit command.
+- Failed saves keep drafts; on success, return to a sensible neighboring selection. Distinguish no search matches, no slots, no observations, and invalid configuration.
+- Escape cancels the innermost edit or confirmation first, then returns to the list or closes the overlay. A changed draft requires explicit discard; resize or tab change cannot silently drop it.
+- Opening/closing or nesting UI preserves the main draft. Closing the overlay does not abort the background agent; normal Pi cancellation is available afterward. Dispose subscriptions and temporary state on close or session teardown; do not reuse destroyed components.
 
-## 4. Context：当前布局与最近观察
+## 4. Context: Current Layout and Recent Observations
 
-### 4.1 粒度
+### 4.1 Granularity
 
-Context 与 Slots 使用一致的带版本 view。默认显示当前投影的 F/R/M，占用条仅是大小估算的辅助表示；数值和未知标记保留。选中 M 可跳到对应 slot。界面在 Context 列表内置发现式图例 (`Legend · 缩写说明`)，无需查阅外部文档即可直接查看 F/M/R/B/K/D 等核心缩写的明确定义：
+Slots and Context share a versioned view. The default Current projection displays F/R/M with size estimates, numbers, and unknown markers. M entries can jump to the relevant slot. The built-in Legend defines:
 
-- **F (Fixed)**：当前有效 system prompt 与可用工具定义。提供基础运行环境与指令；并非绝对不可变，随模型/配置重新确定。
-- **M (Memory)**：当前有效结构化工作记忆 slots 及预算。每次主请求完整携带，承载跨越近期窗口继续工作所需的关键约束与事实，独立于消息条数。
-- **R (Raw history)**：已交付并仍在活动上下文中的原文历史；维护前 R = B | K。
-- **B (Retiring)**：实际维护时选定退役的较早历史前段，在实际维护切分时确定，不提前预测。
-- **K (Kept)**：维护后继续逐字保留的近期原文历史后缀；后续主请求携带有效 M 与保留的 K 继续处理新交付输入。
-- **D (Queued)**：排队中或尚未交付给模型的输入；由 Pi 按原生队列与调度规则交付，在交付前不进入 R 或维护来源。
+- **F (Fixed):** Effective system prompt and available tool definitions; this can change with model or configuration.
+- **M (Memory):** Effective structured working-memory slots and budget; main requests carry current memory needed beyond the recent window, independent of message count.
+- **R (Raw history):** Delivered original history still active, with `R = B | K` when frozen for maintenance. Saved cleanup may change projected tool bodies without changing originals.
+- **B (Retiring):** Earlier prefix selected by the actual maintenance cut, not a forecast.
+- **K (Kept):** Recent retained suffix of real history; later main requests continue with effective M, K, and new deliveries.
+- **D (Queued):** Undelivered inputs under native Pi scheduling; not R or maintenance source before delivery.
 
-| 层级 | 显示内容 |
+| Level | Display |
 | --- | --- |
-| F | 有效 system prompt、工具定义；分别展开并列出数量与估算 |
-| M | 当前有效记忆与 slot 数量、预算占用 |
-| R | 已交付且仍在活动上下文中的原文 |
-| 消息 | 顺序、角色、估算大小、短预览 |
-| 内容块 | 按需展开 text、可读 thinking、toolCall、toolResult 内容、image 等实际组成 |
+| F | Effective system prompt and tools, expandable with counts and estimates |
+| M | Effective memory, slot count, and budget usage |
+| R | Delivered active history |
+| Message | Order, role, estimated size, and short preview |
+| Content block | Expand actual text, readable thinking, tool calls, tool results, images, and other parts on demand |
 
-消息数与内容块数分别统计，例如 `26 messages / 41 blocks`，不将 slot、消息、工具定义混成一个 block 数。工具调用和结果按实际关联展示，不移动、复制或隐藏真实请求中的关联单元。用户可查看长正文；不为浏览打开已退役历史或外部日志附件。
+Count messages and blocks separately (for example, `26 messages / 41 blocks`), without treating slots or tools as message blocks. Pair actual tool calls and results without moving, copying, or hiding request elements. Long bodies remain available without opening retired history or external log attachments.
 
-图片块显示与请求预算一致的规划估算：显式 `budget.imageTokens` 优先，否则使用 Pi 图片启发值（Pi 1.7 development baseline: 1372 tokens per image），另计内容块开销。缺少配置不再显示未知；有数值仅代表可估算，不代表精确计费或 token 上界。未知内容类型仍保留未知标记。
+Images use the same planning estimate as the request: explicit `budget.imageTokens` or Pi's heuristic (1,372 per image on the 1.7.0 baseline), plus framing. A missing override is not unknown; the estimate is neither exact usage nor an upper bound. Unknown block types remain unknown.
 
-### 4.2 三种观察范围
+### 4.2 Three Observation Scopes
 
-1. **当前投影**：当前选定路径上已交付的状态和有效 F/R/M。它不声称包含之后才运行的 context/payload hooks。
-2. **最近一次主请求观察**：Nunc 观察点取得的请求组成，标明模型、观察时点和范围。它与当前投影分别标识；被本地拒绝的请求不得标成已经发送或完成。已有观察能证明的生命周期状态才显示。
-3. **最近一次维护**：实际冻结的 B/K 划分、前后布局与结果。候选成功不等于 Pi 已保存；保存状态依据原生提交/失败事件。Cancelled or unsaved failures show no committed after layout. A saved mechanical fallback reports preserved M/K separately from failed extraction.
+1. **Current projection:** Delivered state and effective F/R/M on the selected path, without claims about later context/system/payload hooks.
+2. **Last main:** The request as observed by Nunc, with model, time, and scope. A local refusal is not sent or completed. Show only lifecycle evidence actually observed.
+3. **Last maintenance:** Frozen B/K split, before/after layouts, and outcome. A candidate is not a save. Native events determine whether Pi saved it. Cancelled or unsaved failures show no committed after layout. A saved mechanical fallback reports preserved M/K separately from failed extraction.
 
-B/K 在维护时确定，当前 R 不预测为已经确定的下一次切分。排队或尚未交付的 D 不计入布局。最近主请求的 F/R/M 反映 Nunc 观察到的 Context；后续序列化 payload 的变化只在 Payload 节点显示模式、类别和计入输入的增长，不展示追加的正文，也不把临时注入计入消息块、维护来源或持久 M。
+Do not predict a future B/K split or count undelivered D. Last main F/R/M describes the observed Context. Later serialized changes are reported under Payload as mode, categories, and charged growth, not appended bodies, message blocks, maintenance source, or persisted M.
 
-最近观察限当前 session/路径的内存状态；模型改变后的历史观察必须保留自己的模型标签。切换 session/路径或 reload 后没有适用观察时显示暂无记录，不加载旧分支数据冒充当前请求。维护前布局需要的观察在冻结时采集，不在退休之后回读正文。无需新增持久化 context/payload 日志，也不向诊断事件或通知输出完整正文、headers、credentials 或私有环境内容。
+Keep recent observations in memory for the current session/path; old observations retain their model label after a model switch. If none applies after switching path/session or reloading, say so instead of borrowing another branch's record. Collect before-layout evidence at freeze, not by rereading retired history. Do not add persistent payload logs or emit full bodies, headers, credentials, or private environment in events or notifications.
 
-Context 根级另有可浏览的 recent Diagnostics 节点，与文字报告共用 UI 诊断缓冲（有界，不含报告自身的 info 回显）。当前 warning 与历史诊断分开；恢复成功只清当前 warning。
+The root Diagnostics node and text report share a bounded diagnostic buffer that does not include the report itself. Recovery clears the current warning, not historical diagnostics.
 
-### 4.3 估算与预算
+### 4.3 Estimates and Budgets
 
-遵守 [ENGINE.md](ENGINE.md) 的当前口径：
+Follow [ENGINE.md](ENGINE.md) for accounting:
 
-- 分项使用 `pi-heuristic`：Pi `estimateTextTokens` 的 UTF-16 字符/3.5 估算，加现有 framing 与已配置的图片估算。它不是 tokenizer 或硬上界；不恢复 `utf8-upper-estimate-v1`。
-- M 与维护/候选使用当前 carrier 计量。主请求总量在原有模型、有效 F、tools 和已交付 R 仍适用时标为 `pi-usage-backed`；M 的提交（人工或模型）不再全量清空 receipt，而是按保守公式保留旧 M 实际贡献并计入当前完整 M 估算。
-- 分项新估算的总和与 usage-backed 总量可能不同，分别标注，不按比例伪造逐块实测。请求/消息包装及不可归属的开销单列，避免重复计算 F/M envelope。
-- 图片无可用估算时显示 `unknown`，总量说明不完整；浏览未知数据不取消发送时的媒体/容量保护。
-- Provider usage 只作对应请求总量参考；cached tokens 仍占上下文，缺失或未报告数据不按零计算。usage 不证明费用结算。
-- 模型窗口、输入规划上限、H、M 预算、输出规划预留与实际输出 cap 分别展示。主请求保留现行 `nativeOutputReserve` 与 Pi 原生 output/thinking；不能把 Nunc 总量和 Pi 已 clamp 的 cap 当成同口径联合保证。
-- extraction 默认 `min(8192, model.maxTokens)` 是独立规划值；uncapped Codex/Responses 的 cap 为无，不能把规划值标成强制 cap。调用消费授权仍覆盖真实原生能力。
-- 正常触发余量建议与输入/输出超规划记录保留。`normalExtractionAtTrigger` 为 advisory，不能阻止当前可容纳的 manual/overflow 维护。UI 不写 Pi settings 或自动调整 H。
+- Component estimates are `pi-heuristic`: Pi's text estimate (UTF-16 length / 3.5), existing framing, and image estimates. This is not a tokenizer, hard bound, or `utf8-upper-estimate-v1`.
+- M and maintenance candidates use actual carrier estimates. Main estimates can be `pi-usage-backed` under compatible model/F/tools/history. A memory-only save retains compatible U with old M already included; charge only the positive growth or full carrier if the prior request had none, not a second full M.
+- Show fresh breakdown and usage-backed total separately when they disagree. Do not distribute measured totals among blocks artificially. Report request/framing and unallocated overhead separately and count F/M envelopes once.
+- Mark unavailable image estimates `unknown` and totals incomplete when necessary. Unknown browsing data does not bypass media or capacity checks at send time.
+- Provider usage belongs to the matched request. Cached tokens count toward occupancy; missing/unreported is not zero. Usage is not a billing receipt.
+- Distinguish model window, input plan, H, M budget, output planning reserve, and actual cap. Preserve `nativeOutputReserve` and Pi output/thinking. A Nunc estimate and native clamped cap jointly promise no exact fit.
+- Automatic capped extraction uses a `min(8192, model.maxTokens)` initial planning floor, subject to the effective output capability. An uncapped native route has no wire cap, even when there is a planning reserve; authorization still covers the full native capability.
+- Trigger headroom advice and input/output plan overruns remain visible. `normalExtractionAtTrigger` is advisory, not a veto of fitting manual/overflow maintenance. UI does not change H or settings.
 
-Current projection 的 Budget 与完整文字报告共用 `ContextSurface` 当前预算：模型窗口、H、主准入、memory/input plan、维护输入规划、M 占用、主/维护输出预留、cap 与 safety。unknown、无模型和 uncapped（none）不得与已知零值混淆。Last maintenance 显示可见响应的 stopReason；旧记录缺失或响应未观测时为 unknown，不等同于 engine/native 保存状态。`LastMaintenanceContext.accounting` 显示 M 整理目标/当前预留/显式硬上限、本次输出规划预留及序列化 cap（none 表示 API 无 cap）；总输出包括 reasoning 与 JSON 包装。它还显示 full→selected、该次维护冻结的 input plan（`extractionInputLimit`，不随当前 Budget 改写）、normal-trigger headroom/advice、input/output over-plan，并保留实际模型、观察时间、范围以及 engine candidate 与 native saved/pending/failed 的区别。正常触发建议仍为 advisory，不改 settings。文字报告不得把自身写入诊断历史。
+Current Budget and the text report use the same `ContextSurface` fields: model window, H, main admission, memory/input plan, maintenance input plan, M occupancy, output reserves/caps, and safety. Unknown, no model, uncapped (`none`), and known zero are distinct. Last maintenance shows observed `stopReason` or unknown, separately from engine and native save. `LastMaintenanceContext.accounting` shows organizing target/reserve/explicit hard max, output plan/wire cap, full-to-selected input, frozen `extractionInputLimit`, trigger advice, and input/output plan overruns. Reported output includes reasoning and JSON framing. Preserve model/time/scope and distinguish a candidate from a native `saved`, `pending`, or `failed` outcome. Reports never record themselves as diagnostics.
 
-## 5. 人工记忆提交与兼容
+## 5. Manual Memory Commits and Compatibility
 
-### 5.1 状态所有权
+### 5.1 Ownership
 
-Pi 是唯一 session 持久化所有者。推荐通过 `pi.appendEntry()` 保存原生 CustomEntry，承载人工修订后的完整 M 及恢复其归属所需的最少版本信息；不保存另一份 K，不改旧 JSONL，不建立数据库、双写账本或新 hash/CAS 协议。具体私有编码可用保持相同行为的实现替换。
+Pi alone persists sessions. Save the full revised M and only the version/provenance needed for recovery through public `pi.appendEntry()` as a native CustomEntry. Do not store another K, rewrite JSONL, or add a database, dual-write ledger, or hash/CAS protocol. Private formats can change without changing behavior.
 
-Pi adapter/projection 是唯一有效 M 投影所有者：当前路径最新原生 checkpoint 加其后适用的人工修订。UI、主 context 和维护读取同一结果。人工记录不作为 R 或模型可见的额外消息；主 context 更新唯一 M 载体，K 和真实原文保持原样。旧 checkpoint 的 summary/details 一致性校验保留，人工结果不伪装成对旧 entry 的原位更新。
+The Pi projection alone resolves effective M from the latest selected-path checkpoint plus applicable later manual revisions. UI, main context, and maintenance read the same M. Manual entries are neither R nor extra outbound messages. Main projection updates the single carrier without changing K or original bodies. Keep existing checkpoint summary/details consistency checks; do not pose a new save as an in-place edit of an old entry.
 
-下一次正常维护冻结有效 M，并将结果交给 Pi 保存为新的 CompactionEntry；此前已吸收的人工记录不能重新覆盖新记忆。resume/reload/tree/fork/clone 遵循选定路径，new 为空。显式回到修改之前的历史点恢复当时状态；普通恢复到修改之后的路径不能因旧 snapshot 而复活已删条目。未修改条目和相对顺序保持；推荐人工文本编辑保留其 slot ID，计数器沿用既有 Memory 语义。
+The next maintenance freezes and absorbs M into a native CompactionEntry. Earlier absorbed revisions cannot override that checkpoint. Resume/reload/tree/fork/clone follow the selected path; new starts empty. Selecting a point before an edit restores its old state; normal resume after the edit must not revive deleted slots. Untouched slots and their relative order remain unchanged, and an edit retains its slot ID and existing counter semantics.
 
-删除清除当前 M 中的条目，不擦除 JSONL 历史，也不永久禁止未来从有效证据提取同类事实。人工编辑不构成永久 pin，后续正常维护仍可纠正或退役。
+Deletion changes current M, not old JSONL. It does not ban future extraction from valid evidence, and edits are not permanent pins.
 
-### 5.2 生效、并发与错误
-### 5.2 生效、并发与错误
+### 5.2 Visibility, Concurrency, and Errors
 
-保存成功后首次新构造的请求使用新 M。已构造或发送的请求保持原样，不 abort、不 replay，也不因在途 M 更新失效其合法在途调用或丢弃建立 receipt 的资格。后续新请求按保守公式继承稳定 R 前缀的 usage 并重新计算尾部 M。
+A successful save affects the first subsequently constructed request. Already constructed or sent requests are not aborted, replayed, or stripped of valid receipt eligibility. New requests use compatible R-prefix usage and the current M growth calculation.
 
-人工保存与维护从冻结到 Pi 提交成功或失败的窗口互斥。等待终态期间可以编辑本地草稿，但不可保存；不能在 engine 返回候选时提前解锁并容许随后的原生提交覆盖人工修改。普通 agent run 不整段锁写。提交操作只短暂拥有校验与原生追加边界，不引入后台待保存队列。
+Manual saves and maintenance exclude each other from freeze through native success/failure. Drafts can still change locally. Never unlock when an engine candidate returns while Pi's commit is pending. Ordinary agent runs do not lock editing throughout; commit only occupies validation and append, with no background save queue.
 
-提交需基于所读的会话、所选路径和记忆 revision。revision 使用现有状态身份或等价轻量机制，目的是发现草稿期间的相关状态改变，不要求 hash、磁盘 CAS 或对不相关扩展 entry 一律报冲突。模型、工具或配置变化后使用当前预算重新校验。
+Bind the revision to the read session, selected path, and effective memory state. Detect relevant changes without hashing, disk CAS, or rejecting unrelated extension entries. Revalidate against current budgets if model, tools, or config changed.
 
-| 结果 | 用户与状态行为 |
+| Result | User and state behavior |
 | --- | --- |
-| 保存成功 | 刷新两个 tab 和 footer 的已保存 view；仅 §5.4 中开启且存在候选时可有一次提交前模型请求 |
-| 取消 / 校验失败 | 不追加、不修改有效 M；失败保留草稿和具体原因 |
-| revision 冲突 | 不静默覆盖，保留草稿，要求核对当前内容 |
-| 维护占用 | 保留草稿，说明维护尚未完成，不 abort 维护 |
-| 超预算 | 增长型编辑不能截断正文或淘汰其他 slots；显示当前预算与候选估算 |
-| Pi 写入错误 | 显示“保存未确认”，不自动重试、不宣称旧内存完全未变；继续写入前核对原生状态 |
+| Saved | Refresh tabs/footer from saved view; §5.4 is the only eligible pre-save model call |
+| Cancel / invalid | No append or M change; failed save keeps draft and reason |
+| Revision conflict | Keep draft and require reconciliation rather than overwrite |
+| Maintenance occupied | Keep draft; wait for maintenance without aborting it |
+| Over budget | Show limit and candidate estimate; do not truncate or evict other slots |
+| Pi write error | Show save unconfirmed. Do not auto-retry or claim in-memory state stayed unchanged; reconcile native state first |
 
-删除、缩短可以逐步减少已经超额的 M，不要求先使整个主请求符合容量或低于 H，也不借人工编辑移动 K。仍超额时保留诊断，实际发送继续经过原有 admission。增长型编辑须满足当前 M 预算；预算不可计算时不假装通过。校验复用完整 slots 与现有 Memory 合同，不增加任意字符/条数上限。
+Shortening and deletion may reduce already over-limit M incrementally without first fitting the entire main request or H. No manual change moves K. Keep diagnostics and normal actual admission if still oversized. Growth must fit a known current limit. Validate whole slots under the existing contract, without arbitrary character or count caps.
 
-### 5.3 迁移与卸载限制
+### 5.3 Migration and Unload Limits
 
-现有会话无需改写，旧式外部 summary 继续按既有 legacy slot 规则读取。**尚未纳入下一次原生 compaction 的人工修改，需要新版 Nunc 解读；卸载 Nunc 或退回旧版时，stock Pi 仍读取上一次原生摘要。** 新版重新读取同一保存路径时使用仍适用的人工记录。UI 文档和人工保存入口应明确此限制。
+Existing sessions need no rewrite; legacy third-party summaries still use the legacy slot reader. **Manual changes not yet absorbed by the next native compaction require current Nunc to take effect. Stock Pi or older Nunc reads the last native summary.** Loading current Nunc again on the same path restores applicable manual revisions. State this limit where manual saves are documented and offered.
 
-此边界是即时、零模型调用保存的已接受代价。Pi 0.85.1 的 `compact()` 会先 abort，且在刚压缩完或历史过短时于 hook 之前拒绝，不能作为每次人工保存的可靠入口。不为消除此限制引入 Pi core patch、替代 launcher、直接 JSONL 改写或强制整理。
+This is the trade-off for immediate saves without requiring a model. Historically, Pi 0.85.1 `compact()` aborted first and could reject short or already-compacted history before the hook. Compaction is not a reliable per-edit save operation. Do not patch Pi core, replace its launcher, rewrite JSONL, or force compaction to eliminate this limitation.
 
-### 5.4 工具结果清理与保存
+### 5.4 Tool-result Cleanup on Save
 
-Pi settings 的 `nunc.toolResultCleanup` 默认开启、与 `memoryTools` 独立；关闭会在当前活动路径恢复原始工具正文，可能导致下一次请求超容量。Context 和 `/nunc details` 区分开关、已保存决定、当前生效投影、候选与无法应用的原因。`nunc_memory_read` 可按 `originals` 引用读取当前路径的原文，未重新执行工具。
+Pi `nunc.toolResultCleanup` defaults on, independent of `memoryTools`. Turning it off restores active original bodies, which may increase the next request beyond capacity. Context and details distinguish the setting, saved decisions, effective projection, candidates, and reasons decisions cannot apply. `nunc_memory_read` can recover active originals by `originals` reference without running the tool again.
 
-TUI 确认修改或删除 M 后，有符合条件的候选才显示“Saving…”并通过当前模型进行一次清理判断；Esc 取消整个保存，保留编辑草稿。清理专用请求要求 add/update/remove 为空，M 已由用户选定；非空 update（即使正文相同）与 add/remove 一样拒绝该清理响应。模型请求失败、越界改写、超时或凭据不可用时，合法 M 仍保存，清理不生效且给出提示。保存期间 session、路径、模型、设置或 revision 改变则不提交过期的 M/清理，用户需核对草稿；原生持久化结果未确认时不可自动重试。原工具结果一直保留在 Pi session 中；卸载 Nunc 后不保证缩减后的容量。
+After confirming an edit/deletion, eligible semantic candidates can trigger one current-model decision with the saving indicator. Escape cancels the whole save and keeps the draft. The cleanup-only response must have empty add/update/remove: even a nonempty update with identical text is invalid. A model failure, out-of-scope edit, timeout, or missing credentials still saves valid user-selected M with cleanup skipped and a notice. Session, path, model, settings, or revision changes refuse a stale commit and require review of the draft. Do not replay an unconfirmed native write. Pi keeps original results; after unloading Nunc, the larger raw request may not fit.
 
-## 6. 实现者需要的边界
+## 6. Implementation Boundaries
 
-| 所有者 | 职责 / 消费者 |
+| Owner | Responsibility |
 | --- | --- |
-| UI | 展示只读 view、选择/搜索/草稿；发出单条编辑或删除意图，不持有另一份有效记忆 |
-| Pi adapter / projection | 有效 M、revision、原生保存与维护协调；向两个 tab、footer、context、maintenance 提供一致状态 |
-| 请求 / 维护观察 | 从现有 Nunc 观察点提供有范围标签的数据；不改变分类、委托、payload 或返回值 |
-| Engine / accounting | Memory 校验、渲染、估算与预算；不依赖 TUI，不写 session |
+| UI | Read-only view, selection, search, draft, and single-slot edit/delete intent; no independent effective M |
+| Pi adapter/projection | Effective M, revision, native saves, maintenance coordination, and shared views |
+| Main/maintenance observations | Scoped data from existing observation points, without changing classification, delegation, payload, or return |
+| Engine/accounting | Memory validation, rendering, estimates and budgets; no TUI dependency or session writes |
 
-内部消费接口由 `pi-nunc/pi` 的 `memorySurface(pi)` 与 `contextSurface(pi)` 提供（同一扩展实例，经公开 event bus 绑定，不是新 SDK 或临时写命令）。`memorySurface.read(ctx)` 返回 `{revision, memory, status, budget, contextLayout}`：`revision` 标识当前 session、适用的 native checkpoint / 人工 head，以及读取时的 leaf；同路径上向前追加的无关 entry 仍适用该 revision，选定路径切到共享同一 checkpoint 的其它分支则冲突。`memory` 是唯一有效 M；`status.occupied` 为维护冻结至 Pi 提交终态；`status.unconfirmed` 表示一次原生追加已推进内存但未确认落盘，仅读当前内存 view 不能解除。资源 `/reload` 只重建扩展、不重开 SessionManager 文件，不能当作核对。继续写入前须 `switchSession`/resume 同一 session 文件，使内存与磁盘一致。`budget` 使用当前模型/F/tools/config 的 `pi-heuristic` M 规划，不可计算时 `unknown: true`；`contextLayout` 给出 slot 数、活动原文条目和最新 checkpoint id。`replace(ctx, revision, slotId, text)` / `delete(ctx, revision, slotId)` 经公开 `pi.appendEntry()` 写入私有 `nunc.memory` CustomEntry，结果为成功或 `invalid` / `conflict` / `occupied` / `overbudget` / `unknown-budget` / `unconfirmed`。
+`memorySurface(pi)` and `contextSurface(pi)` are `pi-nunc/pi` consumers on the public loader bus, not a new host or write command. `memorySurface.read(ctx)` returns `{revision, memory, status, budget, contextLayout}`. The revision binds session, applicable checkpoint/manual head, and read leaf; unrelated forward appends on the same path can still apply, but switching to a sibling path conflicts even with the same checkpoint. `status.occupied` spans freeze through native settlement. `status.unconfirmed` means a native append advanced memory without confirmed persistence; a read or resource `/reload` does not reconcile disk. Use `switchSession`/resume of the same file before another write. `budget` uses current model/F/tools/config with explicit unknown status; `contextLayout` gives slots, active entries, and latest checkpoint ID. `replace(ctx, revision, slotId, text)` and `delete(ctx, revision, slotId)` append private `nunc.memory` through public `pi.appendEntry()` and return success or `invalid`, `conflict`, `occupied`, `overbudget`, `unknown-budget`, or `unconfirmed`.
 
-`contextSurface.read(ctx)` 返回 `{current, lastMain?, lastMaintenance?}` 的**脱离快照**，消费同一 `memorySurface` 的 revision/M/budget/occupied/unconfirmed，不另做记忆投影。消费者改草稿不会写回观察器；随后事件也不会改已经返回的对象。`current` 是选定路径上已交付的 F（system 正文与**可读工具定义**/分项估算）、M、R 与消息/内容块计数、tool 关联、`pi-heuristic` 分项和包装开销；它不声称包含之后才运行的 context/payload hooks。模型窗口、H、记忆规划上限、主请求准入上限、维护输入规划、M 预算、输出预留与 extraction cap（uncapped 为 `null`/none，与 unknown、无模型、已知零值分列）分项给出；主请求序列化 cap 仅在已观察时已知。`lastMain` 先记录本次 `delegate`/`reject`、模型与时点，布局细节失败则 `layout.unavailable` 与 unknown，不得把上一次成功观察留作最新。`payload` 给出 `mode` 与 `categories`；仅在计入的增长为正时给出 `chargedGrowthTokens`。这笔增长不归入 Context 消息块，因而全部列为 `unallocatedOverheadTokens`（同一笔开销，不重复计费）。初始 `options.metadata` 单列在 `initialMetadataTokens`。本地拒绝不是发送，委托不是 HTTP 成功。`lastMaintenance` 冻结当时交给 engine 的 F 与已交付 R；实际 B/K 来自已发出的 extraction 观察（pending 或 RESPONSE 失败仍可有 cut），不是再算一次切分。`engine` 成功只说明有 candidate；handoff 作废记 `invalidated`；`native: saved` 才有 `after`。失败/取消/未确认写入没有 `after`。观察保留在当前 session/路径的内存中，模型切换保留原模型标签；session/路径切换或 reload 后没有适用记录。只读 `read` 不写 session、不触发模型或 compaction；观察失败不得改变分类、委托或 payload。`nunc:admission` / `nunc:maintenance` / 诊断通知仍不携带正文、headers 或凭据。footer、两个 tab、完整文字报告与 `/nunc` overlay 消费同一 `memorySurface` / `ContextSurface` 与 UI 诊断；不得另存 lastAccounting 或独立 reread 配置/预算。
+`contextSurface.read(ctx)` returns a detached `{current, lastMain?, lastMaintenance?}` using the same memory revision, slots, budget, and status. Editing a returned view does not mutate observation state; later events do not mutate old views. `current` includes effective F (system and readable tool definitions), M/R, counts, associations, framing, and estimates, not subsequent hooks. Present model window, H, M plan, main limit, maintenance input, output reserves, and cap separately. An uncapped extraction cap is `null`; an unknown main cap is not an observed absence of a cap.
 
-UI 的只读观察不应阻止合法调用，未知数据留空并标注。保留已交付的合作 Provider 链、独立调用透明委托、一次性维护绑定、原生 payload hook 组合、取消与媒体/输出保护；不恢复旧 main-request tickets、全量 payload 修改禁令或扩展名白名单。
+`lastMain` records the current `delegate`/`reject`, model and time before layout details. A failed layout is `layout.unavailable` with unknown fields, not the prior successful observation masquerading as current. `payload` reports mode/categories; positive `chargedGrowthTokens` are also `unallocatedOverheadTokens`, one charge not two. `initialMetadataTokens` is separate. Refused is not sent, and delegated is not HTTP success.
 
-## 7. 验证与证据边界
+`lastMaintenance` freezes F and delivered R; B/K comes from actual extraction observations, including pending/RESPONSE failure where a cut exists, not another split. `engine` success is a candidate, invalid handoff is `invalidated`, and `native: saved` alone supplies `after`. Failure, cancellation, and an unconfirmed write have no `after`. Apply the session/path/model-label rules in §4.2. `read` never writes, makes model calls, or triggers compaction. Observation errors do not affect dispatch. `nunc:admission`, `nunc:maintenance`, and diagnostics contain no bodies, headers, or credentials. Footer, tabs, and reports share the surfaces and diagnostics rather than saving a separate `lastAccounting` or rereading configuration independently.
 
-实施后验证下列行为。组件/RPC 检查不能代替 stock TUI；IME 候选窗口位置未由 PTY 证明：
+Read-only observation cannot block a legal request; label unknowns. Keep cooperative provider chaining, independent passthrough, one-shot maintenance binding, native payload composition, cancellation, and media/output protections. Do not restore old main-request tickets, a blanket main mutation ban, or an extension allowlist.
 
-- 原生 TUI 的 footer 共存、两个 tab、搜索/预览/编辑/确认、合理选择恢复；窄/短终端、长文本、CJK/IME、paste、theme、resize、嵌套 focus 与 Escape。IME 候选窗口等自动化无法充分证明的行为明确补人工观察，不用输入文本断言冒充证明。
-- 当前和最近请求/维护的范围、F/R/M、消息/内容块计数、tool 关联、包装、fresh 与 usage-backed 差异、未知图片、无记录、本地拒绝、多扩展追加及尚未交付 D。主请求观察不回填维护来源。
-- Native completion covers `details`, `compact-for`, and dynamic fully qualified target model identities; `status` 为未知参数；非 TUI bare `/nunc` 与任意模式 `/nunc details` 为同一完整报告；仅浏览无模型/compaction/session-write 效果，人工保存仅产生预期原生记录。报告不得写入诊断历史。stock TUI 覆盖命令、Diagnostics 导航与短布局。
-- 实际保存后首次新请求中的唯一有效 M，K/队列/主编辑器/在途请求不变；原生 session 重启、reload、新建、分支/恢复、后续 compaction 吸收与旧记录不重放。
-- engine 候选完成至 Pi 提交终态的竞态、revision 冲突、模型/预算改变、逐步减少超额 M、空文本、取消、持久化错误与草稿保留。不把候选观察当持久化凭据。
-- 受影响的 native Provider/append/usage 归因与原有媒体、tool、容量、取消回归；整合后的现有完整检查 inventory 通过。历史测试数不作为固定目标。
+## 7. Verification and Evidence Boundaries
 
-使用真实 stock Pi 与合成 session/受控服务证明机械行为；RPC/组件测试不能代替实际 TUI。生产者同时交付必要 source/tests/跟踪 runner，检查不依赖其他项目的绝对路径。复用适用的核心/兼容/真实模型观察，不因 UI 或文档变更默认重跑付费案例；出现确实受影响的语义缺口才在相应执行授权下决定补证。
+Verify:
 
-## 8. 依据
+- Stock TUI footer coexistence, tabs, search/preview/edit/confirmation, sensible selection after save, short/narrow windows, long bodies, international text/IME, paste, theme, resize, nested focus, and Escape. PTY input does not prove IME candidate placement; supplement with manual observations rather than a text assertion.
+- Current vs Last main vs Last maintenance; F/R/M, counts, tool links, wrapping, fresh vs usage-backed, unknown media, no record, local refusal, extension additions, and undelivered D. Main observations never populate extraction sources.
+- Native completion of `details`, `compact-for`, and fully qualified registry IDs; `status` remains unknown. Non-TUI bare `/nunc` and `/nunc details` give the same report with no read-only model/compaction/write effects. Manual saves produce only the expected record. TUI covers commands, Diagnostics navigation, and short layout.
+- A first new request after save has the only effective M; K, queues, main draft, and in-flight requests do not change. Cover reload, restart, new, branch/resume, and later compaction without resurrection of prior revisions.
+- Freeze-to-native-commit races, revisions, changing model and budget, shrinking over-limit M, invalid empty text, cancellation, append errors, and retained drafts. Candidate observation is not a save receipt.
+- Affected native provider, append, usage attribution, media, tools, capacity, and cancellation regressions, plus the applicable integrated test inventory. Historical test counts are not targets.
 
-- 当前产品：`src/index.ts` 的命令与维护生命周期，`src/pi/projection.ts` 的 active-path/M 投影，`src/pi/admission.ts` / `payload.ts` 的原生组合观察，以及 `src/engine/{types,memory,accounting}.ts`。
-- 支持目标：锁定 Pi/pi-ai 1.4.0 (`^1.0.3`) 的公开 Extension API、`appendEntry()`、`context`、原生 compaction 事件及 TUI 组件。已核对 `compact()` 的先 abort/准备失败边界。安装目录的文档若与锁定源码不同，以所选公开类型和实际源码为准。
-- 只读风格参考：`/Users/tefx/Projects/larva/contrib/pi-extension/larva.ts`，`/Users/tefx/dotfiles/agent/pi/extensions/conversation-md-export/index.ts`，`/Users/tefx/dotfiles/agent/pi/extensions/sticky-reader/index.ts`。这些路径记录设计来源，不是构建依赖、写入目标或新的兼容承诺。
+Use actual stock Pi, synthetic sessions, and controlled services to prove mechanical behavior. Component/RPC checks do not replace stock TUI. Tracked source/tests/runners must not depend on other projects' absolute paths. Reuse relevant evidence; UI and doc edits do not by themselves warrant paid live reruns.
+
+## 8. Reference Points
+
+- `src/index.ts`: commands and maintenance lifecycle. `src/pi/projection.ts`: active path and M. `src/pi/admission.ts` and `src/pi/payload.ts`: native composition observations. `src/engine/{types,memory,accounting}.ts`: memory and budgets.
+- Supported baseline: public Extension API and TUI in Pi `^1.7.0`, developed against 1.7.0, including `appendEntry()`, `context`, `context_with_system`, and native compaction events. Use the selected public types and source if installed documentation differs.
+- The layout draws on native selector, Markdown preview, and reader patterns; no external extension is a build dependency or compatibility requirement.

@@ -10,18 +10,18 @@ import { SYNTHETIC_LAST_USER_APPEND, applyLastUserTextAppend } from "./append-fi
 import { canonical } from "../../src/engine/validation.js";
 import { responsesSSE, fixture } from "./fixtures.js";
 
-const DASEIN_INJECTOR = process.env.NUNC_DASEIN_INJECTOR ?? "/Users/tefx/Projects/dasein-pi-extension/src/core/provider-payload-injector.ts";
-const available = existsSync(DASEIN_INJECTOR);
+const DASEIN_INJECTOR = process.env.NUNC_DASEIN_INJECTOR;
+const injectorUrl = DASEIN_INJECTOR && existsSync(DASEIN_INJECTOR) ? pathToFileURL(DASEIN_INJECTOR) : undefined;
 const SYNTHETIC = SYNTHETIC_LAST_USER_APPEND;
 
 type DaseinInjector = { injectAmbientProviderPayload: (input: { payload: unknown; content: string }) => { changed: boolean; payload: unknown } };
 
 async function loadDaseinInjector(): Promise<DaseinInjector> {
-  return await import(pathToFileURL(DASEIN_INJECTOR).href) as DaseinInjector;
+  assert(injectorUrl);
+  return await import(injectorUrl.href) as DaseinInjector;
 }
 
-
-test("named external Dasein injector matches tracked last-user append", { skip: !available }, async () => {
+test("named external Dasein injector matches tracked last-user append", { skip: !injectorUrl }, async () => {
   const dasein = await loadDaseinInjector();
   const cases: unknown[] = [
     { model: "m", stream: true, messages: [{ role: "user", content: "ask" }] },
@@ -39,7 +39,7 @@ test("named external Dasein injector matches tracked last-user append", { skip: 
   }
 });
 
-test("named external Dasein injector last-user append reaches Responses HTTP", { skip: !available, timeout: 90000 }, async t => {
+test("named external Dasein injector last-user append reaches Responses HTTP", { skip: !injectorUrl, timeout: 90000 }, async t => {
   const dasein = await loadDaseinInjector();
   let sends = 0;
   const bodies: Record<string, unknown>[] = [];

@@ -46,7 +46,7 @@ provenance retain their original display. Badges do not alter stored text or edi
 
 **Current status:** The user authorized resumed implementation. `nunc-task-retention.semantics` delivers candidate policy/request/tool guidance and incremental task/oracle assets; runner support, integration and behavioral acceptance remain pending. The status statement and §§1–3 below record the earlier guidance delivery and its historical evaluation scope; they do not establish this correction's delivery or authorize a new Gemini run.
 
-The canonical current contract is [EXTRACTION §0](EXTRACTION.md#0-当前修订保留完整任务与完成标准), with semantic rules in [§3](EXTRACTION.md#3-必查语义与任务焦点) and slot/edit behavior in [§4.1](EXTRACTION.md#41-增量操作). Keep existing `Slot {id,text}`, tool schemas, wire protocol, revisions, budget mechanics, persistence, native scheduling and stable carrier placement. No requirement entity, protected-ID set, special mutation API, semantic error code, permanent pin, extra model or automatic source retrieval is introduced.
+The canonical current contract is [EXTRACTION §0](EXTRACTION.md#0-current-revision-retain-complete-tasks-and-completion-criteria), with semantic rules in [§3](EXTRACTION.md#3-required-semantics-and-task-focus) and slot/edit behavior in [§4.1](EXTRACTION.md#41-incremental-operations). Keep existing `Slot {id,text}`, tool schemas, wire protocol, revisions, budget mechanics, persistence, native scheduling and stable carrier placement. No requirement entity, protected-ID set, special mutation API, semantic error code, permanent pin, extra model or automatic source retrieval is introduced.
 
 ### Current production changes
 
@@ -59,7 +59,7 @@ These are model-facing semantic responsibilities. Mechanical checks cannot deter
 ### Current verification and model selection
 Extend existing extraction/guidance scenarios and observers; preserve prior fixtures and their acceptance conditions. Cover adopted task files, repeated real compaction during a single long task, partial success followed by actual memory editing and continued work, scoped corrections, interruptions, and retirement of completed tasks without losing other work. Evaluate final artifacts and actions as well as generated M/K. A run without an actual patch does not establish active-edit coverage; a controlled edit opportunity must not supply the expected note text or patch. Keep semantic checks `UNPROVEN` when only mechanical evidence exists.
 
-For this correction's live behavioral tests, the user's selection is **`gpt-5.6-luna`, `low thinking level`**, as defined in [EXTRACTION §0.4](EXTRACTION.md#04-真实模型边界与当前授权). This applies to continuation, maintenance and any model-driven semantic observation. The Gemini-only restriction in historical §3 applies only to that earlier task. The runner already accepts the `low` name; verify actual requested/effective configuration on every relevant path, including maintenance, before live observations. Do not silently substitute a model or thinking level, or assume raw extraction defaults apply the requested setting. Keep test overrides isolated from normal production settings; report actual unsupported paths before their affected calls.
+For this correction's live behavioral tests, the user's selection is **`gpt-5.6-luna`, `low thinking level`**, as defined in [EXTRACTION §0.4](EXTRACTION.md#04-live-model-boundaries-and-current-authorization). This applies to continuation, maintenance and any model-driven semantic observation. The Gemini-only restriction in historical §3 applies only to that earlier task. The runner already accepts the `low` name; verify actual requested/effective configuration on every relevant path, including maintenance, before live observations. Do not silently substitute a model or thinking level, or assume raw extraction defaults apply the requested setting. Keep test overrides isolated from normal production settings; report actual unsupported paths before their affected calls.
 
 Compare native Pi, the actual pre-change Nunc and the candidate under the existing defaults/matched evidence rules; distinguish tools enabled/disabled and unexercised dimensions. Build and verify the loaded `dist/src/index.js` and policy/tool resources before candidate observations. The resumed semantics assignment authorizes local semantic assets and offline checks; deployment and live execution are outside this step. New scenario content and remaining runner work are specified in [POLICY.md](POLICY.md#complete-task-scenario-handoff). Completed Plan and evidence history stay immutable.
 ## 1. Tool Description Refinements
@@ -133,7 +133,7 @@ Nunc's built-in policy (`policies/default.md`) already covers all these semantic
    ```sh
    /usr/bin/env -u NODE_OPTIONS PI_OFFLINE=1 PI_SKIP_VERSION_CHECK=1 PI_TELEMETRY=0 \
      HOME=.scratch/offline-home PI_CODING_AGENT_DIR=.scratch/offline-agent \
-     NUNC_LARVA_EXTENSION=/Users/tefx/Projects/larva/contrib/pi-extension/larva.ts \
+     NUNC_LARVA_EXTENSION=/path/to/larva/dist/pi-extension.js \
      /opt/homebrew/bin/node --test dist/tests/pi/larva.integration.js
    ```
 *Note:* Offline controlled loopback tests verify contract mechanics, serializer binding, and error isolation, but do not prove live model semantic obedience.

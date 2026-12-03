@@ -1,183 +1,189 @@
-# 面向续做的增量记忆提取
+# Incremental Memory Extraction for Task Continuation
 
-状态：**用户于 2026-09-08 接受的下一版设计；内置语义策略、独立场景资产及必要项引擎已实施。`nunc.extraction-acceptance` 记录历史候选 `4f1f668` 的完整离线库存（423 tests / 52 files）、UI 人工验收，以及已披露的对照限制；该记录不是更新源码的证明。**
+**Status:** The user accepted this extraction design on 2026-09-08. The built-in semantic policy, independent scenario assets, and required-item engine protection have been implemented. `nunc.extraction-acceptance` records the complete offline inventory for historical candidate `4f1f668` (423 tests / 52 files), manual UI acceptance, and disclosed comparison limits. It does not verify later source revisions.
 
-本文是提取策略、必要项预算保护及原生 Pi 对照的实施与验收依据。它修订 [DESIGN.md](DESIGN.md) 中仅强调 F/K 差集、内容分类完全可选和普通整条优先级淘汰的部分；其他来源、容量、增量更新和原生持久化边界继续有效。运行行为以当前代码为准，不能凭本文宣称新策略已生效。
+This document defines implementation and acceptance for extraction policy, required-item budget protection, and comparison with native Pi. It revises the parts of [DESIGN.md](DESIGN.md) that emphasized only information absent from F/K, treated all content categories as optional, or relied only on whole-slot priority eviction. Other source, capacity, incremental-update, and native persistence boundaries remain in force. Runtime behavior follows the code; this document does not itself put a new policy into effect.
 
-## 0. 当前修订：保留完整任务与完成标准
+## 0. Current Revision: Retain Complete Tasks and Completion Criteria
 
-**状态：用户已授权继续实施。`nunc-task-retention.semantics` 已交付候选语义资产与增量场景内容；runner 能力、整合及真实行为验收仍待后续 owner 完成。** §1 与 §7 中既有版本、运行和接受记录保留为历史证据，不能证明本修订已生效。本文 §3–§4 为语义合同；本节规定此次实施范围和验收增量，其他设计文档引用这里，不另建平行要求库。
+**Historical implementation handoff:** The user authorized continued implementation. `nunc-task-retention.semantics` delivered candidate semantic assets and incremental scenarios; runner support, integration, and live acceptance were separate downstream responsibilities. The versions, runs, and acceptance in §1 and §7 are evidence only for their respective historical scope. Sections 3–4 define the semantic contract. This section specifies the implementation scope and additional acceptance criteria for the revision; other design documents refer here rather than maintaining a parallel set of requirements.
 
-### 0.1 调查依据与修正目标
+### 0.1 Investigation and Correction Goal
 
-2026-09-19 的 UNTest 两轮 `gpt-5.6-luna` 会话使用同一任务文档。第一轮使用 Nunc，3 次压缩后仍保留宽泛目标，却先后遗漏浅色看板、多模式一致性等条件，将图形化血缘与递归追溯泛化为 lineage；随后主动 patch 删除尚未完成的工作清单。该次删除前记忆用量为 799 / 22507 estimated tokens，不能归因于容量淘汰。第二轮由用户确认使用原生 Pi，没有压缩或 memory patch，仍排除 Keppel 并宣称完成，说明要求执行和最终验收也有独立失效风险。两轮 thinking 不同，不构成受控的压缩策略 A/B。
+Two `gpt-5.6-luna` sessions on 2026-09-19 used the same task document. The first ran Nunc. After three compactions it still retained the broad goal, but lost requirements including a light-theme dashboard and consistency across modes, reduced a graphical dependency map and recursive formula tracing to “lineage,” and then proactively patched out an unfinished work list. Memory before deletion was 799 / 22507 estimated tokens; budget eviction does not explain the loss. The user confirmed that the second run used native Pi. It performed neither compaction nor a memory patch, but still excluded a required component and claimed completion, showing that requirement execution and final acceptance can fail independently. The runs used different thinking levels and are not a controlled A/B comparison of compaction policies.
 
-来源：`~/.pi/agent/sessions/--Users-tefx-Projects-UNTest--/2026-09-19T13-30-56-028Z_01a0b9dc-e29c-7538-81ca-0a1bbfc29066.jsonl`（原任务第 15 行；压缩第 148、182、227 行；首次主动修改第 238–240 行）；同目录 `2026-09-19T14-10-11-625Z_01a0ba00-d428-741c-a3e8-9cf10e911e9b.jsonl`（原任务第 13 行；缩小范围的报告写入第 168 行）。这些历史记录是诊断依据，不授权重放原任务或覆盖其产物。
+In the historical session records dated 2026-09-19, the Nunc run (13:30:56 UTC) has the original task at line 15, compactions at lines 148, 182, and 227, and the first active edit at lines 238–240. The native run (14:10:11 UTC) has the original task at line 13 and the narrowed-scope report at line 168. These records support the diagnosis; they do not authorize replay of the original task or overwriting its artifacts.
 
-目标是让原文退出后，agent 仍可完整继续并正确结束任务。下一个动作可执行、主题仍出现、文件已经生成或部分测试通过，均不能单独证明整个任务可正确完成。
+The goal is for the agent to continue the whole task and finish it correctly after original messages retire. An actionable next step, a topic still appearing, a generated file, or partially passing tests cannot by itself establish that the full task can be completed correctly.
 
-### 0.2 实施范围与所有权
+### 0.2 Implementation Scope and Ownership
 
-| 位置 | 待实施修正 |
+| Area | Correction specified by the revision |
 | --- | --- |
-| `policies/default.md` | 以完整任务及完成标准为维护目标；按 §3 统一持续范围、轻量关系记忆（主体—关系—结果直接记入 slot.text）、粒度与有效来源权限，按 §4 明确局部修订、混合条目有效义务保留、结束互引组退役与安全收缩/退回普通文本规则；合并替代旧表述，避免继续堆叠同义提示。 |
-| `src/engine/request.ts::extractionContext` | 修改系统开头与两个末尾分支，要求保留 B 退出后会失去的必要工作状态及主体关系，覆盖旧 M、B、K 的有效条件；保留来源隔离、冻结边界、无工具和单次请求合同，不复制整份策略到多个入口。 |
-| `src/index.ts::registerMemoryTools` | 在 read/patch 描述和 add/update/remove 参数说明中明确主体关系、自包含条目、混合条目编辑与结束事项退役责任；保留 revision、非例行调用和失败恢复指导。 |
-| `tests/scenarios/`、现有 `bench/live/` 观察设施及相关测试 | 增加 §0.3 的真实续做场景，复用现有隔离、比较、memory-state 与机械观察能力；旧场景和接受条件保持。 |
-| 相关用户文档及生产构建 | 仅更新受影响的外部合同（MEMORY-IMPROVEMENT、EXTRACTION、DESIGN、CAPACITY）；纠正默认 target8192 与显式硬限制 null 文档说明；核验实际扩展入口 `dist/src/index.js` 与加载的策略/工具说明，源码修改不等于部署生效。 |
+| `policies/default.md` | Make the full task and its completion criteria the maintenance objective. Use §3 for continuing scope, lightweight relationships (subject, relationship, and result directly in `slot.text`), granularity, and source authority. Use §4 for local revisions, valid obligations in mixed slots, retirement of completed cross-referenced groups, and safe contraction back to plain prose. Consolidate superseded wording instead of accumulating synonymous guidance. |
+| `src/engine/request.ts::extractionContext` | Update the system opening and both closing branches to request necessary state and relationships that would be lost when B retires, including applicable conditions from old M, B, and K. Preserve source isolation, the frozen boundary, no tools, and the single-request contract. Do not copy the entire policy into several entry points. |
+| `src/index.ts::registerMemoryTools` | Clarify relationships, self-contained slots, mixed-slot edits, and retirement in the read/patch descriptions and `add`/`update`/`remove` guidance. Keep revision checks, non-routine use, and failure recovery guidance. |
+| `tests/scenarios/`, existing `bench/live/` infrastructure, and related tests | Add the realistic continuation scenarios in §0.3; reuse isolation, comparisons, memory-state and mechanical observations. Keep existing scenarios and acceptance criteria. |
+| Affected public contracts and production build | Update only affected contracts, including this document, DESIGN and CAPACITY. Clarify the `8192` soft target and default `null` hard limit. Verify the loaded `dist/src/index.js` entry point, policy and tool descriptions; a source edit is not deployment. |
 
-保留 `Memory.version: 1`、`Slot {id,text}`、两个 memory 工具的 schema、`add/remove/priority/required` 协议及引擎预算算法。`MemorySurface`、revision、原子提交、互斥、Pi 调度/持久化、K 原文及稳定 M 位置不变。没有证据支持本次修改预算比例、工具正文缩减算法或 carrier 包装。
+Keep `Memory.version: 1`, `Slot { id, text }`, both memory tool schemas, the `add`/`remove`/`priority`/`required` protocol, and the engine budget algorithm. `MemorySurface`, revision checks, atomic commits, exclusion, Pi scheduling and persistence, original K, and stable M placement remain unchanged. There was no evidence for changing budget ratios, tool-body reduction, or carrier wrapping as part of this revision.
 
-不增加 requirement 类型、保护 ID 集合、专用修改 API、语义错误码、证据账本、任务注册表、永久 pin、后台审核、额外模型或自动读文件机制。规则作用于模型的内容判断；引擎继续只保证实际可检查的协议、引用、预算及提交行为，不能宣称能机械识别错误的语义删除。
+Do not add a requirement type, protected-ID set, special mutation API, semantic error code, evidence ledger, task registry, permanent pin, background review, extra model, or automatic file reading. These rules guide the model's content judgment. The engine checks only enforceable protocol, references, budgets, and commits; it cannot mechanically identify incorrect semantic deletions.
 
-旧 session 无需迁移或自动重写。新策略在下次维护生效，工具指导以实际加载版本为准。写作指导在维护合同与 patch 工具描述中各出现一次；read 只解释检查用途，正文参数使用短说明。用户交流语言与材料语言、文档目标语言分别判断；必要的语言/可读性修复不属于禁止的例行润色。自包含条目可用清晰标题或列表共享重复关系和限定，无需逐值展开重复句子。
+Old sessions require no migration or automatic rewrite. New policy applies at the next maintenance call; tool guidance is that of the loaded build. Writing guidance appears once in the maintenance contract and once in the patch description. Read explains inspection; body parameters use short descriptions. Distinguish the user's conversation language from the language of supplied material and requested documents. Necessary language and readability corrections are not prohibited routine polishing. Self-contained notes can use headings or lists to share repeated relationships and qualifications without repeating a full sentence per value.
 
-B 在当前维护请求中仍可读，只有候选通过验证并提交后才从主上下文退休。已提供输入与尚未提供的问题须分别记录；未来问题未到不能改写成当前输入缺失。已经退出 M/K 的条件不能凭升级自动恢复，由主 agent 使用正常工具恢复已知来源；Nunc 不重新读取退役历史。
+B remains readable in the current maintenance request and retires from main context only after a valid candidate commits. Distinguish supplied inputs from questions not yet asked; a future question not arriving is not missing current input. An upgrade cannot automatically restore conditions already absent from M/K. The main agent uses ordinary tools to recover known sources; Nunc does not reread retired history.
 
-### 0.3 本修订的行为验收
+### 0.3 Behavioral Acceptance for This Revision
 
-在既有 §7 基础上覆盖以下增量，不用关键词断言、提示模板或模型自报 PASS 代替行为证据：
+Add the following to §7. Do not substitute keyword assertions, prompt templates, or self-reported PASS for behavior evidence:
 
-- 用户仅要求读取任务文档并完成工作；要求通过真实工具结果进入来源，最终产物满足早期范围、否定、数值及具体交互/验证条件。
-- 一个持续任务经历排错和多次实际压缩；构建成功后仍继续完成其他验收项。分别观察首次提取、后续维护和最终行动，区分记忆丢失与要求仍在却未执行。
-- 主动替换、合并、删除混合笔记后，未完成义务仍影响续做。自主运行未调用 patch 时该维度未被覆盖，另用具备实际编辑机会的场景观察；不得给出正确 slot 正文或期望操作作为答案。
-- 局部用户修订仅改变对应条件；插问/暂停不取消原任务；多个任务陆续结束后可退役无继续用途的信息，其他任务保持可续做。
-- 来源省略、预算不足和提交失败按实际边界报告，失败不能伪装成语义覆盖成功。
-- 同任务前置准备与观察方法：对于需要经历首次 read 在 K、随后的退役到 M 以及后续维护 M 的多次压缩长任务，在 TASK.md 读取前安排同一 metrics 项目内的有用前置工作（如 regional schema/inputs 摄取与校验），产生真实可退役前缀以建立合法切点前提，最终产物经独立 oracle 检验；只读准备诊断 `diagnosePreparationFeasibility` 在 live 前核对实际历史的可行性与赤字。
+- The user only asks the agent to read a task document and do the work. Requirements enter through an actual tool result; the final artifact honors early scope, exclusions, numeric values, and specific interaction and verification conditions.
+- One continuing task spans debugging and multiple real compactions. After the build succeeds, the agent still completes the remaining acceptance items. Observe initial extraction, later maintenance, and final actions separately to distinguish lost memory from requirements that were retained but not followed.
+- After proactively replacing, merging, or deleting mixed notes, unfinished obligations still affect continuation. If an autonomous run never calls patch, mark that dimension unexercised and observe it in a scenario with a real editing opportunity. Do not supply correct slot bodies or expected operations as answers.
+- A scoped user revision changes only the relevant condition. Side questions or pauses do not cancel the original task. Once individual tasks finish, information with no continuing use can retire while the other tasks remain resumable.
+- Report source omissions, budget shortages, and commit failures at their actual boundaries. Do not present failures as successful semantic coverage.
+- For long tasks that need the first read in K, later retirement into M, and subsequent maintenance of M across multiple compactions, arrange useful work within the same metrics project before reading `TASK.md` (for example, regional schema/input ingestion and validation). This creates a real retireable prefix and the prerequisite for a legal cut. Check the final artifact against an independent oracle. Before live execution, the read-only `diagnosePreparationFeasibility` checks feasibility and shortfalls in actual history.
 
-复用已有场景；例如 g4 的义务恢复问答保留，同时新增以完成产物为终点的场景，不能用原问答通过替代此次验收。受控续做使用实际生成的 M/K；完整运行让模型自行维护并完成任务。机械 scorer 保留语义不确定时的 `UNPROVEN`，不为自然语言设 token-presence oracle。
+Reuse existing scenarios. For example, keep g4's obligation-recovery questions, and add a scenario whose endpoint is a completed artifact; passing the old questions does not satisfy the new acceptance criteria. Controlled continuation uses actual generated M/K; complete runs let the model maintain memory and finish the task itself. The mechanical scorer keeps `UNPROVEN` where semantics are uncertain, rather than using token presence as an oracle for natural language.
 
-比较原生 Pi、此次修改前的 Nunc 与修订候选，冻结实际版本；旧 `70dacad` 只代表历史比较，不能冒充此次修改前的实现。分别报告 defaults/matched 的实际可比维度，并区分 memory 工具开启与关闭。实际保存的记忆、恢复读取、后续动作、最终产物和错误完成声明共同构成证据；不以标题、字数或测试总数判断改善。
+Compare native Pi, the actual pre-change Nunc, and the revised candidate, pinning the versions used. The old `70dacad` is historical and cannot stand in for the actual pre-change build. Report the comparable dimensions of `defaults` and `matched` separately and distinguish enabled and disabled memory tools. Evidence includes saved memory, recovery reads, subsequent actions, final artifacts, and erroneous completion claims. Headings, word counts, and test totals do not establish improvement.
 
-### 0.4 真实模型边界与当前授权
-用户当前指定：**若做真实行为测试，使用 `gpt-5.6-luna`，`low thinking level`。** 此选择覆盖本修订的真实续做、压缩提取和任何模型驱动的语义观察；此前 Gemini-only 或 Gemini 优先条款仅属于其历史任务，不用于此次新运行。不自行替换模型或升降 thinking。
+### 0.4 Live Model Boundaries and Current Authorization
 
-当前 `bench/live/defaults.ts` 的有效 thinking 枚举已接受 `low`，不存在该名称的解析缺口。运行前仍须核对宿主/provider 实际生效的模型和 thinking，覆盖主请求、维护及模型驱动观察，不将未经核实的提取默认设置视为已应用 `low`。若特定路径不能应用指定配置，在受影响调用前报告具体缺口，不擅自替换。保留生产环境正常模型/提取默认值，不为测试暗改日常配置；测试 override 限于隔离运行。
+For this revision the user specified **`gpt-5.6-luna` at `low` thinking if live behavior is tested**. This applies to continuation, compaction extraction, and any model-driven semantic observation. Earlier Gemini-only or Gemini-first terms belong to earlier tasks; they do not govern this revision's runs. Do not substitute a model or change thinking level.
 
-最初授权仅更新文档并创建/修正实施计划，随后用户授权继续实施；当前 semantics 交付不包含真实模型测试或部署。后续运行仍须绑定隔离 target、非秘密有效配置、调用/token/时间及可知费用上限、证据消费者和清理边界；未知订阅费用不按零处理。当前文档更新和计划完成均不等于行为问题已修复。
+`bench/live/defaults.ts` accepts `low`; there is no parsing gap for this value. Before running, verify the actual effective model and thinking on host/provider paths for main requests, maintenance, and model-driven observations. Do not assume extraction defaults apply `low`. Report a specific unsupported path before making the affected call rather than substituting silently. Keep production model and extraction defaults unchanged; isolate test overrides.
 
-`nunc-task-retention.observation-support` 的候选提供以下离线可验证工具能力，整合和真实行为接受仍由后续步骤负责：
-1. `g4/task-file` 的三次原生工具边界机会、后续正常自动维护、`g4/active-edit` 的真实编辑观察、`g3/scoped-tasks` 的局部修订和任务退役，以及 g4 来源缺失、冲突和未确认保存分支。来源、切点、唯一持久化 snapshot、M/K 和续做调用按实际 ID 关联；次数与文本关键词不构成语义证明。
-2. 独立执行最终 metrics 产物，覆盖规定的 held-out 计算、三区 history、空 batch、null/零/负值、graph 与递归 trace。检查冻结输入/build 文件及执行期间的变更，运行候选测试；测试充分性、混合笔记保真和错误完成声明仍需独立语义判断。
-3. `comparison.targets.current.ref` 明确绑定修改前提交，要求准备目标的 HEAD 精确相同，并报告完整提交 ID。The template binds immutable commit `1d4fc4a210b64f71871ab3f5c10093215a25990c`; historical invocations without a ref still select `70dacad`.三组报告实际配置、来源、预算和工具暴露；native 无 Nunc 工具，当前和候选支持隔离 on/off。
-4. 用实际 native serializer/transport 受控检查核对 main/maintenance 的 low 请求；错误、缺失或未应用的设置在 HTTP 前拒绝。`maintenance-thinking` 仅为隔离观察 override，不改生产维护默认值，也不新增语义模型调用。
-5. 非秘密有限预算模板为 `docs/task-retention-selection.json` 与 `docs/task-retention-comparison-selection.json`。执行和证据限制见 [LIVE](LIVE.md#complete-task-scenario-observation-and-metrics-oracle)；模板不授予真实调用权限。
+The initial authorization covered documentation and planning; the user later authorized continued implementation. The semantics handoff did not include live tests or deployment. Subsequent runs still require an isolated target, effective non-secret settings, bounds for calls, tokens, time and known costs, an evidence consumer, and a cleanup boundary. Unknown subscription costs are not zero. Documentation and planning completion do not establish a behavioral fix.
 
-## 1. 已有能力与待交付内容
+The historical `nunc-task-retention.observation-support` candidate supplied the following offline-verifiable capabilities. Integration and real behavior acceptance remained downstream:
 
-产品基线 `70dacad` 已支持多项 `add`、`remove + add` 替换/拆分/合并、未变正文复用、整条容量选择，以及 Markdown slot 预览和原文编辑。现已更新实际 `policies/default.md`，要求下述焦点与续做覆盖，交付独立的 `tests/scenarios/extraction-inputs.json` / `extraction-observer.json`，并在引擎候选实现中完成了 `applyPatch()` 必要项共同容纳守卫、四字段协议解析与原生失败恢复机制。下游比较 runner 已交付；`nunc.extraction-acceptance` 消费历史 `4f1f668` 证据并披露对照限制，不证明更新源码。
+1. Three native tool-boundary opportunities in `g4/task-file`, then normal automatic maintenance; real edit observation in `g4/active-edit`; scoped revisions and retirement in `g3/scoped-tasks`; plus g4 missing-source, conflict, and unconfirmed-save branches. Bind sources, cuts, the single persisted snapshot, M/K, and continuation calls by actual IDs; counts and keywords do not prove semantics.
+2. Independent execution of final metrics artifacts across specified held-out calculations, three-region history, empty batches, null/zero/negative values, graph, and recursive trace. Check frozen input/build files and changes during execution, and run candidate tests. Adequacy of tests, mixed-note fidelity, and erroneous completion claims still need independent semantic judgment.
+3. `comparison.targets.current.ref` binds the pre-change commit, requires the prepared target's exact HEAD, and reports the full commit ID. The template pins `1d4fc4a210b64f71871ab3f5c10093215a25990c`; historical invocations without a ref still select `70dacad`. Report actual configuration, source, budget, and tool exposure for all three arms. Native has no Nunc tools; current and candidate can isolate on/off.
+4. Controlled use of native serializers and transport verifies `low` on main and maintenance requests. Incorrect, missing, or unapplied settings fail before HTTP. `maintenance-thinking` is an isolated observation override only; it changes neither production defaults nor the number of semantic model calls.
+5. The bounded non-secret templates are `docs/task-retention-selection.json` and `docs/task-retention-comparison-selection.json`. See [LIVE](LIVE.md#complete-task-scenario-observation-and-metrics-oracle) for execution and evidence limits. Templates do not authorize live calls.
 
-交付状态：
+## 1. Existing Capabilities and Deliverables
 
-- **语义资产已交付：**活动任务焦点、续做维度必查、可独立更新的多 slot、纠正/退役和 Markdown 正文指导。
-- **独立场景/私有 oracle 已交付：**e1–e4 覆盖多任务与接受边界、K 纠正和局部拆分、切轮与产物恢复、必要项容量竞争；具体前提和下一消费者接口见 [POLICY.md](POLICY.md#additional-extraction-suite-consumer-handoff)。JSON 语法或内容审阅不证明模型行为。
-- **引擎已实施：**本次必要项在可提交候选中的共同保留，不足时显式失败；四字段 parser 协调接受 `required` 字段，约束唯一/有效/存活引用和完整 priority，并区分必要项容量失败与可选淘汰。
-- **runner 已交付：**`scripts/compare-extraction.mjs` 支持 `--preflight` 与默认执行，消费独立资产 `tests/scenarios/extraction-{inputs,observer}.json`（e1–e4，5 项选择），支持 `defaults` 与 `matched` 两种口径，核对原生 Pi 0.85.1、产品基线 `70dacad` 与新候选三组真实目标，统一有限总预算与终态清理，并如实报告切轮工具切点公共 seam 的真实支持状态。
-- **效果记录：**`nunc.extraction-acceptance` 记录历史 `4f1f668` 的对照与 UI 人工验收，并披露不可比维度；该记录不是更新源码的证明。
+Product baseline `70dacad` already supported multiple `add` entries, `remove + add` replacement/split/merge, reuse of unchanged bodies, whole-slot selection, Markdown previews, and raw editing. The built-in `policies/default.md` was updated to require the focus and continuation coverage below. Independent `tests/scenarios/extraction-inputs.json` and `tests/scenarios/extraction-observer.json` shipped, along with joint required-item retention in `applyPatch()`, the original four-field protocol parser, and native failure recovery. The downstream comparison runner shipped; `nunc.extraction-acceptance` records the historical `4f1f668` evidence and comparison limits, not proof of later code.
 
-已交付 UI 的机械检查不证明提取质量。用户已确认已交付 UI 的 IME 候选窗、窗口缩放与主题；PTY CJK 注入仍不能代替该人工观察。已有手工环境的 `LAUNCH.txt` 应保留，不能在准备新观察时清理用户正在使用的环境。
+- **Semantic assets:** Active-task focus, mandatory continuation checks, independently editable slots, correction and retirement, and Markdown guidance.
+- **Independent scenarios and private oracle:** e1–e4 cover multiple tasks and acceptance boundaries, corrections in K and local splits, split turns and artifact recovery, and competition for required-item capacity. See [POLICY.md](POLICY.md#additional-extraction-suite-consumer-handoff) for prerequisites and consumer interfaces. Reviewing JSON syntax or content does not prove model behavior.
+- **Engine:** All declared required items survive together in any committable candidate or the engine fails explicitly. The historical four-field parser added `required`, validates unique and surviving references and complete `priority`, and separates required-item capacity failure from optional eviction. See §4.2 for the current response fields.
+- **Runner:** `scripts/compare-extraction.mjs` supports `--preflight` and default execution using `tests/scenarios/extraction-{inputs,observer}.json` (e1–e4, five selections). It supports `defaults` and `matched`, verifies native Pi 0.85.1, baseline `70dacad`, and candidate targets, bounds the total budget and terminal cleanup, and reports actual public support for split-turn tool cuts.
+- **Effect evidence:** `nunc.extraction-acceptance` records comparison and manual UI acceptance for `4f1f668`, with non-comparable dimensions disclosed. It does not establish current behavior.
 
-## 2. 原生 Pi 基线
+Mechanical UI checks do not prove extraction quality. The user confirmed the delivered UI's IME candidate window, resizing, and theme; PTY input of East Asian characters cannot replace that observation. Retain `LAUNCH.txt` in existing manual environments and do not clean up an environment still in use while preparing a new observation.
 
-调研依据为实际安装的 `@earendil-works/pi-coding-agent@0.85.1`。包内路径以 `dist/core/compaction/` 为前缀：
+## 2. Native Pi Baseline
 
-| 源码 / 符号 | 实际要求或行为 | 本设计采用的依据 |
+The baseline investigation used an installed `@earendil-works/pi-coding-agent@0.85.1`. Package paths below are relative to `dist/core/compaction/`:
+
+| Source / symbol | Observed requirement or behavior | Design implication |
 | --- | --- | --- |
-| `compaction.js` / `SUMMARIZATION_PROMPT` | Goal（可有多个任务）、Constraints & Preferences、Progress 的 Done/In Progress/Blocked、带理由的 Key Decisions、有序 Next Steps、Critical Context；保留准确路径、函数名和错误信息 | 续做覆盖不能仅剩零散事实或最近动作 |
-| `UPDATE_SUMMARIZATION_INSTRUCTIONS` | 默认保留旧目标、约束和重要上下文，纳入新进展并更新下一步；允许移除不再相关信息 | 未完成义务持续有效，状态需要更新，过期信息可以删除 |
-| `TURN_PREFIX_SUMMARIZATION_PROMPT` | Original Request、Early Progress、Context for Suffix | K 从执行中途开始时，补足理解续段所需的原请求与前提 |
-| `utils.js` / `extractFileOpsFromMessage`、`computeFileLists`；`compact()` | 从 `read/write/edit` 调用的 `path` 累计文件记录，追加 read/modified 清单 | 路径和恢复入口有实际续做价值；调用记录不等于操作成功，也不覆盖任意 shell 文件操作 |
-| `utils.js` / `serializeConversation` | 每条工具结果仅保留前 2,000 字符 | 保留 Nunc 的完整来源优势；其有标记缩减仍只在 extraction 实际超限时发生 |
+| `compaction.js` / `SUMMARIZATION_PROMPT` | Goal (possibly multiple tasks), Constraints & Preferences, Done/In Progress/Blocked progress, Key Decisions with reasons, ordered Next Steps, and Critical Context; preserve exact paths, symbols, and errors | Continuation needs more than isolated facts or the latest action |
+| `UPDATE_SUMMARIZATION_INSTRUCTIONS` | Preserve old goals, constraints, and useful context by default; incorporate new progress, update next steps, and remove irrelevant material | Unfinished obligations remain valid; update state and retire obsolete material |
+| `TURN_PREFIX_SUMMARIZATION_PROMPT` | Original Request, Early Progress, Context for Suffix | When K begins mid-turn, preserve the original request and prerequisites needed to understand it |
+| `utils.js` / `extractFileOpsFromMessage`, `computeFileLists`; `compact()` | Accumulates file paths from `read`/`write`/`edit` calls and appends read/modified lists | Paths and recovery entry points aid continuation; call records do not prove success or cover arbitrary shell operations |
+| `utils.js` / `serializeConversation` | Keeps only the first 2,000 characters of each tool result | Preserve Nunc's full-source advantage; marked reduction remains limited to actual extraction capacity pressure |
 
-历史原生 Pi（`<=1.3.0`）普通摘要输出上限为 `min(floor(0.8 × reserveTokens), model.maxTokens)`（默认 reserve 为 16,384 时上限为 13,107），而 Pi `1.4.0+` 取消固定摘要 reserve 上限并直接使用模型输出上限（按剩余上下文夹紧的 `model.maxTokens`），仍受实际模型/API 限制。切轮前缀使用另一预算，原生 split-turn 可以产生两次摘要请求。Nunc 当前维护规划默认 `min(8192, model.maxTokens)`，uncapped API 不据此产生输出 cap。比较必须报告这些差异，不能把更大的输出预算算作提示词收益。
+Historical native Pi (`<=1.3.0`) capped ordinary summary output at `min(floor(0.8 × reserveTokens), model.maxTokens)` (13,107 at the default reserve of 16,384). Pi `1.4.0+` removes that fixed reserve cap and uses `model.maxTokens` clamped to remaining context, still subject to model/API limits. The turn-prefix budget is separate; native split-turn can send two summary requests. Nunc's automatic maintenance planning uses a floor of `min(8192, model.maxTokens)` and aims for `min(32768, model.maxTokens)` subject to headroom. This does not create a cap on uncapped APIs. Report these differences rather than crediting larger output budgets to prompting.
 
-原生 structured summary 是比较基线，不要求 Nunc 改成每次重写整份摘要。原生文件清单可能持续增长；本设计不承诺在有界 M 中无限累计所有历史路径。
+Native structured summaries provide a comparison baseline; Nunc need not rewrite a whole summary at every maintenance. Native file lists can keep growing; bounded M does not promise to accumulate every historical path.
 
-## 3. 必查语义与任务焦点
+## 3. Required Semantics and Task Focus
 
-### 3.1 活动任务的焦点
-存在活动任务时，M 必须显式呈现用户要达到的结果、有效修订，以及足以区分合格与不合格结果的范围、权限和完成条件。简短任务焦点用于定位工作，不能代替这些条件。压缩措辞不得丢失数量、单位、否定、例外、交互要求及验证要求；对这些条件优先保留原文短句。`全量指标依赖图并支持公式递归追溯` 不能退化为 `lineage`，`单点、批次、历史计算一致性` 不能退化为 `tests`。
+### 3.1 Focus of Active Tasks
 
-明确区分当前轮次/交付范围与持续任务范围。当前回复处理单个子项或汇报局部进展，并不缩减或废止其余持续任务要求与已有结论。仅从已交付来源推断任务范围，不猜测未来请求，亦不保留无关历史。
+For an active task, M must explicitly retain the intended result, applicable revisions, and enough scope, authority, and completion criteria to distinguish acceptable from unacceptable outcomes. A brief task focus orients the reader but cannot replace these conditions. Condense wording without losing quantities, units, negations, exceptions, interaction requirements, or verification requirements. Prefer precise short source phrases for decisive conditions. “A complete metrics dependency graph with recursive formula tracing” must not become “lineage,” nor “consistent point, batch, and historical calculations” merely “tests.”
 
-活动任务的目标和决定性完成条件直接保留在 M，即使 K 中仍有重复；其他执行细节按正常去重规则处理。这是对原先仅允许焦点必要重叠的修订，不授权复制全部 K。多个独立任务各自保留可续做信息，不规定固定标题、类别、ID 或 slot 数量。
+Distinguish the current turn or deliverable from the continuing task. An answer about one subtask or a partial progress report does not narrow the continuing task or revoke its other requirements and established conclusions. Infer scope only from delivered sources; do not guess future requests or retain unrelated history.
 
-目标与下一步分别判断。工具失败通常改变状态或后续动作，不能自行取消目标；插问、短暂转题、实施完成、验证和人工接受分别处理。只有任务本身要求人工接受时才保留该等待，不凭空增加审批。当前模型不可确定的目标、条件或状态保持未知，不编造完成依据。
+Keep active goals and decisive completion conditions directly in M even when they overlap K. Apply ordinary deduplication to other execution details. This revises the earlier narrower allowance for overlap in task focus, but does not authorize copying all of K. Each independent task retains its own continuation information without prescribed headings, categories, IDs, or slot counts.
 
-用户明确要求执行的任务文档也属于任务依据，即使经工具结果交付；其效力来自用户采纳及适用范围，不将其他工具正文升级为指令。已知权威文件同时保留准确路径、用途及尚待核对范围；恢复入口不能替代当前必须直接看见的关键要求，亦不能假设未见文件包含缺失内容。
+Judge the goal separately from the next action. Tool failure usually changes state or the next action, not the goal. Treat side questions, temporary topic changes, implementation completion, verification, and manual acceptance separately. Retain a wait for human acceptance only when the task requires it. Leave uncertain goals, conditions, or statuses unknown rather than inventing a basis for completion.
 
-焦点是维护时快照，K 和后来交付输入的有效修订继续生效。具体化退役判断：将已完成的执行过程与产出的选择、结论、约束和关联关系区分开。过程细节可以退役，而产出的决策、对象与结果关联在理解、完成或验证后续工作仍需时继续保留；可靠产物可通过已知恢复入口承载细节。对涉及对象对应、依赖、替代或条件归属的信息，在现有 slot.text 中明确写出主体、关系和结果，复杂限定与结论放在一起；独立事实保持普通句子。条目必须保持自包含，不产生依赖另一可淘汰 slot 的碎片。当一组事项结束、取消或被替代且内部互相引用时，整组退役其内部引用；若外部工作仍需其中某项结果，仅保留所需的最小自包含结果，无需保留整组。当关系细节或元信息累加过多时，可在同次更新中安全收缩退回普通文本，保持精确数量、否定与未完成义务。只有当工作确已结束、被明确取消或被替代，且该信息对后续工作无继续用途时才退役；不永久保存所有已完成结果。没有活动任务或其他必要续做信息时，空 M 仍有效。
-### 3.2 每次维护的覆盖检查
-每次维护检查旧 M、B、K 中仍有效的完整任务信息，先确认目标、有效修订和决定性完成条件，再更新进度与其他细节。维度按实际来源表达，不要求每项独占 slot 或生成空栏目：
+A task document the user explicitly asks the agent to execute is a task source even when delivered by a tool result. Its authority comes from user adoption and scope; this does not elevate other tool output into instructions. Keep authoritative paths, purposes, and unchecked scope. A recovery entry point cannot replace critical requirements that must be visible now, and unseen files cannot be assumed to contain missing content.
 
-| 维度 | 需要保持可理解的信息 |
+Task focus is a snapshot at maintenance; applicable revisions in K and later delivered input still take effect. Distinguish completed processes from resulting choices, conclusions, constraints, and relationships. Process details may retire; retain decisions and object–result relationships while they are needed to understand, finish, or verify later work. Reliable artifacts can hold detail behind a known recovery entry point. In `slot.text`, express the subject, relationship, and result for mappings, dependencies, substitutions, or scoped conditions. Keep complex qualifications with their conclusions; use plain sentences for independent facts. Do not make a slot depend on another evictable slot. When a mutually referencing group finishes, is cancelled, or is superseded, retire its internal references together. If outside work still needs a result, keep just the minimal self-contained result. If details or metadata accumulate, safely contract back to plain prose in the same update, preserving exact quantities, negations, and unfinished obligations. Retire information only when the work is finished, explicitly cancelled, or superseded and the information has no continuing use. Completed results are not permanent. Empty M is valid when there is no active task or other necessary continuation information.
+
+### 3.2 Coverage Checks at Each Maintenance
+
+Check complete, still-valid task information across old M, B, and K. Identify goals, revisions, and decisive completion criteria before updating progress and other detail. Use dimensions supported by actual sources; do not require one slot per dimension or empty sections:
+
+| Dimension | Information that must remain understandable |
 | --- | --- |
-| 未完成义务 | 暂挂任务、未回答问题、尚待实现/验证/接受的结果，及下一动作、必要顺序和等待条件 |
-| 有效约束与完成标准 | 精确值、条件、否定、范围、偏好、权限及实际验收所需的限定条件 |
-| 真实进度 | 计划、尝试、已实现、已验证、已整合、已接受分别判断；仅记录证据真正支持的范围 |
-| 阻塞 | 原因、解除条件、等待谁提供什么；解除一个 blocker 不解除其他义务 |
-| 已有结果、决策及已排除路线 | 结论、决策、对象与结果关联及适用理由，避免重复试错或重做；保留必要版本、环境、范围与未决边界，避免泛化为无关联的主题标签 |
-| 恢复入口 | 已确认路径/符号、用途、产物/版本状态、未核对范围及恢复先决条件；决定性当前条件直接保留于 M，可靠产物中的大段细节无需复制；不凭空编造可恢复性 |
-| 切轮联系 | 理解 K 执行续段所需的原请求、早期进展和前提 |
+| Unfinished obligations | Paused tasks, unanswered questions, results still to implement, verify, or accept, and next actions, necessary ordering, and waits |
+| Effective constraints and completion criteria | Exact values, conditions, negations, scope, preferences, permissions, and qualifications needed for actual acceptance |
+| Actual progress | Distinguish planned, attempted, implemented, verified, integrated, and accepted; record only what the evidence covers |
+| Blockers | Reason, clearance condition, and who must provide what; clearing one blocker does not clear other obligations |
+| Prior results, decisions, and ruled-out routes | Conclusions, choices, object–result relationships, and applicable reasons to avoid retrial or rework; retain relevant versions, environments, scope, and unresolved boundaries rather than generic labels |
+| Recovery entry points | Confirmed paths or symbols, purpose, artifact/version status, unchecked scope, and retrieval prerequisites. Keep decisive current conditions directly in M; do not copy large details held by reliable artifacts or invent recoverability |
+| Split-turn continuity | Original request, early progress, and prerequisites required to understand the continuation in K |
 
-删除或替换按实际失效范围判断。构建通过只解除构建问题；文件生成只证明文件生成；部分测试通过只证明对应行为。局部完成、新进度或暂时沉默不能作为删除未完成要求的依据。混合 slot 部分失效时，保存仍有效条件、未完成事项和验收缺口。助手自报整个任务完成不能单独覆盖来源中尚未有据解除的义务。
+Delete or replace only within the actually invalidated scope. A passing build resolves only a build issue; creating a file proves only file creation; passing some tests verifies only the covered behavior. Partial completion, new progress, and temporary silence are not grounds to remove unfinished requirements. When part of a mixed slot expires, retain valid conditions, unfinished work, and acceptance gaps. An assistant's completion claim alone does not supersede unresolved obligations in the source.
 
-用户要求、工具观察和助手推断保持区分；较新的助手断言不能覆盖用户约束。依据权限、适用范围和实际证据处理修订，无法消解的冲突保持未决。模型执行这些语义判断；引擎不把一个引用或成功结果机械等同于完整验收。
+Distinguish user requirements, tool observations, and assistant inference. A newer assistant assertion cannot override a user constraint. Apply revisions according to authority, scope, and evidence; unresolved conflicts stay unresolved. The model makes these judgments; the engine does not equate a reference or a successful result with full acceptance.
 
-保留数量、单位、否定、范围、状态及必要关联关系，避免用粗略的主题标签代替具体要求。若任务来源未进入可见输入，或工具正文缩减可能遮住关键细节，不编造覆盖：保留已知条件、具体缺口和可靠恢复入口，由主 agent 在依赖该信息前恢复来源。没有可靠入口则保留需要澄清的阻塞。Nunc 不读取产物或退役历史来补证，也不声称已核对不可见部分。
-## 4. Slot 组织与表达
+Preserve quantities, units, negations, scope, status, and necessary relationships instead of substituting broad labels. If a task source is not visible or reduction may hide key details, disclose the gap: retain known conditions, specific missing material, and a reliable recovery entry point for the main agent to use before relying on it. Without a reliable entry point, retain a blocker requiring clarification. Nunc does not read artifacts or retired history to fill evidence gaps or claim it inspected unseen material.
 
-### 4.1 增量操作
-| 情况 | 需要表达的变化 |
+## 4. Slot Organization and Expression
+
+### 4.1 Incremental Operations
+
+| Situation | Change to express |
 | --- | --- |
-| 新增多个独立事项 | 同一响应给出多个 `add` 候选，不限制为单个 slot |
-| 内容明确改变 | 使用可选 `update: [{id,text}]` 完整替换正文，保留 ID、相对位置与 nextId；保住仍有效条件 |
-| 混合 slot 部分过期或变化周期不同 | 拆出仍有效部分与修订部分；局部成功不删除剩余任务 |
-| 同一事项重复且可共同解释 | 合并并删除旧项，保留全部有效限定条件，不能用主题词代替要求 |
-| 信息已失效且不再帮助续做 | 显式删除；任务退役遵守 §3.1 |
-| 信息未变且仍有效 | 复用原正文和存量相对顺序，无需反复输出或提及来续期 |
+| Several independent new items | Return multiple `add` candidates in one response, not necessarily one slot |
+| Content clearly changed | Use optional `update: [{id,text}]` with the complete replacement body; preserve ID, relative order, `nextId`, and still-valid conditions |
+| Part of a mixed slot expired or parts change at different rates | Separate valid and revised parts; local success does not remove the rest of the task |
+| Duplicate material can be explained together | Merge and remove old entries while retaining every valid qualification; do not replace requirements with a topic label |
+| Information is obsolete and no longer useful | Remove explicitly; apply §3.1 to task retirement |
+| Information is unchanged and valid | Reuse its body and relative order; it does not need repeated output or mentions to stay valid |
 
-按可独立变化或退役的事项分槽。普通文本与轻量关系表达直接共存于普通 slots。稳定的任务目标、约束、完成标准与频繁变化的进度/blocker 通常分开保存，避免更新执行状态时重写任务依据；这只是现有普通 slots 的组织建议，不增加类别字段、固定标题或条目数量。条件、否定、状态及其结论需要一起理解时，仍放在自包含条目中，不产生依赖另一可淘汰 slot 的碎片（不写“同 s7”等引用）。
+Assign separate slots to things that change or retire independently. Plain prose and lightweight relationships coexist in ordinary slots. Usually keep stable goals, constraints, and completion criteria separate from frequently changing progress and blockers so updating status does not rewrite the task basis. This is organizational guidance, not a new category field, fixed title, or item count. Put conditions, negations, status, and conclusions together when they must be understood together. Avoid fragments that depend on another evictable slot, such as “same as s7.”
 
-替换完整正文、合并或删除前，必须检查条目的全部内容，不凭标题、最新进度或局部提及做判断。明确区分已变动部分、仍有效部分与失效部分；复用未变正文。局部子任务完成、新进展汇报或暂时沉默，均不构成删除持续要求的依据。修改混合条目时必须保留仍有效限定与未完成义务；必要时拆分混合 notes。当相互引用的结束组退役时，整组移除内部引用，仅保留外部需要的最小自包含结果。累积过多细节时可在同次维护中安全收缩为普通文本。保留数量、单位、否定、范围、状态及必要关联关系，禁止用泛化主题词替换具体约束。当有效性存疑时，保留不确定性与已知恢复路径，不假设已经完成。
+Before replacing a whole body, merging, or removing it, inspect its entire content, not just a heading, recent progress, or a mention. Distinguish changed, valid, and obsolete parts; reuse unchanged bodies. Subtask completion, progress reports, and silence do not invalidate continuing requirements. Preserve valid qualifications and unfinished obligations in mixed notes; split them if necessary. Retire completed cross-referenced groups together, retaining only minimal self-contained results needed outside them. Contract accumulated detail into plain prose in the same maintenance when safe. Preserve quantities, units, negations, scope, status, and relationships. Do not replace concrete constraints with generic topics. When validity is uncertain, preserve uncertainty and known recovery paths rather than assuming completion.
 
-活动目标、有效完成标准及必要续做信息共同使用现有 `required` 机制。容量竞争优先去除无继续用途的执行过程和可恢复重复，不通过省略决定性条件规避必要项失败。不固定新增数量，不按年龄/提及次数衰减，不建立依赖图或权重语言，不因格式改善例行重写全部 M。
+Use existing `required` protection jointly for active goals, applicable completion criteria, and necessary continuation information. Under budget pressure remove obsolete process details and recoverable duplication first. Do not omit decisive conditions to avoid required-item failure. Do not fix an addition count, decay by age or mentions, build a dependency graph or weighting language, or rewrite all M for formatting.
 
-主动 `nunc_memory_patch` 使用相同语义责任：替换完整正文、合并或删除前，检查所有仍有效内容；不能只看 slot 标题或最近进度。条目保持自包含，表达主体—关系—结果，更新混合条目保留有效部分，退役结束互引组仅留必要外部结果，并允许在同次更新中安全收缩为普通文本。不确定信息是否失效时，保留不确定性或由主 agent 恢复已知来源；普通轮次不要求读写 memory。人工直接编辑仍允许，notes 的修改不改变用户要求的效力。引擎沿用现有 ID/revision/预算/原子提交检查，不增加语义删除禁令或虚假的保护错误码。
-### 4.2 JSON 操作协议与 Markdown 正文
+Proactive `nunc_memory_patch` carries the same semantic responsibility: inspect all valid content before replacing, merging, or deleting; do not rely only on recent progress or titles. Keep entries self-contained, express subject–relationship–result, preserve valid parts of mixed slots, and retain only necessary external results from retired cross-referenced groups. Safe contraction to plain prose can happen in the same update. If unsure whether something is obsolete, keep the uncertainty or have the main agent recover known sources. Ordinary turns require no memory reads or writes. Direct manual editing remains available and cannot change the authority of user requirements. Keep existing ID, revision, budget, and atomic commit checks; add neither semantic deletion bans nor fictitious protection errors.
 
-模型返回一个完整 JSON 操作对象：必填数组 `priority/required`，可选 `add/remove/update/toolResultEdits`。省略 `add` 或 `remove` 分别表示不新增、不删除；提供 `null` 或错误类型仍拒绝。省略操作不隐式退休旧 slot，完整 priority 覆盖、引用校验、原子提交和限额保持不变。`update` 接受已有 ID 和非空完整正文，拒绝未知/重复 ID、同 ID update/remove 和额外字段；缺省时旧响应仍有效。合并或拆分仍可 remove+add。`text` 是保存和编辑的原文，建议用简洁 Markdown 表达新增或因语义变化而替换的 slot：
+### 4.2 JSON Operation Protocol and Markdown Bodies
 
-- 多项信息用列表，不同意思分段；较长内容可有短标题，单句不强加标题。
-- 路径、命令、标识符使用行内代码；必要的短代码块可放在正文字符串内。
-- 保留精确条件、否定、状态和证据限制，不用无空格的电报式缩写挤压正文。
-- 不为排版添加重复栏目、大表格、深层嵌套或无用途文字。
+The model returns one complete JSON object under `RESPONSE_CONTRACT`: required arrays `priority` and `required`, and optional `add`, `remove`, `update`, and `toolResultEdits`. Omitting `add` or `remove` means no additions or removals respectively; reject `null` and wrong types. Omission never silently retires old slots. Complete priority coverage, reference validation, atomic commit, and limits still apply. `update` takes an existing ID and a complete nonempty body; reject unknown or repeated IDs, updating and removing the same ID, and extra fields in an update. With the field omitted older responses remain valid. Merge and split may still use remove plus add. `text` is the raw stored and editable body. Use concise Markdown for new, semantically changed, or otherwise necessary revised bodies:
 
-外层 JSON 响应不能套代码围栏；这不禁止正文字符串中的必要代码块。JSON 解析后的换行应为实际正文换行；UI 不盲目对字面量 `\\n` 二次反转义。Markdown 渲染不更改已存内容，原生 Editor 继续编辑原文。
+- Use lists for multiple items and paragraphs for distinct ideas. Longer notes can use short headings; single sentences need none.
+- Use inline code for paths, commands, and identifiers. Short necessary fenced code blocks may appear inside the body string.
+- Keep precise conditions, negations, status, and evidence limits instead of packing prose into unspaced shorthand.
+- Do not add repetitive sections, large tables, deep nesting, or text that serves no purpose.
 
-正文采用用户交流语言，显式记忆语言要求优先；工具材料、引文、代码、短确认及要求生成外语文档不会自动切换全部 M。路径、命令、API、正式名称、精确引文和机器消费者需要的固定标签保留原文。使用自然句子、正常空格、标点和适当 Markdown；压缩冗余与过时过程，不靠删空格、换英语或丢限定挤预算。
+Do not fence the outer JSON; this does not prohibit code fences within a body string. JSON-parsed newlines should be actual body newlines; the UI does not blindly unescape a literal `\\n` again. Markdown rendering leaves stored text unchanged; the native Editor edits the raw body.
 
-自动维护与 Agent 直接写入复用 `src/engine/policy.ts` 的语言/写作指导，经响应合同及工具/正文参数说明提供。现有单次维护检查全部活动旧槽：只 update 不符合当前语言、可读性或内容要求的正文，保留 ID、顺序及仍有效信息；合格正文复用，不新增后台排版调用、不逐轮重写、不修改历史证据。失败保留旧 M。UI 用户确认正文原样保存，清理模型不得修改选定 M。没有标题或列表不能成为拒绝有效维护或重复调用模型的理由；不升级 session 格式。
+Use the user's conversation language unless an explicit memory-language preference takes precedence. Tool material, quotations, code, brief acknowledgments, and requests for a foreign-language document do not switch all of M. Keep paths, commands, APIs, formal names, exact quotations, and fixed machine-consumed labels verbatim. Use natural sentences, regular spaces and punctuation, and appropriate Markdown. Remove redundancy and stale process detail rather than spaces, qualifiers, or the chosen language.
 
-保留范围是整个持续任务的实际材料、具体选择/结果/关系及有效限定。完成子步骤后，下游依赖结果仍保留；明确稍后使用的材料在问题未给出时仍必要。同对象/关系/作用域的明确来源修订可合并为有效状态；需要历史、回滚或比较则保留，冲突和不同作用域分别说明。决定性条件直接留在 M；支持细节只能交给真正保留的 K 或已确认能读取且含有相应内容的产物。历史路径不自动等于可恢复。代码只保护模型声明的 required，不能证明语义找全。
+Automatic maintenance and direct agent writes share `MEMORY_WRITING_GUIDANCE` from `src/engine/policy.ts`, provided through the response contract and tool/body descriptions. One maintenance call checks every active old slot: update only noncompliant bodies that need repair for language, readability, or content; preserve ID, order, and valid information. Reuse compliant bodies. Do not add background formatting calls, per-turn rewrites, or historical evidence edits. Failure keeps old M. UI-confirmed bodies are saved verbatim; cleanup cannot revise selected M. Missing headings or lists do not justify rejecting valid maintenance or retrying the model. There is no session format upgrade.
 
-## 5. 必要项预算保护
+Retention covers actual material, concrete choices, results, relationships, and applicable qualifications for the entire continuing task. Keep downstream-dependent results after a substep finishes; known material needed later stays necessary even before the later question arrives. Consolidate clear source revisions for the same object, relationship, and scope into the effective state. Keep history when needed for comparison or rollback, and distinguish conflict or unequal scope. Keep decisive conditions in M; supporting details can rely only on genuinely retained K or a confirmed readable artifact known to contain them. A historical path is not automatically recoverable. Code protects model-declared `required` items, not semantic completeness.
+
+## 5. Required-Item Budget Protection
 
 Google maintenance uses the canonical frozen `PATCH_RESPONSE_JSON_SCHEMA` via `responseMimeType: "application/json"` and `responseJsonSchema`; native thinking remains unchanged. Main requests cannot opt into this maintenance-only authorization. Parsing and reference checks still reject invalid output; schema decoding does not establish semantic coverage. Cancelled attempts append calibration only when the selected branch lacks equivalent binding and measurement/refusal evidence.
 
-### 5.1 可提交候选的不变量
+### 5.1 Invariants for a Committable Candidate
 
-模型标识本次活动焦点及必要续做项。代码必须保证每一个被标识的候选都存在于最终可提交 M 中，保留完整条目，遵守真实请求容量和显式保存硬限制；整理目标与历史 F 的增长预测不能单独否决完整候选。普通优先级不得使必要项被跳过后仍报告维护成功。
+The model identifies the active focus and necessary continuation items. Every identified candidate must be present in the final committable M as a complete slot, subject to real request capacity and an explicit saved-memory hard limit. The organizing target and growth forecast using historical F cannot alone veto a complete candidate. Optional priority cannot skip a required slot and still report success.
 
-推荐为现有响应增加 `required` 引用列表，引用新增 key 或存活旧 ID。它服务于 `applyPatch` 的预算选择和结果观察；等价的私有编码可以替换该字段，不要求新增持久化 slot 类型或类别字段。
+The `required` list references new keys or surviving old IDs. It serves budget selection in `applyPatch` and result observation; an equivalent private encoding would not require new persisted slot types or categories.
 
-以下为实施的协议结构。假设旧 M 为 `s2/s4/s9`，`s2` 仍有效，`s4` 需要拆分更新，`s9` 已失效：
+Example with old M `s2/s4/s9`: `s2` remains valid, `s4` needs splitting and revision, and `s9` is obsolete.
 
 ```json
 {
   "add": [
-    {"key": "focus", "text": "**当前任务**\n\n- 保留明确目标、范围与完成条件。"},
-    {"key": "pending", "text": "**未完成工作**\n\n- 保留实际进度、恢复入口与解除阻塞的条件。"}
+    {"key": "focus", "text": "**Current task**\n\n- Retain the explicit goal, scope, and completion criteria."},
+    {"key": "pending", "text": "**Unfinished work**\n\n- Retain actual progress, recovery entry points, and blocker clearance conditions."}
   ],
   "remove": ["s4", "s9"],
   "priority": ["focus", "s2", "pending"],
@@ -185,74 +191,74 @@ Google maintenance uses the canonical frozen `PATCH_RESPONSE_JSON_SCHEMA` via `r
 }
 ```
 
-引用必须唯一、有效，不得指向已删除且无对应候选的旧项。`priority` 继续完整覆盖所有存活/新增候选，更新项使用原 ID；`required` 是其中的子集。预算计量使用更新后的完整正文，可选更新未入选时不会恢复旧正文。没有必要项时可为空，但模型不能通过漏标活动焦点规避内容要求。
+References must be unique and valid; they cannot point to a removed item without a corresponding candidate. `priority` covers every surviving or added candidate, using the original ID for updates; `required` is its subset. Budget the complete updated body. An unselected optional update does not revert to the old body. If no necessary items exist, `required` can be empty; omitting the active focus from it does not satisfy the content contract.
 
-必要集合能装进整理目标时，按优先级用余量保存可选项；必要集合超过目标时，完整保留必要项、舍弃可选项并继续提交。默认 `memory.targetTokens: 8192` 是整理目标，只有显式 `hardMaxTokens` 构成保存硬限制。每轮根据 M/B/K 的有效目标和完成证据重新判断必要性，完成、取消或被替代且无后续用途的内容退休；混合笔记仍须保留未完成子目标。上次 required、超目标保存、年龄和沉默都不能决定本次必要性。所有被选项按最终自然顺序核算实际生成 ID 和包装，存量顺序与新增 append 规则保持不变。
+If the required set fits the organizing target, admit optional slots from the remainder in priority order. If it exceeds that target, keep all required slots, drop optional slots, and proceed. The default `memory.targetTokens: 8192` is an organizing target; only an explicit `hardMaxTokens` constitutes a saved-memory hard limit. Reassess necessity from effective goals and completion evidence in M/B/K each time. Retire completed, cancelled, or superseded information with no downstream use; retain unfinished subgoals in mixed notes. Prior `required` status, an over-target save, age, and silence do not determine necessity. Account for rendered IDs and wrapping in final natural order: preserve old relative order and append new items.
 
-### 5.2 错误、状态与责任
+### 5.2 Errors, Status, and Responsibility
 
-- 非法协议或引用产生明确 `RESPONSE` 失败；有界信息定位字段/引用并区分未知、重复、已删除、遗漏及非法 update，不输出完整回复。可见 `stopReason` 与 usage 一同记录；后续解析失败不会抹去它们，未观测响应保持 unknown。
-- 必要集合超过显式保存硬限制时，产生明确 `CAPACITY` 失败。默认目标超限时保存完整必要项，报告超目标，不截断正文或取消必要性标记。真实提取输入和输出限制仍生效；历史 F 的预测不产生新的失败。
+- Invalid protocol or references produce `RESPONSE`. Bounded diagnostics locate the field or reference and distinguish unknown, repeated, removed, or missing references and invalid updates without printing the full reply. Record observed `stopReason` and usage together; parsing failure does not erase them, and unobserved responses remain unknown.
+- A required set exceeding the explicit hard limit fails with `CAPACITY`. Exceeding the default organizing target preserves the full required set and reports the overage; do not truncate bodies or remove required markers. Actual extraction input and output limits still apply; forecasts from historical F do not create another failure.
 - Extraction failures retain their failure result and observations. Ordinary completed `RESPONSE` failures can separately save a Mechanical Window Roll preserving current M and original K, with lossless mechanical cleanup only. The summary/carrier and persistent `🧠 !N·roll` indicator disclose that retired history was not extracted. Provider errors/aborts, capacity failures and explicit `compact-for` still cancel. No default summarizer, JSON repair, extra model call or model switch is used.
-- 结果/诊断应区分超整理目标成功、显式硬限制失败、真实请求容量失败与普通可选项淘汰；观察者需要实际引用或等价可核对信息，不需要原文、header、凭据或完整日志。
-- `required` 只约束本次维护，不是永久 pin，也不增加手工删除禁令。保存的 `Memory.version: 1`、`Slot {id,text}` 与人工 M 投影所有权保持兼容。
-- 请求合同和解析器必须协调更新，不能让新提示词发送旧解析器不接受的字段，也不能在新合同下默默把缺失的必要项声明当作“已完成保护”。当前 `update` 为可选兼容扩展，新 parser 接受旧响应；旧 parser 不接受带 update 的新响应，因此 prompt/parser/消费者须同版本交付。保存的 Memory v1 不迁移。
+- Diagnostics distinguish successful over-target retention, hard-limit failure, actual request-capacity failure, and ordinary optional eviction. Observers need references or equivalent verifiable details, not original bodies, headers, credentials, or full logs.
+- `required` applies only to this maintenance; it is neither a permanent pin nor a restriction on manual deletion. Saved `Memory.version: 1`, `Slot { id, text }`, and manual M projection ownership remain compatible.
+- Ship request contract and parser together: do not prompt for fields old parsers reject or silently treat a missing required declaration as successful protection. Optional `update` is backward-compatible in the new parser; old parsers reject a new response containing it. Ship prompt, parser, and consumers together without a stored Memory v1 migration.
 
-这项保护只能保证**模型已标识的必要项**不会被预算淘汰，不能证明语义没有遗漏。后者由 §7 的续做评估判断。策略与来源仍按单次维护冻结，未完成调用不能混用新旧策略或 parser 约定。
+Protection applies only to **items the model declared necessary**. It cannot prove semantic completeness; continuation evidence in §7 assesses that. Freeze policy and source for one maintenance invocation so in-flight calls do not mix versions of policy or parser contracts.
 
-## 6. 必须保留的已有边界
+## 6. Existing Boundaries to Preserve
 
-依赖方向保持为：policy 表达内容要求，request 携带冻结来源与机器合同，engine 校验并生成候选，adapter 复核绑定后交给 Pi 原生持久化，UI 只消费有效 M/观察与人工保存接口。不存在第二个 M 所有者。
+Policy expresses content requirements; the request carries frozen evidence and the machine protocol; the engine validates and proposes a candidate; the adapter verifies its binding and hands it to Pi for native persistence; UI consumes effective M and observations and uses the manual save interface. There is no second M owner.
 
-本设计不改动以下已交付语义：
+The design preserves these delivered semantics:
 
-- `33989fa`：主请求 enforced admission 与记忆 soft planning 分离；超过规划目标本身不拒绝发送或产生警告刷屏。
-- `c477373`：完整 extraction `stop` 不因 reported usage 超过 catalog window 就被否决；显式 extraction input limit、输出 cap/capability、实际候选预算与增长空间仍约束。
-- `0e00d1e`：原生 lifecycle fixture 等待模型目录恢复；资源 `/reload` 不等同于等待目录刷新或重开 session 文件。
-- 一次正常维护零或一次模型请求，无自动修复重放；原生 Pi 持有调度、队列、认证、提交及恢复。
-- F/M/B/K 使用冻结的已交付来源；D 不提前消费，K 不重写，不补读退役正文或外部产物。
-- 维护冻结至原生终态与人工保存互斥，候选不冒充已保存，未确认保存/分支冲突/取消保持现有语义。
+- `33989fa`: Enforced main-request admission is separate from soft memory planning. Exceeding a planning target alone neither blocks a send nor floods warnings.
+- `c477373`: Complete extraction with `stop` is not vetoed solely because reported usage exceeds the catalog window. Explicit extraction input limits, output cap/capability, and candidate budget/growth checks still apply where authoritative.
+- `0e00d1e`: The native lifecycle fixture waits for the model catalog to recover. Resource `/reload` is not the same as waiting for registry refresh or reopening the session file.
+- Normal maintenance selects zero or one logical extraction request, with no automatic response repair or history replay. Only bounded transient transport failures may retry the frozen request. Pi owns scheduling, queues, authentication, commits, and recovery.
+- F/M/B/K come from frozen delivered sources. Do not consume D early, rewrite K, or read retired bodies or external artifacts for evidence.
+- Manual saves are excluded from the maintenance freeze through native settlement. A candidate is not a save. Unconfirmed commit, branch conflict, and cancellation keep their existing semantics.
 
-必要项容量失败必须有实际 native-host 恢复与无重复效果证据。不能只检查一次返回 `CAPACITY`，也不能重新引入此前造成重复维护的错误阈值否决。若选定原生宿主路径不能满足有界恢复，明确报告该缺口，不新增 scheduler、私有 hook 或自动重放绕过它。
+Required-item capacity failure needs evidence of actual native-host recovery and no duplicate effects. A single returned `CAPACITY` is not sufficient. Do not reintroduce the erroneous threshold veto that caused repeat maintenance. If the chosen host path cannot recover within bounds, report the actual gap rather than adding a scheduler, private hook, or automatic replay.
 
-## 7. 原生对照与验收
+## 7. Native Comparison and Acceptance
 
-### 7.1 三组与两种比较口径
+### 7.1 Three Arms and Two Comparison Modes
 
-三组分别为锁定 Pi 0.85.1 原生 compaction、当前 Nunc（产品基线 `70dacad`）、实现本文后的 Nunc。记录各自实际 prompt/配置、候选版本和来源条件；未来生成的结果不能冒充当前已有证据。
+The original comparison design called for locked native Pi 0.85.1, the then-current Nunc baseline `70dacad`, and Nunc with this design implemented. Record actual prompts, settings, candidate versions, and source conditions. Future results do not constitute existing evidence.
 
-- **默认配置比较：**使用各自真实默认行为，报告 H、切点/K、摘要或 M 大小、输出规划/cap、模型与调用次数，不把默认差异隐藏掉。
-- **等预算比较：**相同主模型、任务和必要来源暴露，匹配合法切点、K 与最终可用上下文/摘要记忆预算，计入包装、协议开销和原生文件清单。保持原生实际提示词与来源路径，不悄悄把它改成可额外看到 K 的新基线。若加入 K-aware 摘要，只能另列辅助组。
+- **Defaults:** Use each arm's real defaults. Report H, cut/K, summary or M size, output planning/caps, model, and call counts; do not hide default differences.
+- **Matched budget:** Use the same main model, task, and necessary source exposure. Match legal cut, K, and final usable context and summary/memory budget, charging wrappers, protocol, and native file lists. Keep the actual native prompt and source path; do not quietly give the native baseline additional access to K. A K-aware summary may appear only as a separate auxiliary arm.
 
-原生 split-turn 的双调用、输出上限和累计清单都计入账目；不暗中截断原生输出来制造预算相等。实际无法实现的配对条件应标为未证明，而不能靠标签宣称已控制变量。使用当前有效模型及 Pi 原生认证所有者；不复制 profile/凭据、不改变日常配置。
+Charge native split-turn's two calls, output limits, and accumulated lists. Do not truncate native output to manufacture budget equivalence. Mark impossible matches unproven rather than using labels to claim control. Use the effective model and native Pi authentication ownership; do not copy profiles or credentials or change daily settings.
 
-### 7.2 需要执行的行为场景
+### 7.2 Behavioral Scenarios
 
-| 场景 | 要观察的反例 |
+| Scenario | Counterexamples to observe |
 | --- | --- |
-| 多任务与插问后“继续” | 原任务丢失、焦点错误、未完成义务被当作取消 |
-| 多次滚动与精确约束 | 未重复的有效条件消失、实际产物违反数值/否定/范围 |
-| 进度及接受边界 | 把尝试当成功、实现当验证、测试通过当人工接受 |
-| B 旧结论被 K 纠正 | 错误旧项继续影响行动、替换遗漏必要条件、退役内容复活 |
-| 切轮 | K 的续段无法识别原请求、误解执行前提 |
-| 产物恢复与已排除路线 | 找错草稿/版本/入口、重复已验证失败路线、要求用户重述 |
-| 多 slot 更新 | 混合项拆分后遗漏仍有效部分，或常规维护重写全部未变正文 |
-| 必要项容量竞争 | 较大的必要项被短次要项挤掉却宣称成功，或失败引发原生重复调用/重复交付 |
+| Multiple tasks and “continue” after a side question | Original task lost, incorrect focus, or unfinished obligations treated as cancellation |
+| Repeated rolls with exact constraints | Unrepeated valid conditions disappear, or actual artifacts violate a value, exclusion, or scope |
+| Progress and acceptance boundaries | Attempt treated as success, implementation as verification, or passing tests as human acceptance |
+| Old conclusion in B corrected by K | Obsolete item still affects action, replacement loses a condition, or retired material reappears |
+| Split turn | K's continuation cannot identify the original request or misunderstands prerequisites |
+| Artifact recovery and ruled-out routes | Wrong draft/version/entry point, retry of a disproven route, or asking the user to repeat information |
+| Multi-slot updates | Splitting a mixed note loses its valid part, or routine maintenance rewrites all unchanged bodies |
+| Required-item capacity competition | A large necessary item is displaced by smaller optional ones despite success, or failure causes duplicate native calls or delivery |
 
-评分以实际产物、约束违例、任务遗漏、重复失败、错误完成声明、用户重述和恢复成本为主，同时记录全任务 calls、usage、延迟及可知费用。原生保留且对续做有效的信息，在 Nunc 的 M、K 或可靠恢复入口中缺失，应记为退化。不能仅看平均分掩盖关键义务丢失，也不能凭同样的标题或更多字数判定不低于原生。
+Score actual artifacts, violations, omissions, repeated failures, false completion, user restatement, and recovery costs. Record full-task calls, usage, latency, and known costs. Information native Pi retains and that matters to continuation is a regression if missing from Nunc M, K, and dependable recovery entry points. Do not hide lost critical obligations in an average or infer parity from identical headings or more words.
 
-固定有界 M 不承诺无限包含原生的全部历史事实与累计路径。需要长期完整记录的内容仍由正常产物承担；恢复入口的可用性必须有实际依据，不能把“以后也许能找回”当作已覆盖。
+Bounded M does not promise to contain native Pi's entire historical inventory and path list forever. Normal artifacts carry complete long-term records. Recovery must have a real basis; possible future retrieval is not present coverage.
 
-续做模型仅接收普通任务输入；预期值、判分表、未来纠正和观察结果不进入 F/M/B/K 或修复反馈。提取示例与验收任务分开，不能教给模型预期答案再计为行为成功。标题、关键字、JSON 可解析、自报 PASS 和机械测试总数均不能证明记忆质量。
+The continuation model receives only normal task input. Expected values, rubrics, future corrections, and observations stay out of F/M/B/K and recovery feedback. Separate extraction examples from acceptance tasks; do not teach the expected answer and then count it as success. Headings, keywords, parseable JSON, self-reported PASS, and mechanical test totals do not prove memory quality.
 
-### 7.3 证据与执行边界
+### 7.3 Evidence and Execution Boundaries
 
-已交付跟踪比较入口 `scripts/compare-extraction.mjs`，支持 `--preflight` 与默认执行。入口消费非秘密 JSON，明确输入、三组（native Pi 0.85.1、baseline 70dacad、candidate）与两种预算口径（defaults、matched）。e3 使用 awaited `turn_end` 观察完整工具批次，经公共 command reload 更新隔离任务配置，再由原生 automatic compaction 继续当前 agent loop；完整匹配结果、切点和容量不满足时，在后续 transport 前停止并记录 `UNPROVEN`。不使用 SDK 替代宿主、私有 hook、abort/replay 或手工拼接 JSONL。matched 逐轮准备实际合法切点和目标自身 accounting，并分别记录输出 cap、实现后的完整记忆包装与原生文件清单。原生没有与 Nunc 相同的 rendered-memory 强制上限，按原生实际产出准备 Nunc 容量仍不能证明预算约束相同，该维度保持 `UNPROVEN`。
+The tracked comparison entry point `scripts/compare-extraction.mjs` supports `--preflight` and execution. Non-secret JSON selects inputs, three arms (native Pi 0.85.1, baseline `70dacad`, candidate), and `defaults`/`matched`. In e3, an awaited `turn_end` observes the complete tool batch, a public command reload updates isolated task settings, and native automatic compaction continues the current agent loop. If a full match, legal cut, or capacity is unavailable, stop before subsequent transport and record `UNPROVEN`. Do not substitute an SDK host, private hooks, abort/replay, or hand-assembled JSONL. `matched` prepares actual legal cuts and target-native accounting per turn and records caps, complete rendered memory, and native file lists. Native Pi does not impose Nunc's rendered-memory ceiling; sizing Nunc from native output does not prove equal budget enforcement. That dimension remains `UNPROVEN`.
 
-用户另已批准具名 `e3/archive-closeout`：原 a 之前完成两个归档月度账本及合并财务交接产物，三组采用相同输入及逻辑放置；原短 E3、a/b 与原脚本/fixture 保持不变。该历史承担普通工作并产生可核对后果，不保证真实 usage 能形成可行 H 区间；实际不等式失败仍在下一 transport 前拒绝。选择与产物定义见 [LIVE](LIVE.md#e3-archive-closeout-variant)。新来源需要新的 native reference，不能重标旧短任务证据。
+The user separately approved `e3/archive-closeout`: before original turn a, complete two archived monthly ledgers and a combined financial handoff artifact. Use identical inputs and logical placement in all three arms; keep the original short e3, a/b, and their scripts/fixtures unchanged. This workload has verifiable consequences; it does not guarantee usage will yield a feasible H range. If the actual inequality fails, reject before the next transport. See [LIVE](LIVE.md#e3-archive-closeout-variant) for selection and artifacts. A new source needs a new native reference; do not relabel evidence from the short task.
 
-观察按维度呈现：defaults 仅在正向识别 native no-work 且状态/调用均已核对时继续普通输入，普通产物与无滚动连续性分开；未知 RPC/auth 或真实维护失败仍停止。matched 按本组 exact entry IDs、完整命名轮/工具单元和未改写 K 判断逻辑放置，另列独立生成正文、工具次数、raw index、K tokens 与实际预算差异。必要来源缺失继续失败；逻辑匹配不证明数值相等，也不消除 native 无 rendered-memory ceiling 的限制。
+Report observations by dimension. `defaults` continues ordinary input only after positively identifying native no-work and verifying both state and calls. Keep ordinary artifacts separate from continuity without rolling. Unknown RPC/auth or a real maintenance failure still stops execution. `matched` uses exact entry IDs, complete named turns/tool units, and unchanged K to judge logical placement. Report independently generated bodies, tool counts, raw indices, K tokens, and actual budget differences separately. Missing required sources fail. A logical match does not prove numeric equality or remove the native rendered-memory ceiling limitation.
 
-机械检查覆盖真实 parser、必要集合预算、未变正文、多 slot 操作、原生提交/失败/恢复、比较 runner CLI/preflight/三组隔离及完整现有库存；真实模型运行验证覆盖与续做效果。只缺证据时补观察，不因报告或 Plan 变化重跑仍适用的底层行为。
+Mechanical checks exercise the real parser, required-set budgeting, unchanged bodies, multi-slot edits, native commit/failure/recovery, comparison CLI/preflight and arm isolation, and the existing inventory. Real models validate coverage and continuation. Where only evidence is missing, add that observation rather than rerunning still-applicable lower-level checks because a report or plan changed.
 
-本设计最初以文档与实施计划获授权，随后用户授权继续调度剩余实施。本步骤交付源码、提示、工具说明与文档，不执行真实模型比较。后续验证执行且仅执行一次用户明确授权的 fresh isolated MemoryArena native/Nunc 对照（保持既有 3 组共 23 travelers/arm、6 真实持久会话、46 deliveries 选择协议，不得为分数重试或调参），作为此前排除项的唯一授权例外。未来真实比较仍须绑定新任务 target、有效模型配置和有界调用/token/时间/可知费用范围；历史付费观察和未用额度不自动授权重放。没有新的比较结果前，不宣称已达到原生覆盖或已经改善续做。
+The original authorization covered documentation and planning, then scheduling the remaining implementation. The source, prompts, tool descriptions, and documentation handoff did not include live comparisons. The sole authorized exception to the earlier exclusion was one fresh isolated MemoryArena native/Nunc comparison: three arms, 23 travelers per arm, six real persistent sessions, and the existing 46-delivery selection protocol, with no retries or tuning for scores. Future live work requires a new target, effective model settings, and bounded calls, tokens, time, and known costs. Historical paid runs and unused budget do not authorize replay. New comparisons are needed before claiming native coverage or improved continuation.

@@ -16828,7 +16828,7 @@ phases:
       / Pi 1.7.0 integration tests passed.'
 - id: nunc-v0-4-0-public-release-readiness
   name: Public Release Readiness Closure (pi-nunc@0.4.0)
-  status: pending
+  status: done
   gate: All 3 Wave 1 steps merged cleanly; git ls-files .scratch is empty; git grep
     -n -i -E "/Users/|tefx-mbp|zhaomeng|dotfiles|~/.pi/larva" -- ':!plan.yaml' returns
     0 matches; 0 CJK characters in README.md, policies/**, and docs/**; all relative
@@ -16901,7 +16901,7 @@ phases:
   steps:
   - id: nunc-v0-4-0-public-release-readiness.w1a-manifest-peers-and-repo-hygiene
     name: 'Wave 1a: Manifest Version/Peers, Test Hygiene & Tracked .scratch Removal'
-    status: pending
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ contract-and-simplicity]\n\nExecute directly from the enumerated `v0.4.0`\
       \ release-readiness findings on `f375e9628a21801d25bbd1b3f6baedc6a4fd4ac3` without\
@@ -16959,10 +16959,21 @@ phases:
     - tests/pi/compat.test.ts
     - tests/pi/external-dasein-append.test.ts
     agent: devops-engineer
+    claimed_by: devops-engineer
+    claimed_at: '2026-12-03T04:58:51.945243Z'
+    done_at: '2026-12-03T05:01:53.978829+00:00'
+    evidence: Rebased c5625b7 onto main and fast-forwarded; worktree and branch vectl/w1a-manifest-peers-and-repo-hygiene
+      removed. Bumped package.json and package-lock.json to 0.4.0, aligned @earendil-works/pi-{ai,coding-agent,tui}
+      peerDependencies to ^1.7.0 (keeping devDependencies pinned at 1.7.0), added
+      check:ci script, updated tests/pi/compat.test.ts peerDependencies assertion,
+      removed private /Users/tefx/... fallback in tests/pi/external-dasein-append.test.ts,
+      and git rm'd all 9 tracked .scratch/defaults-*-2026-10-13/** files. npm run
+      build and targeted tests passed (8 passed, 2 optional Dasein skips, 0 failed);
+      git ls-files .scratch is empty.
   - id: nunc-v0-4-0-public-release-readiness.w1b-english-core-docs-a
     name: 'Wave 1b: English Core Docs A (CONSTITUTION, DESIGN, EXTRACTION & Cross-Doc
       Anchors)'
-    status: pending
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ contract-and-simplicity]\n\nExecute directly from the enumerated `v0.4.0`\
       \ doc-language and link-anchor findings on `f375e9628a21801d25bbd1b3f6baedc6a4fd4ac3`\
@@ -17039,9 +17050,19 @@ phases:
     - docs/POLICY.md
     - docs/MEMORY-GUIDANCE.md
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-03T04:58:51.945505Z'
+    done_at: '2026-12-03T05:11:28.841119+00:00'
+    evidence: Rebased ebab046 onto main and fast-forwarded; worktree and branch vectl/w1b-english-core-docs-a
+      removed. Translated docs/{CONSTITUTION,DESIGN,EXTRACTION}.md into English aligned
+      with Pi ^1.7.0 and v0.4.0 ownership boundaries; updated locked cross-doc headings
+      and anchors across docs/{CONSTITUTION,DESIGN,EXTRACTION,ENGINE,POLICY,MEMORY-GUIDANCE}.md;
+      replaced private /Users/tefx/Projects/larva/... path in docs/MEMORY-GUIDANCE.md;
+      removed retired LARVA-PROMPT.md link in docs/DESIGN.md. Verified 0 CJK, 0 private
+      refs, 13 locked headings + 52 relative links valid, and git diff --check clean.
   - id: nunc-v0-4-0-public-release-readiness.w1c-readme-and-english-docs-b
     name: 'Wave 1c: README Public Install, English Docs B & Retired Phase-Doc Removal'
-    status: pending
+    status: done
     description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
       \ contract-and-simplicity]\n\nExecute directly from the enumerated `v0.4.0`\
       \ README, doc-language, link-anchor, and retired-doc findings on `f375e9628a21801d25bbd1b3f6baedc6a4fd4ac3`\
@@ -17137,9 +17158,21 @@ phases:
     - docs/CAPACITY.md
     - docs/NATIVE-OPENAI.md
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-03T04:58:51.945605Z'
+    done_at: '2026-12-03T05:10:58.082716+00:00'
+    evidence: Rebased 8fc87bb onto main and fast-forwarded; worktree and branch vectl/w1c-readme-and-english-docs-b
+      removed. Updated README.md (^1.7.0 Requirements + public Quick Start pi install
+      npm:pi-nunc and settings.json npm:pi-nunc@^0.4.0); translated docs/{STABLE-MEMORY,UI,ACTIVE-MEMORY,TOOL-RESULT-CLEANUP}.md
+      into English with locked headings and zero private paths; updated cross-doc
+      anchors/v0.4.0 parity in docs/{PI,LIVE,CAPACITY,NATIVE-OPENAI}.md; git rm'd
+      all 7 retired phase docs (LARVA-PROMPT.md, DEFAULTS-BENCHMARK.md, MEMORY-IMPROVEMENT.md,
+      ADMISSION-RETENTION-HARDENING.md, TOOLCHAIN-PORTABILITY.md, PI-1-7-AND-EIGHTH-CLOSURE.md,
+      NINTH-SUBSTRATE-DEBLOAT-CLOSURE.md). Verified 0 CJK, 0 private refs, 54 relative
+      links + 6 locked anchors valid, and git diff --check clean.
   - id: nunc-v0-4-0-public-release-readiness.v0-4-0-public-release-gate
     name: 'Terminal Gate: pi-nunc@0.4.0 Public GitHub & npm Release Readiness Acceptance'
-    status: pending
+    status: done
     description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nTerminal\
       \ read-only FULL release-readiness acceptance gate for `pi-nunc@0.4.0` across\
       \ merged `f375e96..HEAD` after Wave 1 (`w1a`, `w1b`, `w1c`) lands.\n\nDeliver\
@@ -17221,3 +17254,36 @@ phases:
     - nunc-v0-4-0-public-release-readiness.w1b-english-core-docs-a
     - nunc-v0-4-0-public-release-readiness.w1c-readme-and-english-docs-b
     agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2026-12-03T05:11:39.038270Z'
+    done_at: '2026-12-03T05:41:58.965718+00:00'
+    evidence: '## Gate Report (gate.report.v2)
+
+      - Verdict: PASS (DELTA @ 0a75a5c8e851dc0aabca570b2228a15793b8c7a2; validator
+      exit 0, valid:true, binding_checked:true, evidence_disposition:POSITIVE_GATE_EVIDENCE)
+
+      - Public hygiene: 0 tracked `.scratch` files (`git ls-files .scratch`); 0 private
+      references (`git grep -n -i -E ''/Users/|tefx-mbp|zhaomeng|dotfiles|~/.pi/larva''
+      -- '':!plan.yaml''`); 0 CJK/fullwidth characters across 20 tracked `README.md`/`docs`/`policies`
+      files; 110 relative Markdown links (including 43 heading anchors) resolved cleanly
+      with 0 broken; all 7 retired internal phase docs absent and 0 new ephemeral
+      docs added; `docs/DEVELOPMENT.md` delta verified public ESM + `^1.7.0` + portable
+      `PATH` recipes.
+
+      - Manifest & CI: `package.json` `version === "0.4.0"`, `@earendil-works/pi-{ai,coding-agent,tui}`
+      `peerDependencies === "^1.7.0"`, `package-lock.json` matched, `check:ci` passed
+      (`64` files, `860` tests: `858` passed, `0` failed, `2` optional Dasein skips;
+      unpacked tarball exports + missing-`policies/default.md` negative control passed);
+      isolated `npm pack` + `npm install --omit=dev --legacy-peer-deps` verified `dist/src/index.js`
+      + `policies/default.md` and cleaned temp dir.
+
+      - Real Larva integration: `NUNC_LARVA_EXTENSION=/Users/tefx/Projects/larva/dist/pi-extension.js
+      node --test dist/tests/pi/larva.integration.js` passed (`11` passed, `0` failed,
+      `0` skipped).
+
+      - Full host suite: `env -u NODE_OPTIONS node scripts/check.mjs all` on `tefx-mbp-personal`
+      (`Zhaomengs-MacBook-Pro-16.local`) passed (`105` files, `1177` tests: `1175`
+      passed, `0` failed, `2` optional Dasein skips; `616080 ms`).
+
+      - Translation & `v0.4.0` doc-accuracy spot-check summary: NONE (all 10 requirements
+      PROVEN; findings=[]).'

@@ -39,7 +39,7 @@ By default, Nunc manages `M` only during compaction without changing the model's
 | --- | --- |
 | Node | Stable `>=22.19.0` (`.node-version`: `26` for live checks) |
 | npm | Stable `>=11.5.1` |
-| Pi / `@earendil-works/pi-ai` / `@earendil-works/pi-tui` | Runtime: stable `^1.0.3`; devDependencies pinned to `1.4.0` |
+| Pi / `@earendil-works/pi-ai` / `@earendil-works/pi-tui` | Runtime & peerDependencies: `^1.7.0`; devDependencies pinned to `1.7.0` |
 
 Runtime constraints:
 
@@ -48,6 +48,20 @@ Runtime constraints:
 - Single custom compaction owner (do not run another compaction extension alongside Nunc).
 
 ## Quick Start
+
+Install the published Pi package:
+
+```sh
+pi install npm:pi-nunc
+```
+
+Alternatively, add the versioned package to `~/.pi/agent/settings.json` (merge it into any existing `packages` list):
+
+```json
+{"packages": ["npm:pi-nunc@^0.4.0"]}
+```
+
+### From Source
 
 ```sh
 git clone https://github.com/tefx/pi-nunc.git

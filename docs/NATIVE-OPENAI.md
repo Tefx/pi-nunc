@@ -2,6 +2,8 @@
 
 Current relational-memory comparisons use `openai/gpt-6.1-sol`, API `openai-responses`, native **OpenAI (ChatGPT subscription)** OAuth, and explicit **medium** thinking on both main and maintenance requests. This follows the user's provider migration and subsequent medium-setting authorization. Historical `openai-codex`/`openai-codex-responses` observations and their minimal/low settings remain historical evidence; they are not same-configuration causal controls.
 
+The supported runtime is Pi `^1.7.0`, with the development lock at `1.7.0`.
+
 ## Native ownership and thinking
 
 Pi owns authentication resolution, normal OAuth refresh/storage and transport. Nunc reads the public synchronous `ModelRegistry.isUsingOAuth(model)` and provider `auth.oauth.isSubscription` metadata; it never reads, copies or logs a credential. A non-refreshing status check is available when authorized:
@@ -25,13 +27,13 @@ Provider `openai` supports both API keys and subscription OAuth. Provider/API id
 - API-key requests keep their existing priced-reservation behavior. A null USD ceiling disables a USD guarantee without disabling finite call/token/time limits.
 - Catalog reservation estimates remain separately recorded as `catalogReservationUsd`. The unchanged native model includes input/cache/output prices and any context-size pricing tiers; these do not establish actual subscription pricing.
 
-The native Sign in with ChatGPT serializer omits `max_output_tokens`, while the same static API-key model may serialize that field. Nunc keeps the existing planning headroom and records a null wire cap for the actual subscription route, authorizing the native full model output capability. It does not invent a cap, alter model metadata, change the engine's accounting algorithms or claim a hard per-request output ceiling.
+Native Sign in with ChatGPT may omit `max_output_tokens` through Pi's OpenAI Responses serializer even when the same static model supports API-key requests with a cap. Codex is distinct: Pi 1.7.0 can emit `max_output_tokens` when an output limit is supplied, unless `compat.supportsMaxOutputTokens` is false. Nunc observes the actual wire cap separately from the planning reserve; an observed absence is `null`, not zero and not a billing inference. Observations without a native output cap account for the full native output allowance. Nunc does not invent a wire cap or alter model metadata.
 
 ## Serialization and compatibility
 
 Native `openai-responses` sends system/developer messages and user messages in `input`, with separate `function_call` and `function_call_output` items. The observation code now checks this real native shape, current M, tool names/arguments/results and `call_id` correspondence. Missing payloads, opaque IDs, non-text results and unsupported tool encodings remain unknown. A changed result or saved M disproves preservation; a literal `No result provided` string is not independently treated as synthetic data.
 
-Legacy Codex keeps its subscription billing restriction and separate string `instructions` mapper. The mapper is deliberately not enabled for `openai-responses`, whose native system messages reside in `input`. Existing OpenAI API-key behavior, legacy transport, tool associations, persistence, cancellation, frozen cuts and current-M reserve remain intact. The change does not rename old fixtures or rewrite prior protocols/reports.
+Legacy Codex retains its subscription billing restriction and its native `instructions` representation; native `openai-responses` places system messages in `input`. Nunc no longer uses a provider-specific instructions mapper. On both routes it consumes the native `context` then `context_with_system` result. Cooperative main payload edits are checked for model/stream, media, output authorization, and positive net serialized growth against applicable input/output room. Non-output mutations prevent that request from establishing a usage receipt. See [capacity ownership](CAPACITY.md) for the separate planning and enforcement rules. Existing tool associations, persistence, cancellation, and maintenance freeze semantics remain intact.
 
 ## Execution boundary
 

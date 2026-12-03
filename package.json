@@ -1,6 +1,6 @@
 {
   "name": "pi-nunc",
-  "version": "0.3.7",
+  "version": "0.4.0",
   "description": "In-session rolling context and working memory extension for Pi.",
   "keywords": [
     "pi-package",
@@ -43,15 +43,16 @@
   },
   "scripts": {
     "check:engine": "node scripts/check.mjs engine",
+    "check:ci": "node scripts/check.mjs ci",
     "check": "node scripts/check.mjs all",
     "build": "node --input-type=module -e \"import { rmSync } from 'node:fs'; rmSync('dist', { recursive: true, force: true })\" && node node_modules/typescript/bin/tsc --project tsconfig.json && npm run bundle",
     "bundle": "node scripts/bundle.mjs",
     "prepack": "npm run build"
   },
   "peerDependencies": {
-    "@earendil-works/pi-ai": "*",
-    "@earendil-works/pi-coding-agent": "*",
-    "@earendil-works/pi-tui": "*"
+    "@earendil-works/pi-ai": "^1.7.0",
+    "@earendil-works/pi-coding-agent": "^1.7.0",
+    "@earendil-works/pi-tui": "^1.7.0"
   },
   "devDependencies": {
     "@earendil-works/pi-ai": "1.7.0",
