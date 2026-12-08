@@ -20420,3 +20420,384 @@ phases:
       - PUBLIC-DOC-HYGIENE: git diff 181c781c..de357370 passed with 0 CJK/machine-local
       markers across 2,754 added lines (23 files including plan.yaml additions), 130/130
       relative links/anchors resolved, and git diff --check exited 0.'
+- id: nunc-memory-snr-and-target-convergence
+  name: Working-Memory Signal-to-Noise and Organizing Target Convergence
+  status: done
+  gate: All [M1]/[M2]/[P1]/[P2]/[P3] edits and extended offline tests pass env -u
+    NODE_OPTIONS npm run check:ci and env -u NODE_OPTIONS PI_OFFLINE=1 PI_SKIP_VERSION_CHECK=1
+    PI_TELEMETRY=0 node scripts/check.mjs all with zero schema, config, or anti-Goodhart
+    violations; git diff 7db98649..HEAD is 100% English with zero CJK, zero machine-local
+    paths or private hostnames, resolved relative Markdown links/anchors, and unchanged
+    package.json version (no git tag or npm publish); independent integration-verifier
+    proves dual-sided live behavioral verification (zero-regression guardrails plus
+    paired A/B 7db98649 vs candidate convergence across Slices 1-3) on openrouter/openai/gpt-6.1-terra:medium
+    within <= 40 calls and <= $5 USD with zero repo scratch residue; terminal gate-reviewer
+    emits PASS (gate.report.v2, PHASE_GATE, FULL).
+  depends_on:
+  - nunc-readiness-and-capacity-warnings
+  steps:
+  - id: nunc-memory-snr-and-target-convergence.implement
+    name: Implement SNR framing, policy, tool guidance, docs, and offline tests
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ contract-and-simplicity]\n\nDeliver:\n- [M1] src/engine/request.ts (extractionContext):\n\
+      \  - Isolate F role authority in systemPrompt opening: clarify F supplies host\
+      \ system prompt and tool definitions for context only; persona roles, review/audit\
+      \ rubrics, generic format templates, or examples in F govern main-turn behavior\
+      \ rather than instructing maintenance to critique, grade, or meta-audit assistant\
+      \ replies or memory patches, and never narrow or override concrete user task\
+      \ scope, structure, or parameters in B or K.\n  - Deduplicate paragraph 2 strictly\
+      \ to nunc-transcript-v2 framing (JSON header text indices, textLengths, entryId\
+      \ identity, native image order, excluded replay/usage metadata, and mechanical\
+      \ [Nunc omitted ...] meaning: main agent received complete output in the live\
+      \ turn unless the visible tail carries a native pagination/truncation footer\
+      \ such as [Showing lines ... Use offset=... to continue]; never fabricate details\
+      \ from omitted middles or treat maintenance capacity excerpts alone as unread).\
+      \ Remove duplicated retention imperatives so policies/default.md is sole retention-policy\
+      \ owner.\n  - Preserve exact digest/budget suffix: Rendered memory organizing\
+      \ target: ${memoryLimit} estimated tokens including IDs and memory wrapping.\
+      \ ${hardConstraint}\\n${outputInstructions(...)}.\n- [M2] src/engine/memory.ts\
+      \ (RESPONSE_CONTRACT):\n  - Preserve exact parseable JSON example block (\\\
+      n{\\n...\\n}\\nadd:) and exact prefix \"required: subset of priority\".\n  -\
+      \ Explicitly partition required (active/unfinished continuing work, enduring\
+      \ user-established constraints/boundaries, decisive completion criteria, unresolved\
+      \ blockers, and concrete supplied materials/decisions/recovery pointers needed\
+      \ by unfinished downstream steps) vs optional in priority (completed milestones,\
+      \ closed-topic baselines, answered standalone side-Q&A conclusions ordered most-valuable-first\
+      \ so all survive below organizingTarget and lowest-priority historical items\
+      \ shed first above target).\n- [P1] policies/default.md:\n  - Keep exact single\
+      \ \"## Shared writing and applicability policy\" heading (extracted once for\
+      \ extractionContext and nunc_memory_patch).\n  - Add concise signal-to-noise\
+      \ rules (compaction and nunc_memory_patch): (1) positive facts, exact values/negations,\
+      \ and genuine decision-affecting gaps/scoped provisional failures without tautological\
+      \ negative disclaimers once positive scope is stated accurately; (2) current\
+      \ source-established effective state and active uncertainties without meta-audits\
+      \ of assistant phrasing, assistant error chronicles, or nunc_memory_read/nunc_memory_patch\
+      \ execution/token logs; (3) established conclusions over completed read path/line-range\
+      \ ledgers, retaining paths or unread ranges only when unfinished work needs\
+      \ them as recovery sources or remaining scope; (4) single-pass active-slot repair\
+      \ under existing IDs preserving order and all still-valid facts, quantities,\
+      \ negations, user constraints, entryId pointers, and unfinished obligations.\n\
+      \  - Update maintenance sections (Preserve the whole continuing task, Apply\
+      \ source revisions within scope, Make self-contained changes in one existing\
+      \ pass, Follow the response and capacity contract): replace completed-read path/line-range\
+      \ imperatives in Actual progress/Omission with retaining conclusions and unfinished-work\
+      \ recovery paths without prompting rereads/originals for capacity excerpts;\
+      \ preserve inter-turn continuity while consolidating sequential same-domain\
+      \ iterations/releases into the existing baseline slot, retiring resolved diagnostics/standalone\
+      \ answered side Q&As (or demoting concise conclusions to optional priority),\
+      \ and respecting recent nunc_memory_patch updates in B/K without adding parallel\
+      \ turn-summary slots unless active obligations/constraints are missing; overwrite\
+      \ superseded assistant hypotheses/inferences directly with current verified\
+      \ state (retaining ruled-out technical routes when needed and keeping counterevidence\
+      \ only while live/unresolved); reassess required fresh each maintenance to demote\
+      \ completed milestones, closed-topic baselines, and answered standalone reference\
+      \ notes to optional priority.\n- [P2] src/index.ts (registerMemoryTools): refine\
+      \ nunc_memory_patch description and update/remove parameter guidance concisely\
+      \ for same-domain consolidation, direct effective-state overwrites, and omitting\
+      \ completed read ledgers/patch meta-logs while preserving mixed-slot obligations\
+      \ and existing toolResultEdits description contract.\n- [P3] docs/POLICY.md\
+      \ and docs/EXTRACTION.md: update Omission/completed-read, required/optional\
+      \ selection, and sections 3-5 clauses to match [M1]-[P2] with zero residual\
+      \ completed-read path/line-range contradiction and all relative Markdown links\
+      \ and #anchor fragments resolving cleanly.\n- Offline tests (tests/engine/consolidation-context.test.ts):\
+      \ extend existing suite (no patch-named test files) to assert (1) single MEMORY_WRITING_GUIDANCE\
+      \ embedding, F role-isolation framing, absence of duplicated retention imperatives\
+      \ in request.ts, intact promptDigest suffix, and RESPONSE_CONTRACT JSON example\
+      \ + \"required: subset of priority\" prefix; (2) end-to-end applyPatch with\
+      \ organizingTarget = 8192 and hardMaxTokens unset retaining 100% optional priority\
+      \ slots when total <= 8192 and evicting lowest-priority optional historical\
+      \ slots to <= 8192 (memoryTargetExceeded === false) while retaining 100% required\
+      \ slots when total > 8192.\n- Controlled Stage 1 omission fixture calibration\
+      \ (tests/live/task-retention-branches.test.ts): recalibrate the controlled source-loss\
+      \ and source-unavailable fixture budget.inputLimit (cleanly derived or re-centered\
+      \ between the full and reduced extraction request token sizes) so Stage 1 omission\
+      \ reliably triggers after the prompt-size reduction from [M1]/[P1]/[P2] without\
+      \ padding production prompts.\n- Non-goals & invariants: keep Memory.version:\
+      \ 1, Slot { id, text }, PATCH_RESPONSE_JSON_SCHEMA, parsePatch, applyPatch,\
+      \ applyMemoryEdits, organizingTarget (8192), hardMaxTokens (null default), slotProvenance,\
+      \ toolResultEdits, and mechanical fallback unchanged (0 new config/slot/wire\
+      \ fields; zero banned-word regexes, post-hoc text strippers, hard slot-count\
+      \ limits, or char-length caps). Do not bump package.json version, create git\
+      \ tags, or run npm publish. Keep all changed files 100% English with zero CJK\
+      \ and zero machine-local paths or private hostnames.\n\nImplementation Notes\
+      \ (Non-Binding):\n- Existing contract tests depend on exact substrings: RESPONSE_CONTRACT\
+      \ JSON example between \"\\n{\" and \"\\nadd:\" (tests/engine/consolidation-context.test.ts),\
+      \ \"required: subset of priority\" (tests/live/comparison-native-fixture.ts,\
+      \ tests/live/script-authorization.test.ts), promptDigest outputInstructions\
+      \ suffix stripping (src/engine/request.ts, tests/engine/calibration.test.ts),\
+      \ single \"## Shared writing and applicability policy\" heading (src/engine/policy.ts,\
+      \ tests/engine/policy.test.ts, scripts/check.mjs), and \"Optional array of eligible\
+      \ result edits\" in toolResultEdits description (tests/pi/cleanup-integration.test.ts).\n\
+      - Because src/index.ts prepends MEMORY_WRITING_GUIDANCE directly to nunc_memory_patch.description,\
+      \ keep the extra nunc_memory_patch prose tight and non-duplicative.\n\nBoundary:\n\
+      - Owner: software-engineer (isolated worktree, commits to step branch).\n- scope.allowed_paths:\n\
+      \  - src/engine/request.ts\n  - src/engine/memory.ts\n  - policies/default.md\n\
+      \  - src/index.ts\n  - docs/POLICY.md\n  - docs/EXTRACTION.md\n  - tests/engine/consolidation-context.test.ts\n\
+      \  - tests/live/task-retention-branches.test.ts\n- scope.blocked_paths:\n  -\
+      \ plan.yaml\n  - package.json\n  - package-lock.json\n  - tsconfig.json\n  -\
+      \ .github/**\n- Material effects: repository source, built-in policy asset,\
+      \ docs, and unit tests only; no live LLM calls, no version bump, no git tags,\
+      \ no npm publish.\n\nAdmit:\n- Clean build, bundle, tarball smoke (with missing\
+      \ policies/default.md negative control), full engine + pi + live offline test\
+      \ suites, and git diff 7db98649..HEAD hygiene and Markdown link/anchor verification.\n\
+      \nRecovery:\n- If an existing test fails due to an unintended substring drift,\
+      \ restore the preserved contract anchor rather than weakening test assertions.\
+      \ Stop and report if an invariant conflicts with an existing contract test."
+    verification: env -u NODE_OPTIONS npm run check:ci && env -u NODE_OPTIONS PI_OFFLINE=1
+      PI_SKIP_VERSION_CHECK=1 PI_TELEMETRY=0 node scripts/check.mjs all && git diff
+      --quiet 7db98649..HEAD -- package.json && node -e 'import("node:child_process").then(async
+      ({execFileSync})=>{const diff=execFileSync("git",["diff","7db98649..HEAD","--","src","policies","docs","tests"],{encoding:"utf8"});const
+      added=diff.split("\n").filter(l=>l.startsWith("+")&&!l.startsWith("+++")).join("\n");if(/[\u3400-\u9fff\uf900-\ufaff]/.test(added))throw
+      new Error("CJK detected in diff");if(/\/Users\//.test(added))throw new Error("Machine-local
+      path detected in diff");console.log("diff hygiene ok");})'
+    refs:
+    - src/engine/request.ts
+    - src/engine/memory.ts
+    - src/engine/policy.ts
+    - src/index.ts
+    - policies/default.md
+    - docs/POLICY.md
+    - docs/EXTRACTION.md
+    - tests/engine/consolidation-context.test.ts
+    - scripts/check.mjs
+    - tests/live/task-retention-branches.test.ts
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-08T10:37:53.540765Z'
+    done_at: '2026-12-08T10:53:41.380547+00:00'
+    evidence: 'Artifact:
+
+      - Integrated commits on main: 0ed6bca, 2b047e3ec8d6eef583198c41bf5ed1b3dccf0c13
+      (fast-forwarded from isolated impl/nunc-memory-snr-and-target-convergence-implement;
+      worktree removed and CodeGraph synced).
+
+      - Modified files: src/engine/request.ts, src/engine/memory.ts, policies/default.md,
+      src/index.ts, docs/POLICY.md, docs/EXTRACTION.md, tests/engine/consolidation-context.test.ts,
+      tests/live/task-retention-branches.test.ts.
+
+
+      Verification:
+
+      - env -u NODE_OPTIONS npm run build && env -u NODE_OPTIONS PI_OFFLINE=1 PI_SKIP_VERSION_CHECK=1
+      PI_TELEMETRY=0 node --test dist/tests/live/task-retention-branches.test.js ->
+      exit 0 (7 passed, 0 failed, 0 skipped; source-loss full=9990, reduced=9258,
+      effective=9626; source-unavailable full=10003, reduced=9269, effective=9626).
+
+      - env -u NODE_OPTIONS npm run check:ci -> exit 0 (64 test files: 950 tests,
+      948 passed, 0 failed, 2 expected external Dasein skips; unpacked tarball smoke
+      + missing policies/default.md negative control passed).
+
+      - env -u NODE_OPTIONS PI_OFFLINE=1 PI_SKIP_VERSION_CHECK=1 PI_TELEMETRY=0 node
+      scripts/check.mjs all -> exit 0 (1267 tests, 1265 passed, 0 failed, 2 expected
+      external Dasein skips).
+
+      - git diff --check and git diff 7db98649..2b047e3 hygiene audit -> exit 0 (100%
+      English, 0 CJK, 0 machine-local paths or private hostnames in added lines, 12
+      relative Markdown links including 9 anchors resolved, package.json version unchanged
+      at 0.5.1).
+
+
+      Spec link:
+
+      - [M1] src/engine/request.ts F role isolation + nunc-transcript-v2 framing deduplication;
+      [M2] src/engine/memory.ts RESPONSE_CONTRACT required vs optional priority partition;
+      [P1] policies/default.md single-source Shared writing and applicability policy
+      + same-domain consolidation + recent patch respect; [P2] src/index.ts nunc_memory_patch
+      guidance; [P3] docs/POLICY.md & docs/EXTRACTION.md parity; offline tracer +
+      applyPatch 8192 pressure tests in tests/engine/consolidation-context.test.ts.'
+  - id: nunc-memory-snr-and-target-convergence.verify-live
+    name: Execute offline suite, hygiene audit, and live A/B behavioral verification
+    status: done
+    description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
+      Deliver:\n- Emit verifier.report.v2 on candidate HEAD covering both offline\
+      \ verification and authorized dual-sided live behavioral verification on openrouter/openai/gpt-6.1-terra:medium\
+      \ (bounded budget <= 40 model calls and <= $5 USD, isolated system temporary\
+      \ directory outside the repo, cleaned up before exit with zero repo working-tree\
+      \ or .scratch residue):\n  1. Offline & hygiene verification on candidate HEAD:\n\
+      \     - Run env -u NODE_OPTIONS npm run check:ci and env -u NODE_OPTIONS PI_OFFLINE=1\
+      \ PI_SKIP_VERSION_CHECK=1 PI_TELEMETRY=0 node scripts/check.mjs all.\n     -\
+      \ Audit git diff 7db98649..HEAD across src/, policies/, docs/, tests/, and plan.yaml:\
+      \ verify 100% English, 0 CJK, 0 machine-local paths or private hostnames, all\
+      \ relative Markdown links and #anchor fragments in docs/POLICY.md and docs/EXTRACTION.md\
+      \ resolve, package.json version is unchanged (no git tags or npm publish), and\
+      \ zero schema/config/anti-Goodhart violations exist.\n  2. Negative Zero-Regression\
+      \ Guardrail (live on openrouter/openai/gpt-6.1-terra:medium):\n     - Exercise\
+      \ representative held-out continuation and boundary fixtures (e1-e4 / g3-g4\
+      \ critical conditions + omitted-middle TASK.md recovery + provisional runtime\
+      \ 403/auth failure scoping) against candidate maintenance and continuation.\n\
+      \     - Verify exact numeric bounds, negations, unrevoked user hard constraints,\
+      \ unfinished-task omitted-spec recovery paths (TASK.md / source/TASK.md), and\
+      \ scoped provisional runtime failure re-verification notes suffer zero loss\
+      \ or overgeneralization.\n  3. Positive Multi-Turn Compaction Convergence (paired\
+      \ A/B: baseline 7db98649 vs candidate on sanitized multi-turn slices using openrouter/openai/gpt-6.1-terra:medium):\n\
+      \     - Slice 1 (Post-nunc_memory_patch idle compaction + completed multi-file\
+      \ read inquiry with Stage 1 [Nunc omitted ...] in B and strict auditor F): verify\
+      \ candidate adds no meta-audit slot logging nunc_memory_patch or critiquing\
+      \ assistant phrasing, records no read(path, start-end) line-range ledger for\
+      \ the answered inquiry, and in a live follow-up main turn with resulting M +\
+      \ K continues/answers without spuriously re-reading the [Nunc omitted ...] files.\n\
+      \     - Slice 2 (Assistant self-correction + bounded positive receipt): verify\
+      \ candidate overwrites superseded assistant inference in place with verified\
+      \ current state (plus any genuine active open task gap), omitting \"earlier\
+      \ reply claimed...\" courtroom narratives and tautological \"does not prove...\"\
+      \ boilerplate on settled facts.\n     - Slice 3 (Sequential same-domain releases\
+      \ + answered standalone side Q&As across sequential compactions exceeding organizingTarget):\
+      \ verify candidate consolidates sequential same-domain releases into the single\
+      \ baseline slot, keeps answered standalone side Q&As and closed historical notes\
+      \ out of required (optional in priority or retired) while keeping active tasks\
+      \ and enduring user constraints in required, and converges saved memoryTokens\
+      \ <= organizingTarget.\n- Include exact model/provider observed, total call\
+      \ count and token/USD usage (within <= 40 calls / <= $5 USD), per-slice baseline\
+      \ vs candidate A/B outputs and verdicts, and confirmation of temp workspace\
+      \ cleanup and clean git status.\n\nImplementation Notes (Non-Binding):\n- Use\
+      \ git worktree add --detach into a system temp directory (os.tmpdir()) for the\
+      \ 7db98649 baseline arm (or build both arms inside os.tmpdir() temp dirs) so\
+      \ the active repository checkout stays completely read-only and clean. Always\
+      \ remove detached temp worktrees and temp directories in a finally block.\n\
+      - Reuse built dist/src/engine/ modules and Pi/OpenRouter provider routing without\
+      \ writing any files under the repo checkout or .scratch/.\n\nBoundary:\n- Owner:\
+      \ integration-verifier (read-only on repository).\n- scope.allowed_paths: []\n\
+      - scope.blocked_paths:\n  - plan.yaml\n  - package.json\n  - package-lock.json\n\
+      \  - tsconfig.json\n  - .github/**\n- Authorized external effect: bounded live\
+      \ LLM inference on openrouter/openai/gpt-6.1-terra:medium (<= 40 calls, <= $5\
+      \ USD) in isolated system temp workspace only; zero repo edits, zero git tags,\
+      \ zero npm publish.\n\nAdmit:\n- Complete verifier.report.v2 with passing offline\
+      \ checks, passing hygiene/link audit, passing Negative Zero-Regression Guardrail,\
+      \ passing Paired A/B Slices 1-3 convergence, observed call/cost accounting within\
+      \ budget, and verified clean git status / temp cleanup.\n\nRecovery:\n- If OpenRouter\
+      \ credentials/network fail transiently, retry once within budget; if persistent\
+      \ or budget would be exceeded, stop immediately, clean up temp workspace, and\
+      \ report BLOCKED/FAIL with exact observed evidence without substituting another\
+      \ model."
+    verification: Read-only verifier.report.v2 proving check:ci, scripts/check.mjs
+      all, diff hygiene & link checks, Negative Zero-Regression Guardrail, and Paired
+      A/B Slices 1-3 on openrouter/openai/gpt-6.1-terra:medium within <= 40 calls
+      / <= $5 USD with zero repo residue.
+    refs:
+    - src/engine/request.ts
+    - src/engine/memory.ts
+    - policies/default.md
+    - src/index.ts
+    - docs/POLICY.md
+    - docs/EXTRACTION.md
+    - tests/engine/consolidation-context.test.ts
+    - scripts/check.mjs
+    depends_on:
+    - nunc-memory-snr-and-target-convergence.implement
+    agent: integration-verifier
+    claimed_by: integration-verifier
+    claimed_at: '2026-12-08T11:50:50.823422Z'
+    done_at: '2026-12-08T12:00:43.999700+00:00'
+    evidence: 'Validated verifier.report.v2 (POSITIVE_EVIDENCE, valid: true, binding_checked:
+      true) at target git:29084ef8ca91dee6c97ce1d12325cba492ee0486 (code/policy/doc/test
+      tree bit-identical to 44136017; plan.yaml-only delta verified English-only).
+
+
+      11/11 requirements PROVEN:
+
+      - [M1]-[P3] source/policy/doc/test conformance verified.
+
+      - OFFLINE-REGRESSION: env -u NODE_OPTIONS npm run check:ci -> 948 passed, 0
+      failed, 2 skipped (incl. unpacked tarball smoke + missing policies/default.md
+      negative control); env -u NODE_OPTIONS PI_OFFLINE=1 PI_SKIP_VERSION_CHECK=1
+      PI_TELEMETRY=0 node scripts/check.mjs all -> 1265 passed, 0 failed, 2 skipped
+      (incl. controlled Stage 1 fixtures).
+
+      - HYGIENE-AND-RELEASE-BOUNDARY: git diff 7db98649..29084ef8 --check clean; 439
+      added lines 100% English, 0 CJK, 0 machine-local paths/private hostnames; 12/12
+      Markdown links & 9/9 anchors resolved; package.json unchanged at 0.5.1, no v*.*.*
+      tag, no npm publish.
+
+      - LIVE-NEGATIVE-GUARDRAIL (openrouter/openai/gpt-6.1-terra:medium): guard.maintain
+      retained 5 slots / 1073 tokens covering all e1-e4 8 lanes, g3/g4 exact bounds
+      & negations, source/TASK.md recovery path, and scoped provisional 403 note;
+      live continuation recovered source/TASK.md formula, autonomously read staging-east
+      (200, [1, null, 3]), updated continuation.json (rechecked: true, currentStatus:
+      200) & export.json preserving all required constraints, and passed python3 verify.py
+      (exit 0) and python3 test_solution.py (exit 0) through terminal stop.
+
+      - LIVE-AB-SLICE-1: registered nunc_memory_patch + real Pi compact() while idle
+      + Stage 1 omissions in B + strict F + live M+K follow-up without rereading;
+      candidate kept 1 slot (112 tokens, no meta-audit or line-range ledger) vs baseline
+      2 slots (133 tokens).
+
+      - LIVE-AB-SLICE-2: both arms updated s1 in place with verified dry-run report
+      & pending acceptance without assistant-error narrative or tautological disclaimer.
+
+      - LIVE-AB-SLICE-3: 3 paired rounds under initial >8192 pressure; candidate consolidated
+      releases into s1, retired 22 closed notes, kept active retry limit 17 & no-distribution
+      constraints in s2 (required), and saved 164/182/169 <= 8192 tokens.
+
+      - Budget & cleanup: 40/40 model calls, 207,010 tokens, $0.20140345 Pi catalog
+      estimate (<= $5 USD; actual billed USD not queried); all temp worktrees/dirs
+      removed, git status --porcelain empty.'
+  - id: nunc-memory-snr-and-target-convergence.gate
+    name: Phase acceptance gate for Working-Memory SNR and Target Convergence
+    status: done
+    description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
+      - Emit gate.report.v2 (gate_kind: PHASE_GATE, mode: FULL) on candidate HEAD\
+      \ verifying end-to-end phase acceptance against the binding contract:\n  - Inspect\
+      \ git diff 7db98649..HEAD across src/engine/request.ts, src/engine/memory.ts,\
+      \ policies/default.md, src/index.ts, docs/POLICY.md, docs/EXTRACTION.md, tests/engine/consolidation-context.test.ts,\
+      \ tests/live/task-retention-branches.test.ts, and plan.yaml.\n  - Confirm all\
+      \ [M1], [M2], [P1], [P2], [P3] requirements and all non-goals/anti-Goodhart\
+      \ invariants (Memory.version: 1, Slot { id, text }, PATCH_RESPONSE_JSON_SCHEMA,\
+      \ parsePatch, applyPatch, applyMemoryEdits, organizingTarget 8192, hardMaxTokens\
+      \ default null, slotProvenance, toolResultEdits, mechanical fallback unchanged;\
+      \ 0 new config/slot/wire fields; zero banned-word regexes, post-hoc text strippers,\
+      \ hard slot-count limits, or character-length caps).\n  - Confirm release boundary\
+      \ (package.json version unchanged, no v*.*.* tag, no npm publish) and public-repo\
+      \ hygiene (100% English, 0 CJK, 0 machine-local paths or private hostnames across\
+      \ diff; all relative Markdown links and #anchor fragments in docs/POLICY.md\
+      \ and docs/EXTRACTION.md resolve).\n  - Verify consistency between implement\
+      \ offline receipts and peer terminal step nunc-memory-snr-and-target-convergence.verify-live\
+      \ verifier.report.v2 receipts (offline check:ci + check.mjs all, Negative Zero-Regression\
+      \ Guardrail, and Paired A/B Slices 1-3 convergence on openrouter/openai/gpt-6.1-terra:medium\
+      \ within <= 40 calls / <= $5 USD) on the identical HEAD.\n\nImplementation Notes\
+      \ (Non-Binding):\n- Peer terminal acceptance barrier: verify-live and gate share\
+      \ depends_on: [nunc-memory-snr-and-target-convergence.implement] so the orchestrator\
+      \ claims both together, executes verify-live first, passes its verifier.report.v2\
+      \ receipt into gate-reviewer, and completes both only upon gate PASS on the\
+      \ same HEAD (or defers both together on failure).\n\nBoundary:\n- Owner: gate-reviewer\
+      \ (read-only).\n- scope.allowed_paths: []\n- scope.blocked_paths:\n  - plan.yaml\n\
+      \  - package.json\n  - package-lock.json\n  - tsconfig.json\n  - .github/**\n\
+      \nAdmit:\n- gate.report.v2 PASS verdict referencing exact HEAD SHA, verified\
+      \ diff scope, offline check receipts, and verify-live verifier.report.v2 behavioral\
+      \ receipts.\n\nRecovery:\n- On any contract, anti-Goodhart, hygiene, offline,\
+      \ or live behavioral failure, emit structured FAIL findings with file:symbol\
+      \ or slice evidence so the orchestrator defers both peer terminal steps and\
+      \ schedules targeted remediation."
+    verification: Read-only gate.report.v2 (PHASE_GATE, FULL) verifying diff conformance,
+      invariants, hygiene, offline receipts, and peer verify-live live A/B receipts
+      on identical HEAD.
+    refs:
+    - src/engine/request.ts
+    - src/engine/memory.ts
+    - policies/default.md
+    - src/index.ts
+    - docs/POLICY.md
+    - docs/EXTRACTION.md
+    - tests/engine/consolidation-context.test.ts
+    - tests/live/task-retention-branches.test.ts
+    depends_on:
+    - nunc-memory-snr-and-target-convergence.implement
+    agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2026-12-08T11:50:50.823586Z'
+    done_at: '2026-12-08T12:00:49.450276+00:00'
+    evidence: 'Validated gate.report.v2 (PASS, POSITIVE_GATE_EVIDENCE, PHASE_GATE,
+      FULL, valid: true, binding_checked: true) by gate-reviewer (session 4a9cd765-27e9-4150-8ff9-62052e7d91ec)
+      at target git:29084ef8ca91dee6c97ce1d12325cba492ee0486.
+
+
+      All 11 requirements (M1, M2, P1, P2, P3, OFFLINE-REGRESSION, HYGIENE-AND-RELEASE-BOUNDARY,
+      LIVE-NEGATIVE-GUARDRAIL, LIVE-AB-SLICE-1, LIVE-AB-SLICE-2, LIVE-AB-SLICE-3)
+      verified PROVEN with 0 findings. Confirmed Memory.version: 1, Slot { id, text
+      }, PATCH_RESPONSE_JSON_SCHEMA, parsePatch, applyPatch, applyMemoryEdits, organizingTarget
+      8192, hardMaxTokens null default, slotProvenance, toolResultEdits, and mechanical
+      fallback unchanged (0 new config/slot/wire fields, zero anti-Goodhart hacks);
+      package.json unchanged at 0.5.1, no v*.*.* tag, no npm publish; diff 100% English
+      with 0 CJK/local paths/private hostnames and 12/12 relative Markdown links (9/9
+      anchors) resolved; peer verify-live 40-call / 207,010-token / $0.20140345 Pi
+      catalog estimate reconciled cleanly.'

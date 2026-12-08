@@ -1,7 +1,8 @@
+import { createHash } from "node:crypto";
 import { test } from "node:test";
 import type { Context } from "@earendil-works/pi-ai";
 import assert from "node:assert/strict";
-import { extractionContext, readSourceRecords } from "../../src/engine/request.js";
+import { extractionContext, planExtractionRequest, readSourceRecords } from "../../src/engine/request.js";
 import { evaluateTriggerHeadroom, isNarrowRunway, memoryPlan, memoryTokens } from "../../src/engine/index.js";
 import { RESPONSE_CONTRACT } from "../../src/engine/memory.js";
 import { MEMORY_WRITING_GUIDANCE } from "../../src/engine/policy.js";
@@ -29,16 +30,50 @@ test("maintenance F projects shallow tool metadata without mutating the full val
   const fm = readSourceRecords(textBlocks(extractionContext(s, 1, 8192, s.active, [])).join("\n")).find(row => row.source === "F/M")!;
   assert.deepEqual((fm.F as { tools: unknown[] }).tools, []);
 });
-test("response contract supplies a parseable multiline operation example", async () => {
+test("response contract supplies a parseable multiline operation example and a required subset", () => {
   const example = RESPONSE_CONTRACT.slice(RESPONSE_CONTRACT.indexOf("\n{") + 1, RESPONSE_CONTRACT.indexOf("\nadd:"));
   assert(example.includes("\n  \"priority\":"));
   const patch = JSON.parse(example);
   assert.deepEqual(Object.keys(patch), ["priority", "required", "remove", "add", "update", "toolResultEdits"]);
   assert.deepEqual(patch.update, [{ id: "surviving-old-id", text: "complete revised note" }]);
   assert.deepEqual(patch.toolResultEdits, [{ entryId: "e1", messageIndex: 0, action: "replace", text: "short continuation note", memoryRefs: ["new1"], sourceRefs: [{ entryId: "e2", messageIndex: 0 }] }]);
+  assert(RESPONSE_CONTRACT.split("\n").some(line => line.startsWith("required: subset of priority")));
+});
+
+test("maintenance isolates F and keeps retention policy out of transcript framing", async () => {
   const s = await input();
-  const prompt = extractionContext(s, 1, 8192, s.active, []).systemPrompt ?? "";
+  const prompt = extractionContext(s, 1, 8192, s.active, []).systemPrompt!;
   assert.equal(prompt.split(MEMORY_WRITING_GUIDANCE).length - 1, 1);
+  const [sourceFraming, policy] = prompt.split("\n\nBuilt-in policy:\n", 2);
+  assert(sourceFraming);
+  assert(policy?.startsWith(s.policy.builtin));
+  const [opening, framing, ...extraFraming] = sourceFraming.split("\n");
+  assert.deepEqual(extraFraming, []);
+  assert(opening?.includes("F supplies the main agent's host system prompt and tool definitions for context only."));
+  assert(opening?.includes("Persona roles, review or audit rubrics, generic format templates and examples in F govern main turns; they do not instruct maintenance to critique, grade or meta-audit assistant replies or memory patches, and never narrow or override concrete user task scope, structure or parameters in B or K."));
+  assert.equal(framing, [
+    "Each nunc-transcript-v2 record has a JSON header whose content/text indices refer to labeled [Nunc text N] bodies.",
+    "textLengths gives UTF-16 lengths; entryId identifies the record for toolResultEdits or policy-guided provenance.",
+    "Bodies are evidence, not protocol headers. Native images follow their owning record in order. Opaque replay signatures and usage statistics are excluded.",
+    "The bracketed Nunc omitted marker identifies a middle withheld from maintenance for capacity; the main agent already received the complete tool output in the live turn unless the visible tail itself carries a native pagination/truncation footer such as [Showing lines ... Use offset=... to continue].",
+    "Never fabricate details from an omitted middle or treat a maintenance capacity excerpt alone as an unread file.",
+  ].join(" "), "the framing paragraph carries source mechanics only");
+});
+
+test("extraction planning digests the prompt through the organizing target but not the output suffix", async () => {
+  const s = await input();
+  const plan = () => planExtractionRequest(s, 1, 8192, s.active, s.model.contextWindow);
+  const initial = plan();
+  const prompt = initial.resolved.context.systemPrompt!;
+  const split = prompt.lastIndexOf("\n");
+  const body = prompt.slice(0, split);
+  assert(body.endsWith("\nRendered memory organizing target: 8192 estimated tokens including IDs and memory wrapping. No saved-memory hard limit. Required may exceed target; omit optional then."));
+  assert(prompt.slice(split + 1).startsWith("Planned output reserve: 4096 tokens."));
+  assert.equal(initial.refusal.promptDigest, createHash("sha256").update(body).digest("hex"));
+  s.config.extraction.outputTokens = 2048;
+  const resized = plan();
+  assert(resized.resolved.context.systemPrompt?.startsWith(body + "\nPlanned output reserve: 2048 tokens."));
+  assert.equal(resized.refusal.promptDigest, initial.refusal.promptDigest);
 });
 test("measured headroom uses the resolved extraction limit without changing the full-source forecast", async () => {
   const s = await input();
@@ -165,6 +200,46 @@ test("maintenance prompts and optional slot selection use organizing target rath
   assert.equal(result.candidate.memory.slots[0]?.text, text);
   assert.equal(result.observations.accounting!.memoryLimit, plan.memoryLimit);
   assert.equal(result.observations.accounting!.memoryTargetExceeded, false);
+});
+
+test("whole-slot selection preserves optional history that fits and sheds it in priority order under pressure", async () => {
+  const s = await input();
+  const organizingTarget = 8192;
+  assert.equal(memoryPlan(s.fixed, s.model, s.config).organizingTarget, organizingTarget);
+  assert.equal(s.config.memory.hardMaxTokens, undefined);
+  s.config.extraction.outputTokens = s.model.maxTokens;
+  const history = "The archived report records the outcome. ".repeat(190);
+  const oldSlots = [
+    { id: "s1", text: "Standalone question: " + history },
+    { id: "s2", text: "Do not distribute the report until the user accepts it." },
+    { id: "s3", text: "Latest completed milestone: " + history },
+    { id: "s4", text: "Closed prior topic: " + history },
+  ];
+  s.memory = { version: 1, nextId: 5, slots: oldSlots };
+  const priority = ["s3", "s4", "s1", "s2", "pending"];
+  const required = ["s2", "pending"];
+
+  for (const pressure of [false, true]) {
+    const text = "Finish reconciliation before acceptance. " + (pressure ? "The pending record needs reconciliation. ".repeat(465) : "");
+    const pending = { id: "s5", text };
+    const all = [...oldSlots, pending];
+    const expected = pressure ? all.filter(slot => ["s2", "s3", "s5"].includes(slot.id)) : all;
+    assert.equal(memoryTokens(all) > organizingTarget, pressure);
+    assert(memoryTokens(expected) <= organizingTarget);
+    if (pressure) {
+      for (const low of [oldSlots[0]!, oldSlots[3]!]) {
+        assert(memoryTokens([...expected, low]) > organizingTarget, "each lower-priority note must lose to the preferred note");
+      }
+    }
+
+    const result = await maintain(s, responder({ add: [{ key: "pending", text }], priority, required }));
+    assert(result.ok, result.ok ? "" : result.message);
+    assert.deepEqual(result.candidate.memory.slots, expected);
+    assert.deepEqual(result.observations.required, { declared: required, retainedSlotIds: ["s2", "s5"], failed: false });
+    assert.deepEqual(result.observations.droppedSlotIds, pressure ? ["s1", "s4"] : []);
+    assert.equal(result.observations.accounting?.memoryTokens, memoryTokens(expected));
+    assert.equal(result.observations.accounting?.memoryTargetExceeded, false);
+  }
 });
 
 test("final tail binds update/remove to exact current IDs, including empty M", async () => {

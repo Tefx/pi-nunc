@@ -282,7 +282,7 @@ export default function nunc(pi: ExtensionAPI): void {
       pi.registerTool({
         name: "nunc_memory_patch",
         label: "Patch Memory",
-        description: MEMORY_WRITING_GUIDANCE + "\nWhen manual growth exceeds budget, use update/remove to consolidate or remove old process records with no continuing use; keep normal word spaces, never strip spaces to fit. Atomically revise session-local working memory with a revision from nunc_memory_read. Use expectedRevision from nunc_memory_read and atomic add/update/remove operations. Successful patches, including no-ops, return slotProvenance when available. Manual growth is limited by the reported budget even though maintenance may retain required over target. On conflict reread and reconcile; never replay an unconfirmed save automatically. Memory changes may rebuild cache later; do not delay necessary corrections for that reason. Nunc owns placement; no delete/reinsert is needed to move memory.",
+        description: MEMORY_WRITING_GUIDANCE + "\nRevise session-local working memory atomically with add/update/remove and expectedRevision from nunc_memory_read. Consolidate completed same-domain iterations into the existing baseline. Manual growth is limited by the reported budget even though maintenance may retain required over target; condense or remove obsolete process when needed. Successful patches, including no-ops, return slotProvenance when available. On conflict reread and reconcile; never replay an unconfirmed save automatically. Memory changes may rebuild cache later; do not delay necessary corrections for that reason. Nunc owns placement; no delete/reinsert is needed to move memory.",
         parameters: {
           type: "object",
           properties: {
@@ -309,12 +309,12 @@ export default function nunc(pi: ExtensionAPI): void {
                 },
                 required: ["id", "text"],
               },
-              description: "Items to update. Replaces the full slot body, preserving ID and position. Inspect all existing content; retain still-valid goals, qualifiers, completion conditions, necessary relationships and unfinished work when replacing or merging mixed notes. Keep notes self-contained; partial progress does not retire remaining obligations.",
+              description: "Replace complete bodies in place, preserving IDs and order. Overwrite corrected inferences with the effective state; leave completed read ledgers and patch logs out. Inspect mixed slots fully and preserve valid goals, qualifiers, completion criteria, relationships and unfinished obligations.",
             },
             remove: {
               type: "array",
               items: { type: "string", description: "ID of existing slot to remove" },
-              description: "Slot IDs to remove from current working memory; historical session entries remain. Remove obsolete or superseded notes only after preserving their still-valid parts elsewhere. Finished or cancelled task items and mutually referencing groups may retire when they no longer affect other work; preserve minimal self-contained results if needed by ongoing work. Deleting a note does not cancel a requirement; the tool does not detect semantic loss.",
+              description: "Remove obsolete or superseded slots from current M, not history, after preserving valid obligations and qualifiers elsewhere. Retire finished or cancelled groups with no continuing use; keep minimal self-contained results needed elsewhere. Deleting a note does not cancel a requirement; the tool does not detect semantic loss.",
             },
             // The host validates tool arguments before execute. Keep the optional
             // cleanup payload unconstrained there so malformed cleanup never blocks
