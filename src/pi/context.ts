@@ -187,6 +187,7 @@ export interface LastMaintenanceContext extends ExtractionContext {
   extractionBudget?: ExtractionBudgetView;
   fallback?: MechanicalFallbackInfo;
   target?: MaintenanceResult["observations"]["target"];
+  retention?: Observations["retention"];
   scope: "last-maintenance";
   observedAt: number;
   sessionId: string;
@@ -206,8 +207,8 @@ export interface LastMaintenanceContext extends ExtractionContext {
     system: { text: string; tokens: number };
     tools: ToolsLayer;
   };
-  cut?: { firstKeptEntryId: string; retiredEntryIds: string[]; keptEntryIds: string[] };
-  candidate?: { memory: Memory; firstKeptEntryId: string; cleanup?: MaintenanceCleanup };
+  cut?: { firstKeptEntryId: string | null; retiredEntryIds: string[]; keptEntryIds: string[] };
+  candidate?: { memory: Memory; firstKeptEntryId: string | null; cleanup?: MaintenanceCleanup };
   after?: { memory: Memory; keptEntryIds: string[] };
   accounting?: Accounting;
   code?: string;
@@ -225,6 +226,7 @@ export interface MaintenanceStart {
   /** Frozen selection for this attempt, not the current settings. */
   extraction?: ExtractionContextSelection;
   target?: Observations["target"];
+  retention?: Observations["retention"];
   /** Before asynchronous preparation when supplied by the lifecycle owner. */
   entry?: Pick<CurrentContext, "sessionId" | "leafId">;
 }
@@ -403,6 +405,7 @@ export function createContextSurface(options: {
       const current = state.lastMaintenance;
       if (!current || current.native !== "pending") return;
       try {
+        if (result.observations.retention !== undefined) current.retention = result.observations.retention;
         if (result.observations.accounting) current.accounting = structuredClone(result.observations.accounting);
         if (result.observations.target) current.target = structuredClone(result.observations.target);
         if (result.observations.stopReason !== undefined) current.stopReason = result.observations.stopReason;
@@ -444,7 +447,7 @@ export function createContextSurface(options: {
           if (checkpoint) {
             current.compactionEntryId = checkpoint;
             state.lastCommittedMaintenance = { sessionId: current.sessionId, compactionEntryId: checkpoint,
-              keys: attempt.keys, accounting: current.accounting, target: current.target };
+              keys: attempt.keys, accounting: current.accounting, target: current.target, retention: current.retention };
           }
         }
       }
@@ -525,6 +528,7 @@ function maintenanceStart(input: MaintenanceStart, execution: ExtractionDescript
     ...execution.context,
     ...(execution.budget ? { extractionBudget: execution.budget } : {}),
     ...(input.target ? { target: structuredClone(input.target) } : {}),
+    ...(input.retention === undefined ? {} : { retention: input.retention }),
     before: {
       memory: structuredClone(memory),
       ...(slotProvenance ? { slotProvenance: structuredClone(slotProvenance) } : {}),
@@ -643,6 +647,7 @@ interface CommittedMaintenance {
   keys: ReadinessBindings;
   accounting: Accounting;
   target: Observations["target"];
+  retention: Observations["retention"];
 }
 
 function confirmedCheckpoint(manager: ExtensionContext["sessionManager"], preLeaf: string | null): string | undefined {
@@ -714,7 +719,7 @@ function contextHealth(ctx: ExtensionContext, memory: ContextHealthMemory | unde
   const checkpoint = committed?.sessionId === sessionId && committed.compactionEntryId === memory?.contextLayout.latestCompactionId
     ? committed : undefined;
   const staticDeficit = staticTriggerDeficit(keys.effectiveTrigger, config, extraction);
-  const measured = checkpoint && keys.headroom !== undefined && keys.headroom === checkpoint.keys.headroom
+  const measured = checkpoint && checkpoint.retention !== "none" && keys.headroom !== undefined && keys.headroom === checkpoint.keys.headroom
     ? triggerDeficit(checkpoint.accounting) : undefined;
   const deficit = measured ?? staticDeficit;
   const headroomAdvisory: ContextHealth["headroomAdvisory"] = deficit && { ...deficit, source: measured ? "measured" : "static",
@@ -771,9 +776,8 @@ function captureSentCut(current: LastMaintenanceContext | undefined, context: Co
     const records = texts.flatMap(text => readSourceRecords(text));
     const retiredEntryIds = records.filter(record => record.region === "B").map(record => String(record.entryId));
     const keptEntryIds = records.filter(record => record.region === "K").map(record => String(record.entryId));
-    const firstKeptEntryId = keptEntryIds[0];
-    if (!firstKeptEntryId || retiredEntryIds.length === 0) return;
-    current.cut = { firstKeptEntryId, retiredEntryIds, keptEntryIds };
+    if (retiredEntryIds.length === 0) return;
+    current.cut = { firstKeptEntryId: keptEntryIds[0] ?? null, retiredEntryIds, keptEntryIds };
   } catch { /* Leave cut unknown rather than invent a partition. */ }
 }
 

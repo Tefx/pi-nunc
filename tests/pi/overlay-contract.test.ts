@@ -843,9 +843,11 @@ test("context Budget, Last maintenance accounting, Diagnostics, and warning summ
   assert.match(maint, /Last-maintenance input plan: 40,000/);
   assert.doesNotMatch(maint, /Last-maintenance input plan: 11,111/);
   assert.doesNotMatch(maint, /Maintenance input plan: 11,111/);
-  assert.match(maint, /Normal-trigger headroom: insufficient; suggest reserveTokens ≥ 20,000/);
+  assert.match(maint, /B 1 · K 1 · firstKept keep1/);
   overlay.handleInput("\x1b[6~");
-  assert.match(clean(overlay.render(90)), /Over-plan records: input yes \/ output no/);
+  const moreAccounting = clean(overlay.render(90));
+  assert.match(moreAccounting, /Normal-trigger headroom: insufficient; suggest reserveTokens ≥ 20,000/);
+  assert.match(moreAccounting, /Over-plan records: input yes \/ output no/);
   assert.match(maint, /Native save: saved/);
   overlay.handleInput("\x1b[B");
   const diagRoot = clean(overlay.render(90));

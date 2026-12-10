@@ -2,7 +2,7 @@ import { performance } from "node:perf_hooks";
 import { hasRawSamplingParams, maintenanceThinkingOptions, maintenanceWireOutputCap, rateLimited, retryMaintenanceComplete } from "./pi-model.js";
 import { isContextOverflow, type AssistantMessage } from "@earendil-works/pi-ai";
 import { effectiveExtractionSource, extractionExecution } from "./calibration.js";
-import type { ActiveEntry, Complete, MaintenanceCandidate, MaintenanceInput, MaintenanceResult, Observations, RequiredObservation, ToolResultDecision } from "./types.js";
+import type { ActiveEntry, Complete, MaintenanceInput, MaintenanceResult, Observations, RequiredObservation, RollingMaintenanceCandidate, ToolResultDecision } from "./types.js";
 import { applyPatch, renderMemory } from "./memory.js";
 import { decideToolResultCleanup, applyToolResultCleanup, disabledToolResultCleanup, projectCleanedMessage, retainedToolResultCleanup } from "./cleanup.js";
 import { mainAdmissionLimit, chooseCut, evaluateTriggerHeadroom, hardMemoryLimit, hasNativeImage, historyPlanningEstimate, mainPlanningEstimate, memoryPlan, memoryTokens, messagePlanningEstimate, observeUsage, unknownUsage } from "./accounting.js";
@@ -69,10 +69,13 @@ function targetCuts(active: readonly ActiveEntry[], cuts: readonly number[], pri
 export async function maintain(frozen: MaintenanceInput, complete: Complete): Promise<MaintenanceResult> {
   const start = performance.now();
   const signal = frozen.signal;
-  let fallbackCandidate: MaintenanceCandidate | undefined;
-  const observations: Observations = { requests: 0, elapsedMs: 0, usage: unknownUsage(), accounting: null, omissions: [], droppedSlotIds: [] };
+  const retainNone = frozen.retention === "none";
+  let fallbackCandidate: RollingMaintenanceCandidate | undefined;
+  const observations: Observations = { retention: retainNone ? "none" : "rolling", requests: 0, elapsedMs: 0, usage: unknownUsage(), accounting: null, omissions: [], droppedSlotIds: [] };
   try {
     cancelled(signal);
+    requireThat(frozen.retention === undefined || frozen.retention === "rolling" || retainNone, "CONFIG", "Invalid maintenance retention mode");
+    requireThat(!retainNone || frozen.target === undefined, "CONFIG", "Retain-none maintenance cannot be combined with targeted compaction");
     validateConfig(frozen.config);
     const execution = extractionExecution(frozen);
     const { model: extractionModel, budget: extractionBudget } = execution;
@@ -91,7 +94,7 @@ export async function maintain(frozen: MaintenanceInput, complete: Complete): Pr
     let cuts = legalCuts(frozen.active);
     const activeIds = new Set(frozen.active.map(entry => entry.entryId));
     const eligibleKept = eligibleIds(frozen.eligibleKeptEntryIds, activeIds, "retained-boundary");
-    if (eligibleKept) cuts = cuts.filter(cut => eligibleKept.has(frozen.active[cut]!.entryId));
+    if (!retainNone && eligibleKept) cuts = cuts.filter(cut => eligibleKept.has(frozen.active[cut]!.entryId));
     eligibleIds(frozen.eligibleUsageEntryIds, activeIds, "usage-anchor");
     const config = frozen.config;
     const disabled = config.toolResultCleanup === false;
@@ -101,7 +104,7 @@ export async function maintain(frozen: MaintenanceInput, complete: Complete): Pr
       "UNSUPPORTED_INPUT", "Extraction model does not accept native images; refusing silent removal");
     const fullSource = effectiveExtractionSource(frozen);
     const mainPlan = memoryPlan(frozen.fixed, frozen.model, config, frozen.memory.slots,
-      historyPlanningEstimate(fullSource, frozen.model, config.imageTokens).tokens, execution);
+      retainNone ? 0 : historyPlanningEstimate(fullSource, frozen.model, config.imageTokens).tokens, execution);
     const target = frozen.target;
     if (target) {
       requireThat(record(target) && record(target.model) && nonempty(target.model.id) && nonempty(target.model.provider) &&
@@ -114,7 +117,8 @@ export async function maintain(frozen: MaintenanceInput, complete: Complete): Pr
     const retentionPlan = target ? memoryPlan(frozen.fixed, planningModel, planningConfig, frozen.memory.slots,
       historyPlanningEstimate(fullSource, planningModel, planningConfig.imageTokens).tokens, execution) : mainPlan;
     const { mainInputLimit, extractionInputLimit, effectiveTrigger, fixedTokens } = mainPlan;
-    const { memoryLimit, memoryReserveTokens, organizingTarget, keepTarget } = retentionPlan;
+    const { memoryLimit, memoryReserveTokens, organizingTarget } = retentionPlan;
+    const keepTarget = retainNone ? 0 : retentionPlan.keepTarget;
     if (target) {
       observations.target = { provider: target.model.provider, modelId: target.model.id,
         inputLimit: mainAdmissionLimit(target.model, target.config.main), plannedInputLimit: retentionPlan.effectiveTrigger,
@@ -123,23 +127,24 @@ export async function maintain(frozen: MaintenanceInput, complete: Complete): Pr
       cuts = targetCuts(frozen.active, cuts, priorCleanup, target, retentionPlan.fixedTokens, retentionPlan.effectiveTrigger);
       requireThat(cuts.length > 0, "CAPACITY", "No legal retained suffix fits the target projection and growth reserve");
     }
-    const { cut } = chooseCut(frozen.active, cuts, retentionPlan.fixedTokens, memoryReserveTokens, keepTarget,
-      retentionPlan.effectiveTrigger, planningConfig, planningModel, priorCleanup);
+    const cut = retainNone ? frozen.active.length : chooseCut(frozen.active, cuts, retentionPlan.fixedTokens, memoryReserveTokens, keepTarget,
+      retentionPlan.effectiveTrigger, planningConfig, planningModel, priorCleanup).cut;
     const kept = frozen.active.slice(cut);
-    const survivingCleanup = retainedToolResultCleanup(kept, priorCleanup);
-    const parked = disabled && savedCleanup.length > 0 ? disabledToolResultCleanup(kept, savedCleanup) : {};
-    const cleanupBasis = { active: frozen.active, initialMemory: frozen.memory, retainedEntries: kept, priorCleanup: survivingCleanup,
-      extractionCleanup: priorCleanup, disabled, mechanicalWhenMemoryUnchanged: true };
+    const survivingCleanup = retainNone ? [] : retainedToolResultCleanup(kept, priorCleanup);
+    const parked = retainNone ? { persisted: [] } : disabled && savedCleanup.length > 0 ? disabledToolResultCleanup(kept, savedCleanup) : {};
+    // With no K, reuse the cleanup validator for unsolicited proposals without rescanning retiring bodies.
+    const cleanupBasis = { active: retainNone ? kept : frozen.active, initialMemory: frozen.memory, retainedEntries: kept, priorCleanup: survivingCleanup,
+      candidateScope: retainNone ? [] : frozen.cleanupCandidateScope, extractionCleanup: retainNone ? [] : priorCleanup, disabled, mechanicalWhenMemoryUnchanged: true };
     const finishCleanup = (result: ReturnType<typeof decideToolResultCleanup>) => ({
       ...result, applied: [...structuredClone(survivingCleanup), ...result.applied], ...structuredClone(parked),
     });
-    if (!target) {
+    if (!retainNone && !target) {
       fallbackCandidate = {
         memory: structuredClone(frozen.memory), summary: renderMemory(frozen.memory.slots),
         firstKeptEntryId: kept[0]!.entryId, kept: structuredClone(kept),
         retiredEntryIds: frozen.active.slice(0, cut).map(e => e.entryId),
         toolResultCleanup: finishCleanup(decideToolResultCleanup({
-          ...cleanupBasis, finalMemory: frozen.memory, candidateScope: frozen.cleanupCandidateScope,
+          ...cleanupBasis, finalMemory: frozen.memory,
         })),
       };
     }
@@ -156,7 +161,7 @@ export async function maintain(frozen: MaintenanceInput, complete: Complete): Pr
     // Sustainable-trigger advice must never veto an executable current request.
     const { normalExtractionAtTrigger, normalHeadroomSufficient, suggestedReserveTokens } = evaluateTriggerHeadroom(
       effectiveTrigger, fullExtractionTokens + triggerExtraUndercount - mainBeforeVisibleTokens, plan.extractionInputLimit,
-      { model: frozen.model, config, fixedTokens, currentMemoryTokens: memoryTokens(frozen.memory.slots, config.imageTokens) });
+      retainNone ? undefined : { model: frozen.model, config, fixedTokens, currentMemoryTokens: memoryTokens(frozen.memory.slots, config.imageTokens) });
     observations.accounting = {
       estimator: "pi-heuristic", outputReserveTokens: plan.outputTokens, outputCapTokens: plan.outputCapTokens,
       outputDesiredTokens: plan.outputDesiredTokens, outputLimitedBy: plan.outputLimitedBy,
@@ -229,7 +234,6 @@ export async function maintain(frozen: MaintenanceInput, complete: Complete): Pr
     observations.required = applied.required;
     const cleanupResult = finishCleanup(decideToolResultCleanup({
       ...cleanupBasis,
-      candidateScope: frozen.cleanupCandidateScope,
       semanticCandidateScope: extraction.semanticCandidateScope,
       finalMemory: applied.memory,
       keyToSlotMap: applied.keyToSlotMap,
@@ -262,7 +266,7 @@ export async function maintain(frozen: MaintenanceInput, complete: Complete): Pr
     cancelled(signal);
     observations.elapsedMs = performance.now() - start;
     return { ok: true, binding: { ...frozen.binding }, candidate: {
-      memory: applied.memory, summary: renderMemory(applied.memory.slots), firstKeptEntryId: kept[0]!.entryId,
+      memory: applied.memory, summary: renderMemory(applied.memory.slots), firstKeptEntryId: kept[0]?.entryId ?? null,
       kept: fallbackCandidate?.kept ?? structuredClone(kept), retiredEntryIds: frozen.active.slice(0, cut).map(e => e.entryId),
       toolResultCleanup: cleanupResult,
     }, observations };

@@ -1,6 +1,6 @@
 import type { ContextLayout, ContextMessage, ContextView, CurrentContext, LastMainContext, LastMaintenanceContext, ToolDefinitionView } from "../pi/context.js";
 import type { Slot, SlotProvenance } from "../engine/index.js";
-import { budgetLines, cleanupLines, EXTRACTION_SOURCE_LABELS, extractionLines, firstLine, lastMainLines, maintenanceLines, memoryIndexLine, memoryOccupancy, modelLabel, planningLines, thousands, type DiagnosticNote } from "./status.js";
+import { budgetLines, cleanupLines, EXTRACTION_SOURCE_LABELS, extractionLines, firstLine, lastMainLines, maintenanceCutLabel, maintenanceLines, memoryIndexLine, memoryOccupancy, modelLabel, planningLines, thousands, type DiagnosticNote } from "./status.js";
 
 export interface CtxNode {
   id: string;
@@ -119,7 +119,10 @@ function scopeDiagnostics(notes: readonly DiagnosticNote[], add: (node: CtxNode)
 
 function scopeLastMaintenance(last: LastMaintenanceContext | undefined, add: (node: CtxNode) => string): CtxNode {
   if (!last) return { id: "scope:last-maintenance", label: "Last maintenance", description: "none", preview: "No records", children: [] };
-  const summary = maintenanceSummary(last);
+  const summary = [...maintenanceLines(last),
+    `before M ${last.before.memory.slots.length} slots · ${last.before.messages.length} messages`,
+  ].join("\n");
+  const after = last.native === "saved" ? last.after : undefined;
   const children: string[] = [
     add({ id: "maint:summary", label: "Observation", preview: summary, children: [] }),
     add({
@@ -136,8 +139,7 @@ function scopeLastMaintenance(last: LastMaintenanceContext | undefined, add: (no
       label: "B/K · cut history",
       description: `B ${last.cut.retiredEntryIds.length} · K ${last.cut.keptEntryIds.length}`,
       preview: [
-        `firstKept ${last.cut.firstKeptEntryId}`,
-        `B (Retiring): ${last.cut.retiredEntryIds.length} items · K (Kept): ${last.cut.keptEntryIds.length} items`,
+        maintenanceCutLabel(last.cut),
         "The cut is determined at actual maintenance, not predicted in advance.",
       ].join("\n"),
       children: [
@@ -151,19 +153,19 @@ function scopeLastMaintenance(last: LastMaintenanceContext | undefined, add: (no
       id: "maint:candidate",
       label: "Candidate",
       description: `${last.candidate.memory.slots.length} slots`,
-      preview: `${last.fallback ? "Mechanical" : "Engine"} candidate @ ${last.candidate.firstKeptEntryId}\n${last.after ? "Native confirmation is recorded separately in After." : "Not a native save."}`,
+      preview: `${last.fallback ? "Mechanical" : "Engine"} candidate · ${maintenanceCutLabel(last.cut, last.candidate.firstKeptEntryId)}\n${after ? "Native confirmation is recorded separately in After." : "Not a native save."}`,
       children: slotChildren("maint:candidate", last.candidate.memory.slots, add),
     }));
   }
-  if (last.after) {
+  if (after) {
     children.push(add({
       id: "maint:after",
       label: "After",
-      description: `${last.after.memory.slots.length} slots`,
-      preview: `native saved · kept ${last.after.keptEntryIds.length}`,
+      description: `${after.memory.slots.length} slots`,
+      preview: `native saved · kept ${after.keptEntryIds.length}`,
       children: [
-        ...slotChildren("maint:after", last.after.memory.slots, add),
-        add({ id: "maint:after:kept", label: "kept ids", preview: last.after.keptEntryIds.join("\n") || "(none)", children: [] }),
+        ...slotChildren("maint:after", after.memory.slots, add),
+        add({ id: "maint:after:kept", label: "kept ids", preview: after.keptEntryIds.join("\n") || "(none)", children: [] }),
       ],
     }));
   }
@@ -317,15 +319,6 @@ function messageChildren(prefix: string, messages: readonly ContextMessage[], as
 }
 
 function lastMainSummary(last: LastMainContext): string { return lastMainLines(last).join("\n"); }
-
-function maintenanceSummary(last: LastMaintenanceContext): string {
-  const cut = last.cut ? `B ${last.cut.retiredEntryIds.length} · K ${last.cut.keptEntryIds.length} · firstKept ${last.cut.firstKeptEntryId}` : "B/K unknown (no extraction cut yet)";
-  return [
-    ...maintenanceLines(last),
-    cut,
-    `before M ${last.before.memory.slots.length} slots · ${last.before.messages.length} messages`,
-  ].join("\n");
-}
 
 function bars(current: CurrentContext): string {
   const layout = current.layout;

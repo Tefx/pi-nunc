@@ -1,12 +1,12 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { getCurrentSystemPrompt, getCurrentTools, type Api, type Model, type Tool } from "@earendil-works/pi-ai";
-import { convertToLlm, getAgentDir, sessionEntryToContextMessages, VERSION, type ExtensionAPI, type ExtensionContext, type SessionBeforeCompactEvent } from "@earendil-works/pi-coding-agent";
+import { convertToLlm, getAgentDir, sessionEntryToContextMessages, VERSION, type ExtensionAPI, type ExtensionCommandContext, type ExtensionContext, type SessionBeforeCompactEvent, type SessionBeforeCompactResult } from "@earendil-works/pi-coding-agent";
 import type { FixedContext, MaintenanceInput, MaintenanceResult, MechanicalFallbackInfo, Memory, ToolResultRef } from "./engine/index.js";
-import { emptyMemory, maintain, piComplete, loadPolicy, memoryPlan, parsePatch, renderMemoryWithFallback, validateExtractionResponseCapacity } from "./engine/index.js";
+import { emptyMemory, maintain, piComplete, loadPolicy, memoryPlan, parsePatch, renderMemoryWithFallback, validateExtractionResponseCapacity, withTopicBoundaryFlushPolicy } from "./engine/index.js";
 import { maintenanceThinkingOptions, maintenanceWireOutputCap, subscriptionBilling, omitsRouteOutputCap } from "./engine/pi-model.js";
 import { eligibleSemanticCandidates } from "./engine/cleanup.js";
 import { withCancellation } from "./engine/engine.js";
@@ -29,6 +29,11 @@ export type { HostSettingsSource, MaintenanceEvent } from "./pi/index.js";
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function sessionFileExists(path: string | undefined): boolean {
+  try { return !!path && statSync(path, { throwIfNoEntry: false })?.isFile() === true; }
+  catch { return false; }
 }
 
 // Keep unrelated config validation intact while separating extraction routing errors.
@@ -60,13 +65,20 @@ export default function nunc(pi: ExtensionAPI): void {
   let readinessEpisodes: ContextHealth["episodeKeys"] = {};
   const diagnosedModels = new Set<string>();
   let completionContext: ExtensionContext | undefined;
-  type CompactForIntent = { marker: string; sessionId: string; leafId: string | null; generation: number;
-    target: NonNullable<MaintenanceInput["target"]>; claimed: boolean;
-    outcome?: NonNullable<MaintenanceResult["observations"]["target"]> };
-  let compactFor: CompactForIntent | undefined;
-  type PendingCompaction = { preLeafId: string | null; firstKeptEntryId: string; memory: Memory; summary: string;
-    toolResultCleanup: ReturnType<typeof sealDecisions>; maintenanceCalibration: ReturnType<typeof maintenanceCalibrationRecord>;
-    mechanicalFallback?: MechanicalFallbackInfo; intent?: CompactForIntent; outcome?: CompactForIntent["outcome"] };
+  type CommandMode = { kind: "compact-for"; target: NonNullable<MaintenanceInput["target"]> }
+    | { kind: "flush"; instructions: string };
+  type CommandState = { kind: "armed" } | { kind: "claimed" }
+    | { kind: "CancelledBeforeHandoff"; diagnostic: string }
+    | { kind: "ConfirmedSaved"; summary: string }
+    | { kind: "PersistenceOrOwnershipUnconfirmed"; diagnostic: string };
+  type CommandInvocation = CommandMode & { marker: string; sessionId: string; leafId: string | null; generation: number; state: CommandState };
+  let commandInvocation: CommandInvocation | undefined;
+  const commandMarkerPrefix = "nunc-command:";
+  const commandMarker = new RegExp(`^${commandMarkerPrefix}[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$`);
+  type CheckpointDetails = { nuncAttemptId: string; nunc: Memory; toolResultCleanup: ReturnType<typeof sealDecisions>;
+    mechanicalFallback?: MechanicalFallbackInfo; maintenanceCalibration?: NonNullable<ReturnType<typeof maintenanceCalibrationRecord>> };
+  type PendingCompaction = { preLeafId: string | null; firstKeptEntryId: string | null; summary: string; details: CheckpointDetails;
+    command?: { invocation: CommandInvocation; summary: string } };
   type Reason = SessionBeforeCompactEvent["reason"];
   type SessionOwner = { manager: ExtensionContext["sessionManager"]; sessionId: string };
   let owner: SessionOwner | undefined;
@@ -564,24 +576,26 @@ export default function nunc(pi: ExtensionAPI): void {
     clearInterval(current.observeIdle);
     if (current.reported) contextView.noteNative(status);
   };
+  const unconfirmedHandoff = (ctx: ExtensionContext, current: NonNullable<typeof attempt>, message: string) => {
+    const command = current.pending?.command;
+    if (command) command.invocation.state = { kind: "PersistenceOrOwnershipUnconfirmed",
+      diagnostic: `PersistenceOrOwnershipUnconfirmed: ${message}` };
+    settleAttempt(current.attemptId, "failed");
+    if (!command) failAction(ctx, message);
+  };
   const settleIdleHandoff = (ctx: ExtensionContext) => {
     if (attempt?.pending && attempt.manager === ctx.sessionManager && attempt.sessionId === ctx.sessionManager.getSessionId() && ctx.isIdle()) {
-      // An overlapping native abort can leave without a terminal extension
-      // event. Idle proves the writer is gone, not that the save succeeded.
-      settleAttempt(attempt.attemptId, "failed");
-      failAction(ctx, "Native compaction ended before Nunc could confirm its prepared checkpoint");
+      // Idle proves the writer is gone, not that the save succeeded.
+      unconfirmedHandoff(ctx, attempt, "Native compaction ended before Nunc could confirm its prepared checkpoint");
       refreshHealth(ctx);
     }
   };
   const terminalAttempt = (ctx: ExtensionContext, reason: Reason) => {
     if (attempt?.reason === reason && attempt.manager === ctx.sessionManager && attempt.sessionId === ctx.sessionManager.getSessionId()) return attempt;
   };
-  const matchesCheckpoint = (entry: ReturnType<ExtensionContext["sessionManager"]["getEntry"]>, attemptId: string, pending: PendingCompaction) =>
-    entry?.type === "compaction" && entry.fromHook === true && entry.firstKeptEntryId === pending.firstKeptEntryId &&
-    record(entry.details) && entry.details.nuncAttemptId === attemptId && isDeepStrictEqual(entry.details.nunc, pending.memory) &&
-    isDeepStrictEqual(entry.details.mechanicalFallback, pending.mechanicalFallback) && entry.summary === pending.summary &&
-    isDeepStrictEqual(entry.details.toolResultCleanup, pending.toolResultCleanup) &&
-    isDeepStrictEqual(entry.details.maintenanceCalibration, pending.maintenanceCalibration);
+  const matchesCheckpoint = (entry: ReturnType<ExtensionContext["sessionManager"]["getEntry"]>, pending: PendingCompaction) =>
+    entry?.type === "compaction" && entry.fromHook === true && entry.firstKeptEntryId === (pending.firstKeptEntryId ?? entry.id) &&
+    entry.summary === pending.summary && isDeepStrictEqual(entry.details, pending.details);
   pi.on("session_compact", (event, ctx) => {
     const current = terminalAttempt(ctx, event.reason);
     if (!current?.pending) return;
@@ -589,16 +603,24 @@ export default function nunc(pi: ExtensionAPI): void {
     // Native events can report the first summary match, not the newly written
     // checkpoint. Reconcile against the selected branch and the attempt token.
     const checkpoint = ctx.sessionManager.getBranch().findLast(entry => entry.type === "compaction");
-    const owned = matchesCheckpoint(checkpoint, attemptId, pending);
+    const parentChanged = checkpoint?.parentId !== pending.preLeafId;
+    const file = ctx.sessionManager.getSessionFile();
+    const owned = matchesCheckpoint(checkpoint, pending) &&
+      (pending.command?.invocation.kind !== "flush" || (!parentChanged && sessionFileExists(file)));
     admission.invalidateUsage();
-    settleAttempt(attemptId, owned ? "saved" : "failed");
-    if (!owned) failAction(ctx, "Native compaction did not match Nunc's prepared checkpoint; save ownership is unconfirmed");
-    else {
-      if (pending.intent && compactFor === pending.intent && pending.outcome) pending.intent.outcome = pending.outcome;
-      const fallback = pending.mechanicalFallback;
-      if (fallback) noteWarning(ctx, `${fallback.code}: ${fallback.message}; rolled window mechanically preserving current M (${pending.memory.slots.length} slots) and recent K (@ ${fallback.firstKeptEntryId}) so session can continue`);
-      else ui.recover();
+    if (!owned) {
+      unconfirmedHandoff(ctx, current, parentChanged && pending.command?.invocation.kind === "flush"
+        ? "Checkpoint parent changed after extraction; later entries may already have been retired or a replacement checkpoint persisted."
+        : "Native compaction did not match Nunc's prepared checkpoint; save ownership is unconfirmed");
+      mainProjectionDiagnostic(ctx);
+      refreshHealth(ctx);
+      return;
     }
+    if (pending.command) pending.command.invocation.state = { kind: "ConfirmedSaved", summary: pending.command.summary };
+    settleAttempt(attemptId, "saved");
+    const fallback = pending.details.mechanicalFallback;
+    if (fallback) noteWarning(ctx, `${fallback.code}: ${fallback.message}; rolled window mechanically preserving current M (${pending.details.nunc.slots.length} slots) and recent K (@ ${fallback.firstKeptEntryId}) so session can continue`);
+    else ui.recover();
     mainProjectionDiagnostic(ctx);
     refreshHealth(ctx);
   });
@@ -606,14 +628,13 @@ export default function nunc(pi: ExtensionAPI): void {
     if (event.aborted && !event.fromExtension && memory.noteForeignFailure(event.reason)) return;
     const current = terminalAttempt(ctx, event.reason);
     if (!current?.pending) return; // A running hook settles its own cancellation.
-    const { attemptId, pending } = current;
+    const { pending } = current;
     const manager = ctx.sessionManager, leaf = manager.getLeafId();
     // Pi 1.7+ rolls failed native appends back. On older hosts, only the
     // failing extension-owned checkpoint can be the dirty native leaf.
     if (legacyHost && event.fromExtension && !event.aborted && leaf &&
-        matchesCheckpoint(manager.getEntry(leaf), attemptId, pending)) markUnconfirmed(manager, pending.preLeafId);
-    settleAttempt(attemptId, "failed");
-    failAction(ctx, event.aborted ? "Native compaction was aborted before checkpoint confirmation"
+        matchesCheckpoint(manager.getEntry(leaf), pending)) markUnconfirmed(manager, pending.preLeafId);
+    unconfirmedHandoff(ctx, current, event.aborted ? "Native compaction was aborted before checkpoint confirmation"
       : `Native compaction failed${event.errorMessage ? `: ${event.errorMessage}` : " before checkpoint confirmation"}`);
     refreshHealth(ctx);
   });
@@ -663,7 +684,8 @@ export default function nunc(pi: ExtensionAPI): void {
   };
   const resetPath = (ctx: ExtensionContext) => {
     invalidate();
-    if (attempt) settleAttempt(attempt.attemptId, "failed");
+    if (attempt?.pending?.command) unconfirmedHandoff(ctx, attempt, "Session path changed before checkpoint confirmation");
+    else if (attempt) settleAttempt(attempt.attemptId, "failed");
     if (owner) clearMemoryAnchors(owner.sessionId, owner.manager);
     owner = { manager: ctx.sessionManager, sessionId: ctx.sessionManager.getSessionId() };
     contextView.resetPath();
@@ -772,18 +794,43 @@ export default function nunc(pi: ExtensionAPI): void {
   });
   pi.on("session_before_compact", async (event, ctx) => {
     const manager = ctx.sessionManager;
+    const intent = commandInvocation;
+    const cancel = (diagnostic: string) => {
+      if (intent) intent.state = { kind: "CancelledBeforeHandoff", diagnostic };
+      else failAction(ctx, diagnostic);
+      return { cancel: true } as const;
+    };
+    if (intent) {
+      // The invocation record is single-use, even if a host callback is replayed.
+      if (intent.state.kind !== "armed") {
+        if (attempt) memory.beginFreeze(attempt.attemptId, event.reason); // Track the foreign rejection.
+        return { cancel: true };
+      }
+      if (event.reason !== "manual" || event.customInstructions !== intent.marker || generation !== intent.generation ||
+          manager.getSessionId() !== intent.sessionId || manager.getLeafId() !== intent.leafId) {
+        return cancel("CANCELLED: Command compaction invocation changed before Nunc could claim it");
+      }
+      intent.state = { kind: "claimed" };
+    } else if (event.customInstructions && commandMarker.test(event.customInstructions)) {
+      return cancel("CANCELLED: No active invocation for this command compaction marker");
+    }
+    const retention = intent?.kind === "flush" ? "none" : "rolling";
+    const target = intent?.kind === "compact-for" ? intent.target : undefined;
     const attemptId = randomUUID();
     if (!memory.beginFreeze(attemptId, event.reason)) {
-      failAction(ctx, "Maintenance already active");
+      const rejected = cancel("CANCELLED: Maintenance already active");
       refreshHealth(ctx);
-      return { cancel: true };
+      return rejected;
     }
-    // Synchronize before installing the controller, but report a settings
-    // failure through this attempt's normal preparation and settlement path.
+    // Claim the command against its original generation, then sync only once
+    // native preparation has entered the hook. A settings change invalidates
+    // the old projection before we bind this attempt or install its controller.
     const cleanupSetting = (() => {
       try { return { enabled: syncCleanupSetting(ctx) } as const; }
       catch (error) { return { error } as const; }
     })();
+    const binding = { sessionId: manager.getSessionId(), leafId: manager.getLeafId() ?? "", generation: String(generation) };
+    const file = manager.getSessionFile();
     uiRunning?.abort();
     const controller = new AbortController();
     const current: NonNullable<typeof attempt> = { attemptId, manager, sessionId: manager.getSessionId(), reason: event.reason, controller, reported: false };
@@ -798,12 +845,6 @@ export default function nunc(pi: ExtensionAPI): void {
       const sourceBranch = manager.getBranch();
       const slotProvenance = deriveSlotProvenance(sourceBranch, projected.active, projected.memory);
       const model = structuredClone(ctx.model), thinking = ctx.thinkingLevel, f = structuredClone(fixed(ctx));
-      // Observe the accepted target before Role B preflight, without consuming the intent.
-      const pendingIntent = compactFor;
-      const intent = pendingIntent && event.reason === "manual" && event.customInstructions === pendingIntent.marker &&
-        !pendingIntent.claimed && pendingIntent.generation === generation && pendingIntent.sessionId === current.sessionId &&
-        pendingIntent.leafId === manager.getLeafId() ? pendingIntent : undefined;
-      const target = intent?.target;
       const preflightTarget = target ? {
         provider: target.model.provider, modelId: target.model.id,
         inputLimit: mainAdmissionLimit(target.model, target.config.main),
@@ -820,7 +861,7 @@ export default function nunc(pi: ExtensionAPI): void {
           extraction = describeExtraction(ctx, selected, undefined, { cloneModel: true });
           return { selected, host, config, selection: extraction, enabled: cleanupSetting.enabled };
         } finally {
-          contextView.beginMaintenance({ ctx, model, fixed: f, memory: projected.memory, active: projected.active, reason: event.reason,
+          contextView.beginMaintenance({ ctx, model, fixed: f, memory: projected.memory, active: projected.active, reason: event.reason, retention,
             ...(config ? { config } : {}), ...(extraction ? { extraction } : {}), ...(preflightTarget ? { target: preflightTarget } : {}), slotProvenance });
           current.reported = true;
         }
@@ -829,108 +870,126 @@ export default function nunc(pi: ExtensionAPI): void {
       supported(ctx);
       if (sessionUnconfirmed(manager)) throw new EngineError("CANCELLED", "Resource /reload does not reread the session file; resume or switchSession this file before writing");
       if (event.reason === "overflow" && admission.recoveryCancelled()) throw new EngineError("CANCELLED", "User cancelled the rejected request; no capacity recovery");
-      const binding = { sessionId: manager.getSessionId(), leafId: manager.getLeafId() ?? "", generation: String(generation) };
-      const file = manager.getSessionFile();
       if (!isDeepStrictEqual(host.compaction, event.preparation.settings)) throw new EngineError("CONFIG", "Host settings differ from preparation; reload settings before maintenance");
-      if (pendingIntent && !intent) throw new EngineError("CANCELLED", "Targeted compaction invocation changed or was already consumed");
-      if (intent) intent.claimed = true;
+      if (retention === "none" && !sessionFileExists(file)) throw new EngineError("CONFIG", "Flush requires an existing session file");
       const extraction = { model: selection.model, thinkingMode: selection.inherited ? "inherited" : "explicit",
-        budget: intent ? { ...selection.budget, toolResults: "full" } : selection.budget } satisfies NonNullable<MaintenanceInput["extraction"]>;
+        budget: target ? { ...selection.budget, toolResults: "full" } : selection.budget } satisfies NonNullable<MaintenanceInput["extraction"]>;
       const sourceRevision = memoryRevision(binding.sessionId, manager.getLeafId(), entries);
       const sourceEntryIds = new Set(entries.map(entry => entry.id));
       const eligible = eligibleStarts(event.branchEntries, projected.active, projected.latestId);
       const opportunity = { enabled, scope: enabled ? compactionCleanupScope(projected.active, projected.cleanup) : [] };
       const active = structuredClone(projected.active);
+      const verifyFrozen = (exactLeaf: boolean) => {
+        if (sessionUnconfirmed(manager)) throw new EngineError("CANCELLED", "Resource /reload does not reread the session file; resume or switchSession this file before writing");
+        const leaf = manager.getLeafId();
+        const invalidated = () => new EngineError("CANCELLED", "Session, path, model, tools or configuration changed during maintenance; candidate discarded");
+        if (controller.signal.aborted || event.signal.aborted || String(generation) !== binding.generation ||
+            manager.getSessionId() !== binding.sessionId || manager.getSessionFile() !== file ||
+            (exactLeaf && leaf !== binding.leafId) || (retention === "none" && !sessionFileExists(file))) throw invalidated();
+        const currentEntries = manager.buildContextEntries();
+        const currentProjection = project(currentEntries);
+        const branch = manager.getBranch();
+        // Only rolling mode may accept later D; edits to delivered source are never allowed.
+        const editedSource = branch.slice(branch.findIndex(entry => entry.id === binding.leafId) + 1)
+          .some(entry => entry.type === "context_edit" && sourceEntryIds.has(entry.targetId));
+        if (editedSource || !revisionApplies(sourceRevision, manager.getSessionId(), leaf, currentEntries, branch) ||
+            !isDeepStrictEqual({ ...currentProjection, active: [] }, { ...projected, active: [] }) ||
+            !isDeepStrictEqual(ctx.model, model) || ctx.thinkingLevel !== thinking || !isDeepStrictEqual(fixed(ctx), f) ||
+            !isDeepStrictEqual(selectedConfig(ctx), selected) || !isDeepStrictEqual(describeExtraction(ctx, selected), selection) ||
+            !isDeepStrictEqual(settings(ctx), host) || cleanupEnabled(ctx) !== opportunity.enabled) throw invalidated();
+        if (target && (!isDeepStrictEqual(ctx.modelRegistry.find(target.model.provider, target.model.id), target.model) ||
+            !isDeepStrictEqual(mainEngineConfig(selected.config, target.model, getHostSettings(ctx, target.model).compaction), target.config))) {
+          throw new EngineError("CANCELLED", "Target model or target settings changed during maintenance");
+        }
+        return { branch, currentProjection };
+      };
       refreshHealth(ctx);
       // Freeze delivered R only. Pending/future D is neither observed nor consumed.
       const loaded = await withCancellation(() => loadPolicy({ ...selected.config, ...(selected.configFile ? { configFile: selected.configFile } : {}) }), controller.signal);
-      const policy = { ...loaded, user: loaded.user + (!intent && event.customInstructions ? `\nAdditional user maintenance preferences:\n${event.customInstructions}` : "") };
+      const instructions = intent?.kind === "flush" ? intent.instructions : !intent ? event.customInstructions : undefined;
+      const composedPolicy = { ...loaded, user: loaded.user + (instructions ? `\nAdditional user maintenance preferences:\n${instructions}` : "") };
+      const policy = retention === "none" ? withTopicBoundaryFlushPolicy(composedPolicy) : composedPolicy;
       if (controller.signal.aborted) throw new EngineError("CANCELLED", "Maintenance cancelled");
-      if (getSessionModelOverride(manager, binding.sessionId) !== (selection.source === "override" ? selection.selector : undefined)) {
+      if (retention === "none") verifyFrozen(true);
+      else if (getSessionModelOverride(manager, binding.sessionId) !== (selection.source === "override" ? selection.selector : undefined)) {
         throw new EngineError("CANCELLED", "Session model override changed during maintenance preparation");
       }
       config.toolResultCleanup = opportunity.enabled;
-      const input = { binding, model, ...(selection.thinking !== undefined ? { thinking: selection.thinking } : {}), extraction, priorCleanup: projected.cleanup, slotProvenance, ...(target ? { target } : {}), fixed: f, memory: projected.memory, active,
+      const input: MaintenanceInput = { binding, retention, model, ...(selection.thinking !== undefined ? { thinking: selection.thinking } : {}), extraction, priorCleanup: projected.cleanup, slotProvenance, ...(target ? { target } : {}), fixed: f, memory: projected.memory, active,
         eligibleUsageEntryIds: eligibleUsageEntryIds(entries, active), eligibleKeptEntryIds: eligible, cleanupCandidateScope: opportunity.scope, policy, config, signal: controller.signal };
       const calibration = projectMaintenanceCalibration(manager.getBranch(), input);
       const maintenanceInput = { ...input, calibration };
       // maintain owns bounded transport retries; each call enters a fresh admission ALS scope.
       admission.ensure(ctx, selection.model);
       const result = await observedAttempt.run(attemptId, () => maintain(maintenanceInput, admission.complete(piComplete(ctx.modelRegistry, selection.thinking, extraction.thinkingMode))));
-      if (attempt?.attemptId !== attemptId) return { cancel: true };
+      if (attempt?.attemptId !== attemptId) return cancel("CANCELLED: Session path changed during maintenance; candidate discarded");
       if (current.reported) contextView.noteEngine(result);
       // Native subscription receipts/catalog estimates are not an observed USD bill.
       if (subscriptionBilling(selection.model, ctx.modelRegistry)) result.observations.usage.cost = null;
       try { pi.events.emit("nunc:maintenance", { reason: event.reason, willRetry: event.willRetry, result: structuredClone(result.ok ? result : { ok: false, code: result.code, message: result.message, observations: result.observations }) } satisfies MaintenanceEvent); } catch { /* Notification only. */ }
-      const currentEntries = manager.buildContextEntries();
-      const currentProjection = project(currentEntries);
-      const branch = manager.getBranch();
-      // A later D may extend the frozen path without changing its consumed source.
-      // Reuse manual-memory ancestry/revision rules; native context edits target
-      // old entries without rewriting their stored bodies, so check those too.
-      const editedSource = branch.slice(branch.findIndex(entry => entry.id === binding.leafId) + 1)
-        .some(entry => entry.type === "context_edit" && sourceEntryIds.has(entry.targetId));
-      const sourceUnchanged = !editedSource && revisionApplies(sourceRevision, manager.getSessionId(), manager.getLeafId(), currentEntries, branch) &&
-        isDeepStrictEqual({ ...currentProjection, active: [] }, { ...projected, active: [] });
-      if (sessionUnconfirmed(manager)) throw new EngineError("CANCELLED", "Resource /reload does not reread the session file; resume or switchSession this file before writing");
-      if (controller.signal.aborted || event.signal.aborted || String(generation) !== binding.generation ||
-          manager.getSessionId() !== binding.sessionId || manager.getSessionFile() !== file || !sourceUnchanged ||
-          !isDeepStrictEqual(ctx.model, model) || ctx.thinkingLevel !== thinking || !isDeepStrictEqual(fixed(ctx), f) ||
-          !isDeepStrictEqual(selectedConfig(ctx), selected) || !isDeepStrictEqual(describeExtraction(ctx, selected), selection) || !isDeepStrictEqual(settings(ctx), host) ||
-          cleanupEnabled(ctx) !== opportunity.enabled) {
-        throw new EngineError("CANCELLED", "Session, path, model, tools or configuration changed during maintenance; candidate discarded");
-      }
-      if (target && (!isDeepStrictEqual(ctx.modelRegistry.find(target.model.provider, target.model.id), target.model) ||
-          !isDeepStrictEqual(mainEngineConfig(selected.config, target.model, getHostSettings(ctx, target.model).compaction), target.config))) {
-        throw new EngineError("CANCELLED", "Target model or target settings changed during maintenance");
-      }
       let mechanicalFallback: MechanicalFallbackInfo | undefined;
       const candidate = result.ok ? result.candidate : !intent ? result.fallbackCandidate : undefined;
-      if (!candidate || !eligibleStarts(branch, currentProjection.active, currentProjection.latestId).includes(candidate.firstKeptEntryId)) {
-        if (!result.ok) {
-          const savedCalibration = maintenanceCalibrationRecord(maintenanceInput, result);
-          if (savedCalibration && !hasEquivalentCalibrationRecord(branchCalibrationRecords(branch), savedCalibration)) {
+      // Rolling retains its binding/recovery diagnosis even on extraction failure.
+      // Flush preserves the extraction diagnosis while fencing its evidence append.
+      const rolling = retention === "rolling" ? verifyFrozen(false) : undefined;
+      const failedExtraction = (failure: Extract<MaintenanceResult, { ok: false }>) => {
+        try {
+          const { branch } = rolling ?? verifyFrozen(true);
+          const saved = maintenanceCalibrationRecord(maintenanceInput, failure);
+          if (saved && !hasEquivalentCalibrationRecord(branchCalibrationRecords(branch), saved)) {
             const preLeafId = manager.getLeafId();
-            try { pi.appendEntry(MAINTENANCE_CALIBRATION_TYPE, savedCalibration); }
+            try { pi.appendEntry(MAINTENANCE_CALIBRATION_TYPE, saved); }
             catch (error) { markUnconfirmed(manager, preLeafId); throw error; }
           }
-          failAction(ctx, `${result.code}: ${result.message}`);
-          return { cancel: true };
-        }
+        } catch (error) { if (retention === "rolling") throw error; }
+        return cancel(`${failure.code}: ${failure.message}`);
+      };
+      if (!result.ok && !candidate) return failedExtraction(result);
+      const { branch, currentProjection } = rolling ?? verifyFrozen(true);
+      if (!candidate || (retention === "none" ? candidate.firstKeptEntryId !== null :
+          candidate.firstKeptEntryId === null || !eligibleStarts(branch, currentProjection.active, currentProjection.latestId).includes(candidate.firstKeptEntryId))) {
+        if (!result.ok) return failedExtraction(result);
         throw new EngineError("INPUT", "Candidate boundary is no longer host-visible");
       }
-      if (!result.ok) {
-        mechanicalFallback = { code: "RESPONSE", message: result.message,
-          retiredEntryCount: candidate.retiredEntryIds.length, firstKeptEntryId: candidate.firstKeptEntryId };
+      if (!result.ok && result.fallbackCandidate) {
+        mechanicalFallback = { code: "RESPONSE", message: result.message, retiredEntryCount: candidate.retiredEntryIds.length,
+          firstKeptEntryId: result.fallbackCandidate.firstKeptEntryId };
         if (current.reported) contextView.noteFallback(mechanicalFallback, candidate);
       }
       const committedCalibration = maintenanceCalibrationRecord(maintenanceInput, result, candidate);
       const nextDecisions = candidate.toolResultCleanup?.persisted ?? candidate.toolResultCleanup?.applied ?? [];
       const summary = renderMemoryWithFallback(candidate.memory.slots, mechanicalFallback);
       const toolResultCleanup = sealDecisions(projected.active, nextDecisions);
-      current.pending = { preLeafId: manager.getLeafId(), firstKeptEntryId: candidate.firstKeptEntryId, memory: structuredClone(candidate.memory),
-        summary, toolResultCleanup: structuredClone(toolResultCleanup), maintenanceCalibration: structuredClone(committedCalibration),
-        ...(intent && result.observations.target ? { intent, outcome: result.observations.target } : {}),
-        ...(mechanicalFallback ? { mechanicalFallback: structuredClone(mechanicalFallback) } : {}) };
+      const accounting = result.observations.accounting!;
+      const fit = result.observations.target;
+      if (intent?.kind === "compact-for" && !fit) throw new EngineError("RESPONSE", "Targeted candidate lacks a fit observation");
+      const completion = intent?.kind === "flush"
+        ? `Saved flush: ${candidate.memory.slots.length} slots, ${candidate.retiredEntryIds.length} retired entries, main planning estimate ${accounting.mainBeforeTokens} -> ${accounting.mainAfterTokens} tokens.`
+        : intent?.kind === "compact-for" && fit
+          ? `Saved compaction for ${fit.provider}/${fit.modelId}: projected input ${fit.estimatedInputTokens}, planning limit ${fit.plannedInputLimit}, growth reserve ${fit.growthReserve}. Current model unchanged; switch manually. Later prompt/tools/input can change actual capacity.`
+          : undefined;
+      const details: CheckpointDetails = { nuncAttemptId: attemptId, nunc: candidate.memory, toolResultCleanup,
+        ...(mechanicalFallback ? { mechanicalFallback } : {}), ...(committedCalibration ? { maintenanceCalibration: committedCalibration } : {}) };
+      current.pending = { preLeafId: manager.getLeafId(), firstKeptEntryId: candidate.firstKeptEntryId,
+        summary, details: structuredClone(details), ...(intent && completion ? { command: { invocation: intent, summary: completion } } : {}) };
       current.observeIdle = setInterval(() => settleIdleHandoff(ctx), 50);
       current.observeIdle.unref();
-      return { compaction: { summary, firstKeptEntryId: candidate.firstKeptEntryId, tokensBefore: result.observations.accounting!.mainBeforeTokens,
-        details: { nuncAttemptId: attemptId, nunc: candidate.memory, toolResultCleanup,
-          ...(mechanicalFallback ? { mechanicalFallback } : {}),
-          ...(committedCalibration ? { maintenanceCalibration: committedCalibration } : {}) } } };
+      // Pi accepts null in appendCompaction, but the hook result d.ts still says string.
+      return { compaction: { summary, firstKeptEntryId: candidate.firstKeptEntryId as NonNullable<SessionBeforeCompactResult["compaction"]>["firstKeptEntryId"], tokensBefore: accounting.mainBeforeTokens,
+        details } };
     } catch (error) {
       if (attempt?.attemptId === attemptId) {
         if (!current.reported) {
           let fallbackFixed: FixedContext = { systemPrompt: "", tools: [], toolState: "partial" };
           try { fallbackFixed = fixed(ctx); } catch { /* Preserve the preparation failure. */ }
-          contextView.beginMaintenance({ ctx, model: ctx.model, fixed: fallbackFixed, memory: emptyMemory(), active: [], reason: event.reason });
+          contextView.beginMaintenance({ ctx, model: ctx.model, fixed: fallbackFixed, memory: emptyMemory(), active: [], reason: event.reason, retention });
           current.reported = true;
         }
         contextView.noteInvalidated(error);
         const code = engineErrorCode(error);
-        failAction(ctx, `${code ? `${code}: ` : ""}${error instanceof Error ? error.message : "Maintenance failed"}`);
+        return cancel(`${code ? `${code}: ` : intent ? "CONFIG: " : ""}${errorMessage(error)}`);
       }
-      return { cancel: true };
+      return cancel("CANCELLED: Session path changed during maintenance; candidate discarded");
     } finally {
       if (attempt?.attemptId === attemptId && event.signal.aborted && event.reason !== "manual") admission.cancelRun();
       event.signal.removeEventListener("abort", abort);
@@ -953,7 +1012,44 @@ export default function nunc(pi: ExtensionAPI): void {
       ? `Maintenance execution model: unresolved; thinking: unresolved (${source}). Extraction unavailable: ${selection.extractionError}`
       : `Maintenance execution model: ${modelLabel(selection.model)}; thinking: ${selection.thinking ?? "not set"} (${source})`;
   };
-  pi.registerCommand("nunc", { description: "Show memory/report, choose a maintenance model, or compact for a target model",
+  const compactFromCommand = async (ctx: ExtensionCommandContext, mode: CommandMode) => {
+    const manager = ctx.sessionManager;
+    const invocation: CommandInvocation = { ...mode, marker: `${commandMarkerPrefix}${randomUUID()}`, sessionId: manager.getSessionId(),
+      leafId: manager.getLeafId(), generation, state: { kind: "armed" } };
+    commandInvocation = invocation;
+    try {
+      const hostResult = await new Promise<void>((resolve, reject) => ctx.compact({ customInstructions: invocation.marker,
+        onComplete: () => resolve(), onError: reject })).then(() => ({ ok: true } as const), error => ({ ok: false, error } as const));
+      if (attempt?.pending?.command?.invocation === invocation) {
+        unconfirmedHandoff(ctx, attempt, "Native compaction ended before Nunc could confirm its prepared checkpoint");
+      }
+      switch (invocation.state.kind) {
+        case "ConfirmedSaved":
+          emitDiagnostic(ctx, invocation.state.summary, "info");
+          if (!hostResult.ok) noteWarning(ctx, `Post-save observer warning: ${errorMessage(hostResult.error)}`);
+          break;
+        case "CancelledBeforeHandoff":
+        case "PersistenceOrOwnershipUnconfirmed":
+          failAction(ctx, invocation.state.diagnostic);
+          ui.paintFooter(ctx);
+          break;
+        case "armed":
+        case "claimed": {
+          let diagnostic = hostResult.ok ? "CANCELLED: Command compaction has no confirmed result" : errorMessage(hostResult.error);
+          if (invocation.state.kind === "armed" && diagnostic === "Nothing to compact (session too small)") {
+            try {
+              const keepRecent = getHostSettings(ctx).compaction.keepRecentTokens;
+              if (keepRecent > 1) diagnostic += ` (effective keepRecentTokens: ${keepRecent}). Setting effective keepRecentTokens: 1 in settings.json lowers Pi's pre-hook gate and changes Nunc's unconfigured rolling target to min(32768, max(1, floor(H * 0.15))).`;
+            } catch { /* Preserve the actual preparation error when settings cannot be read. */ }
+          }
+          failAction(ctx, diagnostic);
+          ui.paintFooter(ctx);
+          break;
+        }
+      }
+    } finally { if (commandInvocation === invocation) commandInvocation = undefined; }
+  };
+  pi.registerCommand("nunc", { description: "Show memory/report, choose a maintenance model, compact for a target model, or flush a completed topic",
     getArgumentCompletions: prefix => {
       const ctx = completionContext;
       if (!ctx || !/^\s*(?:model|compact-for)\s/i.test(prefix)) return commandCompletions(prefix);
@@ -1005,7 +1101,7 @@ export default function nunc(pi: ExtensionAPI): void {
     try {
       const modelMatch = /^model\s+(.+)$/.exec(mode);
       if (modelMatch) {
-        if (attempt || uiRunning || compactFor) throw new EngineError("INPUT", "Wait for active maintenance or cleanup to finish before switching Nunc model");
+        if (attempt || uiRunning || commandInvocation) throw new EngineError("INPUT", "Wait for active maintenance or cleanup to finish before switching Nunc model");
         supported(ctx);
         const manager = ctx.sessionManager, sessionId = manager.getSessionId();
         const selector = modelMatch[1]!;
@@ -1025,12 +1121,25 @@ export default function nunc(pi: ExtensionAPI): void {
         return;
       }
       const compactMatch = /^compact-for\s+(\S+)$/.exec(mode);
-      if (compactMatch) {
+      const flushMatch = /^flush(?:\s+([\s\S]+))?$/.exec(mode);
+      if (compactMatch || flushMatch) {
+        const command = compactMatch ? "compact-for" : "flush";
+        if (!ctx.isIdle() || ctx.hasPendingMessages() || attempt || uiRunning || commandInvocation) {
+          throw new EngineError("INPUT", `Wait for an idle session without pending messages or active maintenance before ${command}`);
+        }
         supported(ctx);
-        syncCleanupSetting(ctx);
-        if (!ctx.isIdle() || ctx.hasPendingMessages() || attempt || uiRunning || compactFor) throw new EngineError("INPUT", "Wait for an idle session without pending messages before compact-for");
+        if (flushMatch) {
+          const manager = ctx.sessionManager;
+          if (!manager.getBranch().some(entry => entry.type === "message" && (entry.message.role === "user" || entry.message.role === "assistant"))) {
+            throw new EngineError("INPUT", "Flush requires a materialized user or assistant message on the selected branch");
+          }
+          const file = manager.getSessionFile();
+          if (!sessionFileExists(file)) throw new EngineError("CONFIG", "Flush requires an existing session file");
+          await compactFromCommand(ctx, { kind: "flush", instructions: flushMatch[1] ?? "" });
+          return;
+        }
         if (!ctx.model) throw new EngineError("CONFIG", "No current execution model");
-        const name = compactMatch[1]!;
+        const name = compactMatch![1]!;
         const catalog = ctx.modelRegistry.getAll();
         const exact = catalog.find(m => `${m.provider}/${m.id}` === name);
         const matches = exact ? [exact] : catalog.filter(m => m.id === name);
@@ -1038,17 +1147,7 @@ export default function nunc(pi: ExtensionAPI): void {
         const targetModel = structuredClone(matches[0]!);
         const selection = selectedConfig(ctx);
         const targetConfig = mainEngineConfig(selection.config, targetModel, getHostSettings(ctx, targetModel).compaction);
-        const intent: CompactForIntent = { marker: `nunc-compact-for:${randomUUID()}`, sessionId: ctx.sessionManager.getSessionId(),
-          leafId: ctx.sessionManager.getLeafId(), generation, target: { model: targetModel, config: targetConfig }, claimed: false };
-        compactFor = intent;
-        try {
-          await new Promise<void>((resolve, reject) => ctx.compact({ customInstructions: intent.marker,
-            onComplete: () => resolve(), onError: reject }));
-          if (!intent.outcome || generation !== intent.generation || ctx.sessionManager.getSessionId() !== intent.sessionId) {
-            throw new EngineError("CANCELLED", "Targeted compaction has no current confirmed result");
-          }
-          emitDiagnostic(ctx, `Saved compaction for ${targetModel.provider}/${targetModel.id}: projected input ${intent.outcome.estimatedInputTokens}, planning limit ${intent.outcome.plannedInputLimit}, growth reserve ${intent.outcome.growthReserve}. Current model unchanged; switch manually. Later prompt/tools/input can change actual capacity.`, "info");
-        } finally { if (compactFor === intent) compactFor = undefined; }
+        await compactFromCommand(ctx, { kind: "compact-for", target: { model: targetModel, config: targetConfig } });
         return;
       }
       if (mode) {
@@ -1060,7 +1159,8 @@ export default function nunc(pi: ExtensionAPI): void {
       await ui.openOverlay(ctx);
     } catch (error) {
       if (mode) {
-        failAction(ctx, errorMessage(error));
+        const code = engineErrorCode(error);
+        failAction(ctx, `${/^flush(?:\s|$)/.test(mode) && code ? `${code}: ` : ""}${errorMessage(error)}`);
         ui.paintFooter(ctx);
       } else emitDiagnostic(ctx, errorMessage(error), "warning");
     }

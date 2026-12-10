@@ -42,6 +42,15 @@ export async function loadPolicy(options: { policyFile?: string; configFile?: st
   return Object.freeze({ builtin, user });
 }
 
+/** Apply only for an explicit CLI /nunc flush. User preferences are composed separately. */
+export function withTopicBoundaryFlushPolicy(policy: PolicySnapshot): PolicySnapshot {
+  return { ...policy, builtin: `${policy.builtin}
+
+## Explicit topic-boundary flush
+The user invoked /nunc flush to close the completed topic or milestone with K empty. Do not keep an answered standalone topic open merely because it was the most recent turn.
+Before retiring or contracting any item, apply the built-in policy to keep in required all enduring cross-topic session baselines, genuinely unfinished or paused obligations, and concrete decisions, parameters, compatibility constraints, or recovery pointers from completed milestones that unfinished or paused work still depends on. K is empty and nunc_memory_read may be disabled. Then consolidate closed-topic history under the existing merge, optional, and removal rules.` };
+}
+
 /** Shared guidance for maintenance and direct Agent writes; UI-authored bodies stay verbatim. */
 export const MEMORY_WRITING_GUIDANCE = extractSharedWritingGuidance((() => {
   try { return decoder.decode(readFileSync(builtinPolicyPath)); }

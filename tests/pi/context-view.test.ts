@@ -8,6 +8,7 @@ import { Type } from "typebox";
 import { estimateTextAndImageContentTokens } from "@earendil-works/pi-ai/utils/estimate";
 import { bindHostSettings, contextSurface } from "pi-nunc/pi";
 import { emptyMemory, renderMemoryWithFallback, loadPolicy, maintain, type MaintenanceResult, type ToolResultCleanupResult } from "../../src/engine/index.js";
+import { piComplete } from "../../src/engine/pi-model.js";
 import { detailsLines, maintenanceLines, lastMainLines } from "../../src/ui/status.js";
 import { join } from "node:path";
 import { historyPlanningEstimate, mainContext, memoryTokens, messageTokens, requestTokens, textTokens } from "../../src/engine/accounting.js";
@@ -253,6 +254,102 @@ test("committed headroom and runway survive newer attempts and bind to independe
   assert.equal(health().capacityAdvisory, false, "an older checkpoint cannot advise the active fallback path");
   manager.branch(checkpoint);
   assert.deepEqual(health(), committed, "a fallback never replaces the last confirmed normal evidence");
+});
+
+test("retain-none inspection separates an unsent cut, a delegated cut, and a confirmed save", async t => {
+  let closeAdmission: (() => void) | undefined;
+  t.after(() => closeAdmission?.());
+  const h = await prepared(t);
+  const ctx = h.ctx();
+  const manager = h.f.runtime.session.sessionManager;
+  const model = ctx.model!;
+  const config = engineConfig({ extraction: { outputTokens: 2000 } }, model, { reserveTokens: 36000, keepRecentTokens: 1 });
+  const selected = resolveExtractionSelection({ extraction: { outputTokens: 2000 } }, ctx);
+  const extraction = { ...selected, model: { ...selected.model, contextWindow: 31500 } };
+  let liveExtraction = extraction;
+  const sample = await input();
+  const fixed = { systemPrompt: "x".repeat(70000), tools: [] };
+  const memory = h.memory();
+  const old = manager.appendMessage({ role: "user", content: "Close this topic", timestamp: 1 });
+  const latest = manager.appendMessage(answer(undefined, model));
+  const active = project(manager.buildContextEntries()).active;
+  const surface = createContextSurface({ pi: h.pi(), memory, fixed: () => fixed, config: () => config,
+    extraction: () => liveExtraction });
+  let rejectBeforeAuthorization = true;
+  const admission = new Admission(h.pi(), () => rejectBeforeAuthorization
+    ? { ...config, extraction: { ...extraction.budget, inputLimit: 100 } }
+    : { ...config, extraction: extraction.budget }, event => surface.observeAdmission(event));
+  closeAdmission = () => admission.close(ctx);
+  admission.ensure(ctx, extraction.model);
+  const start = { fixed, memory: sample.memory, active, ctx, model, config, reason: "manual", extraction };
+  const run = () => maintain({ ...sample, ...start, retention: "none" }, admission.complete(piComplete(ctx.modelRegistry)));
+  const health = () => surface.readHealth(ctx, memory.read(ctx));
+  assert.equal(health().headroomAdvisory, undefined);
+
+  const inspect = (expectedCut: string, saved = false) => {
+    const view = surface.read(ctx);
+    assert.equal(view.lastMaintenance?.retention, "none");
+    const nodes = buildContextNodes(view);
+    const details = detailsLines({ view, diagnostics: [] });
+    const summary = nodes.get("scope:last-maintenance")!.preview;
+    for (const report of [details, summary]) {
+      assert(report.includes(expectedCut), report);
+      assert.doesNotMatch(report, /\bnull\b|Normal-trigger headroom|reserveTokens/);
+      assert.equal(report.includes("Native save: saved · after"), saved);
+    }
+    assert.equal(nodes.has("maint:after"), saved);
+    return { last: view.lastMaintenance!, nodes, summary };
+  };
+
+  const unknownCut = "B/K unknown (no extraction cut yet)";
+  surface.beginMaintenance({ ...start, retention: "none" });
+  assert.equal(inspect(unknownCut).last.native, "pending");
+  const rejected = await run();
+  assert(!rejected.ok && rejected.message.includes("Nunc local CAPACITY"), rejected.ok ? "Unexpected candidate" : rejected.message);
+  assert.equal(h.f.faux.state.callCount, 0);
+  surface.noteEngine(rejected);
+  surface.noteNative("failed");
+  assert.equal(inspect(unknownCut).last.cut, undefined);
+
+  rejectBeforeAuthorization = false;
+  const cutLabel = "B 2 · K 0 · firstKept none";
+  surface.beginMaintenance(start);
+  h.f.respond(() => fauxAssistantMessage("Not a patch"));
+  const failed = await run();
+  assert(!failed.ok && failed.code === "RESPONSE", failed.ok ? "Unexpected candidate" : failed.message);
+  assert.deepEqual(surface.read(ctx).lastMaintenance?.cut, { retiredEntryIds: [old, latest], keptEntryIds: [], firstKeptEntryId: null });
+  surface.noteEngine(failed);
+  surface.noteNative("failed");
+  const delegated = inspect(cutLabel);
+  assert.equal(delegated.last.candidate, undefined);
+  assert(delegated.nodes.get("maint:cut")!.preview.includes(cutLabel));
+  assert.match(delegated.summary, /Input estimate: full [\d,]+ → selected [\d,]+/);
+
+  for (const native of ["failed", "saved"] as const) {
+    surface.beginMaintenance(start);
+    h.f.respond(memoryPatch);
+    const result = await run();
+    assert(result.ok, result.ok ? "" : result.message);
+    surface.noteEngine(result);
+    const pending = inspect(cutLabel);
+    assert(pending.nodes.get("maint:candidate")!.preview.includes(cutLabel));
+    assert.match(pending.summary, /Candidate post-compaction runway: .* · narrow/);
+    const accounting = result.observations.accounting!;
+    assert.equal(accounting.normalHeadroomSufficient, false, "the flush would pollute measured rolling advice without the mode guard");
+    if (native === "saved") {
+      manager.appendCompaction(result.candidate.summary, result.candidate.firstKeptEntryId, accounting.mainBeforeTokens,
+        { nunc: result.candidate.memory }, true);
+    }
+    surface.noteNative(native);
+    const settled = inspect(cutLabel, native === "saved");
+    assert.equal(settled.last.native, native);
+    assert.equal(health().headroomAdvisory, undefined);
+    assert.equal(health().runwayAdvisory?.growthTokens, native === "saved" ? accounting.growthTokens : undefined);
+  }
+  const runway = health().runwayAdvisory;
+  liveExtraction = { ...extraction, model: { ...extraction.model, contextWindow: 27000 } };
+  assert.equal(health().headroomAdvisory?.source, "static");
+  assert.deepEqual(health().runwayAdvisory, runway);
 });
 
 test("health distinguishes benign empty sessions and scans edited native images only for text-only extraction", async t => {

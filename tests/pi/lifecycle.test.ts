@@ -329,6 +329,7 @@ test("automatic pre-prompt threshold freezes delivered R and later sends new D o
   assert(!JSON.stringify(sources).includes("LATEST pending correction"));
   assert.equal(f.calls[1]!.messages.filter(m => JSON.stringify(m).includes("LATEST pending correction")).length, 1);
   const keptId = f.events[0].result.candidate.firstKeptEntryId;
+  assert(typeof keptId === "string");
   assert(!keptId.startsWith("pending-"));
   assert.equal(f.faux.state.callCount, 2);
 });

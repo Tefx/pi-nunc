@@ -91,6 +91,8 @@ Check whether the anchor belongs to the current session and path, whether its re
 
 Pi's `buildContextEntries()` places the latest compaction first, so its raw array index is not chronology. Validate against native selected-path semantics; do not reconstruct current requests from retired bodies or external logs.
 
+A [retain-none flush](RETAIN-NONE-FLUSH.md) invalidates the old history anchor because no prior R remains active. Native `session_compact` invalidates main usage receipts as for rolling maintenance. On the next ordinary turn with a single new user prompt `U_1`, the post-hook conversation is `[U_1, carrier(M)]` anchored at `U_1` when M is nonempty, or `[U_1]` otherwise; no old summary or retired message is carried forward. Cooperating hooks and independent admission retain their existing contracts.
+
 ### 4.3 Mapping Actual Hook Input and Handling Failure
 
 Pi's `emitContext()` first uses `structuredClone(messages)`, so session-to-hook object identity cannot locate anchors across requests. Validate correspondence with the actual hook input, preserve messages and transformations from other extensions, and do not reconstruct the whole request from session entries or guess a boundary from duplicate text.

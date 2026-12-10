@@ -184,6 +184,11 @@ test("historical v1 numeric-key digests restore positive undercount and invalida
     measurement: { sourceEntryIds: value.active.map(entry => entry.entryId), estimatedInputTokens: 2000, actualInputTokens: 2700, undercountTokens: 700 },
   }]));
   assert.equal(maintenanceFeedback(value).calibratedUndercountTokens, 700);
+  assert.equal(maintenanceFeedback({ ...value, retention: "rolling" }).calibratedUndercountTokens, 700);
+  assert.equal(maintenanceFeedback({ ...value, retention: "none" }).calibratedUndercountTokens, 0);
+  const rolled = maintenanceCalibrationRecord(value, await maintain(value, async request => measured(request, 700)));
+  assert.equal(rolled?.limitsDigest, historicalDigest({ contextWindow: value.model.contextWindow, maxTokens: value.model.maxTokens,
+    extraction, imageTokens: value.config.imageTokens, baseUrl: value.model.baseUrl }));
   message.content[0].arguments["2"] = "changed";
   assert.equal(maintenanceFeedback(value).calibratedUndercountTokens, 0);
 });
@@ -328,6 +333,72 @@ test("cleaned full requests carry the full correction and refusals bind the effe
     return answer({ add: [], remove: [], priority: ["s1"], required: [] }, request.model);
   });
   assert(changed.ok); assert.equal(changed.observations.requests, 1); assert.deepEqual(changed.observations.omissions, []);
+});
+
+test("retain-none end-cut refusals survive serialization, advance auto reduction once, and stay mode-isolated", async () => {
+  const value = await source();
+  // No main-usage anchor: a measured correction must come only from the saved Role B attempt.
+  value.eligibleUsageEntryIds = [];
+  value.config.extraction.toolResults = "full";
+  const extraction = { model: value.model, budget: { ...value.config.extraction, toolResults: "auto" } } satisfies NonNullable<MaintenanceInput["extraction"]>;
+  const flushed: MaintenanceInput = { ...value, retention: "none", eligibleKeptEntryIds: [], extraction };
+  const rolling: MaintenanceInput = { ...value, retention: "rolling", extraction };
+  const rollingFailure = await maintain(rolling, async request => measured(request, 700));
+  assert(!rollingFailure.ok && rollingFailure.fallbackCandidate);
+  const rollingRecord = remember(rolling, rollingFailure);
+  flushed.calibration = [rollingRecord];
+
+  const first = await maintain(flushed, async request => {
+    assert.equal(request.calibratedUndercountTokens, undefined);
+    assert.deepEqual(sourceRecords(request.context).map(r => r.region), value.active.map(() => "B"));
+    return { ...measured(request, 100), stopReason: "error", errorMessage: providerError };
+  });
+  assert(!first.ok);
+  assert.equal(first.code, "RESPONSE");
+  assert.equal(first.observations.providerOverflow?.mode, "reduced");
+  assert.equal(first.observations.omissions[0]?.headChars, 1000);
+  const record = remember(flushed, first);
+  assert.notEqual(record.limitsDigest, rollingRecord.limitsDigest);
+  assert.equal(record.refusal?.cut, value.active.length);
+  assert.equal(record.refusal?.stage, "stage1");
+  assert.equal(record.refusal?.candidateDigest, null);
+  assert.equal(record.measurement?.undercountTokens, 100);
+  const restored = JSON.parse(JSON.stringify(record));
+  assert(hasEquivalentCalibrationRecord([restored], record));
+  assert.deepEqual(selectMaintenanceCalibration(flushed, [restored]), [record]);
+  assert.deepEqual(selectMaintenanceCalibration(rolling, [restored]), []);
+  assert.deepEqual(selectMaintenanceCalibration(flushed, [rollingRecord]), []);
+  for (const cut of [-1, value.active.length + 1]) {
+    assert.deepEqual(selectMaintenanceCalibration(flushed, [{ ...record, refusal: { ...record.refusal, cut } }]), []);
+  }
+
+  const rolled = await maintain({ ...rolling, calibration: [restored] }, async request => {
+    assert.equal(request.calibratedUndercountTokens, undefined);
+    return answer({ ...noChange, priority: ["s1"] }, request.model);
+  });
+  assert(rolled.ok, rolled.ok ? "" : rolled.message);
+  assert.equal(rolled.candidate.firstKeptEntryId, "call");
+  assert.deepEqual(rolled.observations.omissions, []);
+
+  const second = await maintain(flushed, async request => {
+    assert(request.calibratedUndercountTokens && request.calibratedUndercountTokens <= 100);
+    assert(sourceRecords(request.context).every(r => r.region === "B"));
+    return overflow(request);
+  });
+  assert(!second.ok);
+  assert.equal(second.code, "RESPONSE");
+  assert.equal(second.observations.refusal?.stage, "stage2");
+  assert.equal(second.observations.omissions[0]?.headChars, 200);
+  assert(second.observations.accounting!.extractionTokens < first.observations.accounting!.extractionTokens);
+  const secondRecord = remember(flushed, second);
+  assert.equal(secondRecord.refusal?.cut, value.active.length);
+  assert.equal(secondRecord.refusal?.promptDigest, record.refusal?.promptDigest);
+  const blocked = await maintain(flushed, async () => assert.fail("same rejected end cut must not dispatch"));
+  assert(!blocked.ok);
+  assert.equal(blocked.code, "CAPACITY");
+  assert.equal(blocked.observations.requests, 0);
+  assert.equal(blocked.observations.retention, "none");
+  assert.equal(blocked.fallbackCandidate, undefined);
 });
 
 test("a full refusal with no reducible tool body cannot be blindly sent by auto", async () => {

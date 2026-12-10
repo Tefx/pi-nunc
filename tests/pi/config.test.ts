@@ -414,14 +414,15 @@ test("equal 500k context/output capabilities leave main input room without chang
   }
 });
 
-test("loaded /nunc command completes details by argument prefix without side effects", async t => {
+test("loaded /nunc command completes details and flush without side effects", async t => {
   const f = await fixture(); t.after(() => f.close());
   const command = f.runtime.services.resourceLoader.getExtensions().extensions
     .flatMap(extension => [...extension.commands.values()]).find(command => command.name === "nunc");
   assert(command?.getArgumentCompletions);
   const entries = f.runtime.session.sessionManager.getEntries();
   const details = { value: "details", label: "details", description: "Complete memory, budget, maintenance, and diagnostic report" };
-  assert.deepEqual((await command.getArgumentCompletions(""))?.map(c => c.value), ["details", "model", "compact-for"]);
+  assert.deepEqual((await command.getArgumentCompletions(""))?.map(c => c.value), ["details", "model", "compact-for", "flush"]);
+  for (const prefix of ["f", "flush"]) assert.deepEqual((await command.getArgumentCompletions(prefix))?.map(c => c.value), ["flush"]);
   assert.deepEqual(await command.getArgumentCompletions(" d"), [details]);
   for (const prefix of ["d", "det", "details"]) {
     assert.deepEqual(await command.getArgumentCompletions(prefix), [details]);
@@ -429,7 +430,7 @@ test("loaded /nunc command completes details by argument prefix without side eff
   for (const prefix of ["s", "st", "status"]) {
     assert.equal(await command.getArgumentCompletions(prefix), null);
   }
-  for (const prefix of ["unknown", "details ", "details x", "status "]) {
+  for (const prefix of ["unknown", "details ", "details x", "status ", "flush ", "flush Close the topic"]) {
     assert.equal(await command.getArgumentCompletions(prefix), null);
   }
   assert.equal(f.faux.state.callCount, 0);

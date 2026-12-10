@@ -70,6 +70,8 @@ export interface MaintenanceInput {
   model: Model<Api>;
   /** Execution override; the session model still owns main retention and planning. */
   extraction?: { model: Model<Api>; budget: EngineConfig["extraction"]; thinkingMode?: "explicit" | "inherited" };
+  /** Defaults to rolling. Retain-none retires all active entries and cannot be combined with target. */
+  retention?: "rolling" | "none";
   /** Explicit compact-for only: target owns retention and final projection checks, not execution. */
   target?: { model: Model<Api>; config: EngineConfig };
   fixed: FixedContext;
@@ -177,6 +179,7 @@ export interface Accounting {
   outputCapTokens: number | null;
   outputDesiredTokens?: number;
   outputLimitedBy?: "window" | "capability" | "ceiling" | "fixed" | "uncapped";
+  /** Rolling-trigger headroom is inapplicable when Observations.retention is "none". */
   normalHeadroomSufficient: boolean;
   suggestedReserveTokens?: number;
   inputExceededPlan: boolean;
@@ -203,12 +206,15 @@ export interface Accounting {
   calibratedUndercountTokens?: number;
   extractionPlanningTokens?: number;
   extractionUncertainties?: "maintenance-usage-undercount"[];
+  /** Rolling-trigger estimate; inapplicable when Observations.retention is "none". */
   normalExtractionAtTrigger: number;
   mainAfterTokens: number | null;
   memoryTokens: number | null;
   growthTokens: number | null;
 }
 export interface Observations {
+  /** Effective retention mode, including on failed attempts; optional for older observations. */
+  retention?: MaintenanceInput["retention"];
   requests: number;
   elapsedMs: number;
   usage: UsageObservation;
@@ -299,13 +305,15 @@ export interface MechanicalFallbackInfo {
   firstKeptEntryId: string;
 }
 export type MaintenanceCandidate = Extract<MaintenanceResult, { ok: true }>["candidate"];
+export type RollingMaintenanceCandidate = MaintenanceCandidate & { firstKeptEntryId: string };
 export type MaintenanceResult = {
   ok: true;
   binding: Binding;
   candidate: {
     memory: Memory;
     summary: string;
-    firstKeptEntryId: string;
+    /** Matches the first kept entry on rolling cuts; null only when kept is empty. */
+    firstKeptEntryId: string | null;
     /** Detached original suffix, never the reduced extraction copy. */
     kept: ActiveEntry[];
     retiredEntryIds: string[];
@@ -318,7 +326,7 @@ export type MaintenanceResult = {
   message: string;
   observations: Observations;
   cause?: unknown;
-  fallbackCandidate?: MaintenanceCandidate;
+  fallbackCandidate?: RollingMaintenanceCandidate;
 };
 export interface ModelRequest {
   model: Model<Api>;

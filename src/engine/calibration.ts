@@ -32,7 +32,7 @@ function limitsDigest(input: Snapshot, legacy = false): string {
   const { model, budget } = extractionExecution(input);
   const { toolResults: _mode, headTailChars: _chars, ...extraction } = budget;
   return digest({ contextWindow: model.contextWindow, maxTokens: model.maxTokens, extraction, imageTokens: input.config.imageTokens,
-    ...(legacy ? {} : { baseUrl: model.baseUrl }) });
+    ...(legacy ? {} : { baseUrl: model.baseUrl }), ...(input.retention === "none" ? { retention: input.retention } : {}) });
 }
 export function effectiveExtractionSource(input: Snapshot): ActiveEntry[] {
   return input.config.toolResultCleanup !== false && input.priorCleanup?.length
@@ -63,7 +63,7 @@ function valid(value: unknown): value is MaintenanceCalibrationRecord {
       !integer(overflow.extractionInputLimit, 1) || !integer(overflow.outputReserveTokens, 1) ||
       (overflow.reportedInputTokens !== null && !integer(overflow.reportedInputTokens)) ||
       (overflow.errorMessage !== undefined && typeof overflow.errorMessage !== "string"))) return false;
-  if (value.refusal !== undefined && (!validRefusal(value.refusal) || value.refusal.cut >= value.sourceEntryIds.length || overflow === undefined)) return false;
+  if (value.refusal !== undefined && (!validRefusal(value.refusal) || value.refusal.cut > value.sourceEntryIds.length || overflow === undefined)) return false;
   if (measurement !== undefined && (!record(measurement) || !ids(measurement.sourceEntryIds) || !integer(measurement.estimatedInputTokens) ||
       !integer(measurement.actualInputTokens, 1) || !integer(measurement.undercountTokens) ||
       measurement.undercountTokens !== Math.max(0, measurement.actualInputTokens - measurement.estimatedInputTokens))) return false;
@@ -75,7 +75,7 @@ export function selectMaintenanceCalibration(input: Snapshot, records: readonly 
   if (!records.length) return [];
   const { model, budget } = extractionExecution(input);
   const limits = limitsDigest(input);
-  const legacyLimits = sameExecutionModel(model, input.model) ? limitsDigest(input, true) : undefined;
+  const legacyLimits = input.retention !== "none" && sameExecutionModel(model, input.model) ? limitsDigest(input, true) : undefined;
   const refusals = new Map<string, MaintenanceCalibrationRecord>();
   let measured: MaintenanceCalibrationRecord | undefined, context: string | undefined;
   const prefixes = new Map<number, string>();
@@ -211,7 +211,7 @@ export function sameRejectedRequest(overflow: ProviderOverflow | undefined, acti
 /** Failed attempts save evidence only. Successful native handoffs rebind the measured correction to original K,
  * whose source is still active after compaction, while retaining the measured request's original provenance. */
 export function maintenanceCalibrationRecord(input: Snapshot, result: MaintenanceResult, committed: MaintenanceCandidate | undefined = result.ok ? result.candidate : undefined): MaintenanceCalibrationRecord | undefined {
-  if (result.observations.requests < 1) return;
+  if (result.observations.requests < 1 || committed?.kept.length === 0) return;
   const providerOverflow = committed ? undefined : result.ok ? undefined : result.observations.providerOverflow;
   const measurement = result.observations.maintenanceCalibration ?? (committed ? maintenanceFeedback(input).measurement : undefined);
   if (!providerOverflow && !measurement) return;

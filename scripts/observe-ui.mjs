@@ -4,11 +4,12 @@
 // requires: Built tracked local Pi/Nunc, stock-driver.mjs, Python3 stdlib; no live model.
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { renderMemory } from "../dist/src/engine/memory.js";
-import { StockFixture } from "./stock-driver.mjs";
+import { records, StockFixture, text } from "./stock-driver.mjs";
 
 const strip = text => text.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "").replace(/\x1b\][^\x07]*\x07/g, "").replace(/\x1b_[^\x07]*\x07/g, "");
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -18,7 +19,7 @@ const frame = (proc, mark, n = 8000) => {
   return text.slice(Math.max(0, text.length - n));
 };
 const diagnostics = fixture => fixture.log.filter(e => e.type === "diagnostic");
-const commandUsage = "Usage: /nunc [details | model [<provider/model-id[:thinking]> | session[:thinking] | default] | compact-for <provider/model-id>]";
+const commandUsage = "Usage: /nunc [details | model [<provider/model-id[:thinking]> | session[:thinking] | default] | compact-for <provider/model-id> | flush [<instructions>]]";
 
 async function observeLongProjection() {
   const fixture = await new StockFixture().setup({ compaction: { enabled: false }, timeoutMs: 45000 });
@@ -70,6 +71,84 @@ async function observeLongProjection() {
     result = { status: "PASS", projectionMessages: started.data.messages, projectionMs: ended.data.at - started.data.at, keyboardMs, keyboardSentDuringProjection: sentAt <= ended.data.at };
     return result;
   } finally { await fixture.close(result); }
+}
+
+async function observeFlush(mode) {
+  const dir = await mkdtemp(join(tmpdir(), "nunc-flush-"));
+  const fixture = new StockFixture();
+  try {
+    await fixture.setup({ artifactParent: dir, compaction: { enabled: false, keepRecentTokens: 1 } });
+    fixture.env.NUNC_PTY_COLS = "140";
+    const proc = fixture.start(mode);
+    const start = await fixture.wait(() => fixture.log.find(e => e.type === "start" && e.data.mode === mode), "flush stock loader");
+    const retired = "Close the first topic with this historical sentinel.";
+    const next = "Start a new topic after the flush.";
+    const instructions = "Consolidate the completed topic.";
+    await proc.prompt(retired);
+    const before = (await fixture.wait(() => fixture.log.findLast(e => e.type === "snapshot" && e.data.phase === "settled"), "persisted pre-flush turn")).data;
+    const mark = proc.stdout.length;
+    if (mode === "rpc") await proc.send(`/nunc flush ${instructions}`);
+    else {
+      proc.keys("/nunc flu");
+      await fixture.wait(() => /Consolidate memory and retire all active conversation history/.test(frame(proc, mark)), "native flush completion");
+      proc.keys("\t");
+      const completed = proc.stdout.length;
+      proc.keys(` ${instructions}`);
+      await fixture.wait(() => frame(proc, completed).includes(`/nunc flush ${instructions}`), "Tab accepts flush with free-form instructions");
+      proc.keys("\r");
+    }
+    const saved = await fixture.wait(() => diagnostics(fixture).find(e => /^Saved flush:/.test(e.data.message)), "stock flush completion");
+    assert.equal(saved.data.level, "info");
+    if (mode === "tui") await fixture.wait(() => frame(proc, mark).includes(saved.data.message), "summary visible after native chat clearing");
+    const disk = (await readFile(before.file, "utf8")).trim().split("\n").map(JSON.parse);
+    const checkpoints = disk.filter(e => e.type === "compaction");
+    assert.equal(checkpoints.length, 1);
+    const [checkpoint] = checkpoints;
+    assert.equal(checkpoint.parentId, before.leaf);
+    assert.equal(checkpoint.firstKeptEntryId, checkpoint.id);
+    assert.equal(checkpoint.details.nunc.slots.length, 1);
+    assert.deepEqual(fixture.requests.map(r => r.kind), ["main", "maintenance"]);
+    const extraction = fixture.requests[1].payload;
+    assert.deepEqual(records(extraction).filter(row => row.region).map(row => row.region), ["B", "B"]);
+    assert.match(JSON.stringify(extraction), /Explicit topic-boundary flush/);
+    assert(JSON.stringify(extraction).includes(instructions));
+    const count = diagnostics(fixture).length;
+    await proc.send("/nunc details");
+    const details = await fixture.wait(() => diagnostics(fixture)[count], "stock flush details");
+    const cut = "B 2 · K 0 · firstKept none";
+    assert(details.data.message.includes(cut));
+    assert.doesNotMatch(details.data.message, /Normal-trigger headroom|reserveTokens/);
+    if (mode === "tui") {
+      const opened = proc.stdout.length;
+      proc.keys("\x1b[18~");
+      await fixture.wait(() => /\[Slots\]/.test(frame(proc, opened)), "F7 after flush");
+      proc.keys("\t");
+      await fixture.wait(() => /\[Context\]/.test(frame(proc, opened)), "Context after flush");
+      const selected = proc.stdout.length;
+      proc.keys("\x1b[B\x1b[B");
+      await fixture.wait(() => /→ Last maintenance/.test(frame(proc, selected)), "select last maintenance");
+      // The observation may wrap or scroll on the native viewport.
+      if (!frame(proc, selected).includes(cut)) {
+        const page = proc.stdout.length;
+        proc.keys("\x1b[6~");
+        await fixture.wait(() => frame(proc, page).includes(cut), "Context shows retain-none cut");
+      }
+      proc.keys("\x1b");
+      await delay(100);
+    }
+    await proc.prompt(next);
+    assert.deepEqual(fixture.requests.map(r => r.kind), ["main", "maintenance", "main"]);
+    const messages = fixture.requests[2].payload.messages.filter(m => m.role !== "system" && m.role !== "developer");
+    assert.deepEqual(messages.map(m => m.role), ["user", "user"]);
+    assert.equal(text(messages[0]), next);
+    assert(text(messages[1]).includes(checkpoint.details.nunc.slots[0].text));
+    assert(!JSON.stringify(messages).includes(retired));
+    await proc.quit();
+    return { mode, host: start.data.sdkVersion, requests: fixture.requests.length, retiredEntries: 2 };
+  } finally {
+    try { await fixture.close(); }
+    finally { await rm(dir, { recursive: true, force: true }); }
+  }
 }
 
 const f = await new StockFixture().setup({ ...(process.argv[2] ? { artifactParent: process.argv[2] } : {}) });
@@ -367,9 +446,11 @@ try {
     await short.close({ status: "short-screen" });
   }
   const projection = await observeLongProjection();
+  const flush = [await observeFlush("rpc"), await observeFlush("tui")];
   outcome = {
     status: "PASS",
     projectionResponsive: projection.status === "PASS",
+    flush,
     projectionMessages: projection.projectionMessages,
     projectionMs: projection.projectionMs,
     keyboardMs: projection.keyboardMs,

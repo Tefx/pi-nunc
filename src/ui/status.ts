@@ -18,7 +18,7 @@ export interface CompactFooterInput {
 }
 export interface DiagnosticNote { level: "warning" | "error" | "info"; message: string }
 
-export const COMMAND_USAGE = "Usage: /nunc [details | model [<provider/model-id[:thinking]> | session[:thinking] | default] | compact-for <provider/model-id>]";
+export const COMMAND_USAGE = "Usage: /nunc [details | model [<provider/model-id[:thinking]> | session[:thinking] | default] | compact-for <provider/model-id> | flush [<instructions>]]";
 export const UNLOAD_LIMIT = "Manual edits not yet absorbed by the next native compaction need a current Nunc to interpret; unload or older Nunc still reads the last native summary.";
 export const DIAGNOSTIC_LIMIT = 20;
 
@@ -26,6 +26,7 @@ const COMPLETIONS = [
   { value: "details", label: "details", description: "Complete memory, budget, maintenance, and diagnostic report" },
   { value: "model", label: "model", description: "Inspect or change the maintenance execution model for this session" },
   { value: "compact-for", label: "compact-for", description: "Compact for a target model without switching the session model" },
+  { value: "flush", label: "flush", description: "Consolidate memory and retire all active conversation history" },
 ] as const;
 
 type Completion = { value: string; label: string; description: string };
@@ -85,6 +86,7 @@ function modelCompletions(query: string, catalog: Model<Api>[], options?: ModelC
 
 export function commandCompletions(prefix: string, models: Model<Api>[] = [], options?: ModelCompletions): Completion[] | null {
   const trimmed = prefix.trimStart();
+  if (/^flush\s/i.test(trimmed)) return null;
   const model = /^model\s+(.*)$/i.exec(trimmed);
   if (model) {
     const hits = modelCompletions(model[1]!.trim().toLowerCase(), models, options);
@@ -215,26 +217,36 @@ export function budgetLines(current: CurrentContext): string[] {
   ];
 }
 
+export function maintenanceCutLabel(cut: LastMaintenanceContext["cut"], firstKeptEntryId = cut?.firstKeptEntryId): string {
+  if (firstKeptEntryId === undefined) return "B/K unknown (no extraction cut yet)";
+  const anchor = `firstKept ${firstKeptEntryId ?? "none"}`;
+  // A candidate anchor can be shown independently of the observed request.
+  return cut && cut.firstKeptEntryId === firstKeptEntryId
+    ? `B ${cut.retiredEntryIds.length} · K ${cut.keptEntryIds.length} · ${anchor}` : anchor;
+}
+
 export function maintenanceLines(last: LastMaintenanceContext | undefined): string[] {
   if (!last) return ["No maintenance record in this context."];
   const engine = last.engine ?? (last.native === "pending" ? "pending" : "not observed");
+  const after = last.native === "saved" ? last.after : undefined;
   const lines = [
     `Main session model: ${modelLabel(last.model)} (${last.model.api})`,
     ...(last.modelWindow === undefined ? [] : [`Main window: ${thousands(last.modelWindow)}`]),
     ...extractionLines(last),
     ...(last.target ? [`Target: ${last.target.provider}/${last.target.modelId}`] : []),
     `Observed: ${new Date(last.observedAt).toISOString()}`,
-    `Scope: last-maintenance · ${last.reason ?? "unknown reason"}`,
+    `Scope: last-maintenance · ${last.reason ?? "unknown reason"}${last.retention === undefined ? "" : ` · retention ${last.retention}`}`,
     `Engine: ${engine} · native ${last.native}${last.invalidated ? " · invalidated" : ""}`,
     `Response stop reason: ${last.stopReason ?? "unknown"}`,
-    last.candidate ? `${last.fallback ? "Mechanical" : "Engine"} candidate: ${last.candidate.memory.slots.length} slots @ ${last.candidate.firstKeptEntryId}` : "Engine candidate: none",
-    last.native === "saved" && last.after
-      ? `Native save: saved · after ${last.after.memory.slots.length} slots`
+    maintenanceCutLabel(last.cut),
+    last.candidate ? `${last.fallback ? "Mechanical" : "Engine"} candidate: ${last.candidate.memory.slots.length} slots · ${maintenanceCutLabel(last.cut, last.candidate.firstKeptEntryId)}` : "Engine candidate: none",
+    after
+      ? `Native save: saved · after ${after.memory.slots.length} slots`
       : `Native save: ${last.native}${last.native === "saved" ? "" : " (candidate success is not a native save)"}`,
   ];
   const cleanup = last.candidate?.cleanup;
   if (cleanup) {
-    lines.push(`Tool-result cleanup (${last.after ? "saved checkpoint" : "candidate; not saved"}): ${cleanup.persisted} persisted / ${cleanup.applied} applied · ${cleanup.unavailable.length} unavailable`);
+    lines.push(`Tool-result cleanup (${after ? "saved checkpoint" : "candidate; not saved"}): ${cleanup.persisted} persisted / ${cleanup.applied} applied · ${cleanup.unavailable.length} unavailable`);
     const reasons = new Map<string, number>();
     for (const { reason } of cleanup.unavailable) reasons.set(reason, (reasons.get(reason) ?? 0) + 1);
     for (const [reason, count] of reasons) lines.push(`Cleanup unavailable: ${reason} (${count})`);
@@ -259,9 +271,11 @@ export function maintenanceLines(last: LastMaintenanceContext | undefined): stri
       ...((a.calibratedUndercountTokens ?? 0) > 0 ? [`Maintenance calibration: +${thousands(a.calibratedUndercountTokens!)} → planned ${thousands(a.extractionPlanningTokens ?? a.extractionTokens + a.calibratedUndercountTokens!)} (prior maintenance usage; uncertain)`] : []),
       `Last-maintenance input plan: ${thousands(a.extractionInputLimit)}`,
       `Maintenance output: planned reserve ${thousands(a.outputReserveTokens)} · serialized cap ${a.outputCapTokens === null ? "none" : thousands(a.outputCapTokens)} (reasoning + JSON included)${a.outputDesiredTokens !== undefined ? ` · desired ${thousands(a.outputDesiredTokens)}${a.outputLimitedBy !== undefined ? ` · limit ${a.outputLimitedBy}` : ""}` : ""}`,
-      `Normal-trigger headroom: ${a.normalHeadroomSufficient ? "sufficient" : a.suggestedReserveTokens == null ? "insufficient" : "insufficient; suggest reserveTokens ≥ " + thousands(a.suggestedReserveTokens)}`,
-      ...(!a.normalHeadroomSufficient && a.suggestedReserveTokens === undefined
-        ? ["No reserveTokens recommendation within a viable main trigger."] : []),
+      ...(last.retention === "none" ? [] : [
+        `Normal-trigger headroom: ${a.normalHeadroomSufficient ? "sufficient" : a.suggestedReserveTokens == null ? "insufficient" : "insufficient; suggest reserveTokens ≥ " + thousands(a.suggestedReserveTokens)}`,
+        ...(!a.normalHeadroomSufficient && a.suggestedReserveTokens === undefined
+          ? ["No reserveTokens recommendation within a viable main trigger."] : []),
+      ]),
       `Over-plan records: input ${a.inputExceededPlan ? "yes" : "no"} / output ${a.outputExceededPlan ? "yes" : "no"}`,
     );
     if (a.mainAfterTokens != null && a.growthTokens != null) lines.push(`Candidate post-compaction runway: input ${thousands(a.mainAfterTokens)} / trigger ${thousands(a.effectiveTrigger)} · growth ${thousands(a.growthTokens)}${isNarrowRunway(a.growthTokens, a.effectiveTrigger) ? " · narrow" : ""} (forecast, not a native save)`);
@@ -269,7 +283,7 @@ export function maintenanceLines(last: LastMaintenanceContext | undefined): stri
       `Memory planning limit: ${thousands(a.memoryLimit)}${a.memoryReserveTokens === undefined ? "" : ` · reserved ${thousands(a.memoryReserveTokens)}`}`,
       `Memory hard limit: ${a.memoryHardLimit == null ? "none (elastic maintenance)" : `${thousands(a.memoryHardLimit)} (explicit; may block maintenance)`}`);
     if (a.memoryTokens !== null) {
-      const label = last.after && last.engine === "ok" && !last.fallback ? "Saved checkpoint M" : "Candidate M (not saved)";
+      const label = after && last.engine === "ok" && !last.fallback ? "Saved checkpoint M" : "Candidate M (not saved)";
       lines.push(`${label}: ${thousands(a.memoryTokens)} tokens${a.memoryTargetExceeded ? " · over target; required retained" : ""}`);
     }
     if (a.planning) {

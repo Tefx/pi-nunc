@@ -20801,3 +20801,610 @@ phases:
       with 0 CJK/local paths/private hostnames and 12/12 relative Markdown links (9/9
       anchors) resolved; peer verify-live 40-call / 207,010-token / $0.20140345 Pi
       catalog estimate reconciled cleanly.'
+- id: nunc-retain-none-flush
+  name: Retain-None Topic-Boundary Flush (/nunc flush)
+  status: done
+  gate: 'All [F-01]..[F-09] contracts from docs/RETAIN-NONE-FLUSH.md (Status: Implemented)
+    verified on candidate HEAD via passing offline check:ci (including unpacked tarball
+    export & flush-policy smoke), scripts/check.mjs all, dual stock-host (locked 1.7.0
+    + dynamically resolved 1.9.0 via NUNC_STOCK_HOST) CLI/RPC/TUI smoke, zero paid
+    external LLM calls (PI_OFFLINE=1), unchanged policies/default.md / package.json
+    / package-lock.json / tsconfig.json / .github/**, 100% English diff with 0 CJK
+    / 0 machine-local paths and resolved Markdown links/anchors, and peer verify-runtime
+    + FULL gate-reviewer PASS on the identical HEAD.'
+  depends_on:
+  - nunc-memory-snr-and-target-convergence
+  steps:
+  - id: nunc-retain-none-flush.engine
+    name: Implement retain-none engine mechanism, calibration isolation, and CLI flush
+      policy helper
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [F-01] src/engine/types.ts (MaintenanceInput, Observations, MaintenanceCandidate,\
+      \ MaintenanceResult):\n  - Add optional retention?: \"rolling\" | \"none\" on\
+      \ MaintenanceInput (default \"rolling\") and Observations (populated on both\
+      \ ok: true and ok: false attempts that initialize observations); omit Accounting.suggestedReserveTokens\
+      \ when retention === \"none\".\n  - Widen ok: true candidate.firstKeptEntryId\
+      \ to string | null (null with kept.length === 0 iff retention === \"none\";\
+      \ non-empty string matching kept[0].entryId iff \"rolling\"), keeping ok: false\
+      \ fallbackCandidate.firstKeptEntryId and MechanicalFallbackInfo.firstKeptEntryId\
+      \ strictly string.\n- [F-02] src/engine/engine.ts (maintain):\n  - Validate\
+      \ retention (\"CONFIG\") and reject retention === \"none\" && target !== undefined\
+      \ (\"CONFIG\") before any extraction call.\n  - Validate active and tool-call/result\
+      \ closure (active.length >= 1, pending.size === 0) and eligibleKeptEntryIds\
+      \ / eligibleUsageEntryIds integrity without requiring eligibleKeptEntryIds to\
+      \ admit a kept start under retention === \"none\".\n  - Under retention ===\
+      \ \"none\", admit active.length >= 1 even when legalCuts(active).length ===\
+      \ 0 with cut = active.length, kept = [], keepTarget = 0, keptTokens = 0, fallbackCandidate\
+      \ = undefined; honor configured extraction.toolResults (\"auto\" two-stage over\
+      \ B or \"full\"); compute afterPlan / mainAfterTokens / growthTokens against\
+      \ effectiveKept = []; skip unsolicited toolResultEdits (persisted = [], applied\
+      \ = []); populate observations.retention and omit suggestedReserveTokens.\n\
+      - [F-03] src/engine/request.ts (extractionContext, prompt):\n  - When cut ===\
+      \ source.length, emit all source entries in region \"B\", zero in region \"\
+      K\", semanticCandidateScope = [], and no cleanupCandidates block; state in the\
+      \ system prompt that all active history retires in B and K is empty (0 messages\
+      \ remain in main context) while preserving rolling wording and promptDigest\
+      \ when cut < source.length.\n- [F-04] src/engine/calibration.ts (validCalibrationRecord,\
+      \ limitsDigest, maintenanceCalibrationRecord, sameRejectedRequest):\n  - Allow\
+      \ 0 <= refusal.cut <= value.sourceEntryIds.length; isolate \"none\" vs \"rolling\"\
+      \ in limitsDigest while keeping rolling v1 digests byte-identical; return undefined\
+      \ from maintenanceCalibrationRecord when committed && committed.kept.length\
+      \ === 0.\n- [F-07] src/engine/policy.ts & src/engine/index.ts:\n  - Keep policies/default.md\
+      \ untouched; export a minimal CLI-only topic-boundary flush policy supplement\
+      \ helper appending only the explicit topic-boundary delta and continuing-necessity\
+      \ required precedence to PolicySnapshot.builtin (never injected automatically\
+      \ by maintain()).\n- Compile-safe Wave 1 seam (src/pi/context.ts, src/index.ts):\n\
+      \  - Widen MaintenanceStart.retention, LastMaintenanceContext.retention, and\
+      \ LastMaintenanceContext cut/candidate firstKeptEntryId to string | null in\
+      \ src/pi/context.ts and add a narrow compile-safe non-null guard in src/index.ts\
+      \ so Wave 1 compiles cleanly and unblocks parallel Wave 2 steps.\n- Tests (tests/engine/**):\
+      \ add unit coverage for all [F-01]..[F-04] and flush policy obligations in existing\
+      \ domain suites (and/or tests/engine/retain-none.test.ts; no patch-named test\
+      \ files).\n\nImplementation Notes (Non-Binding):\n- Introduce a RollingMaintenanceCandidate\
+      \ subtype (firstKeptEntryId: string) for fallbackCandidate and noteFallback\
+      \ so rolling callers keep strict string typing without casts.\n- Preserve exact\
+      \ rolling promptDigest suffix stripping and legacy rolling limitsDigest compatibility\
+      \ in tests/engine/calibration.test.ts and tests/engine/consolidation-context.test.ts.\n\
+      - Leave full ContextObserver/contextHealth/UI formatting to Wave 2B (surface)\
+      \ and /nunc flush command wiring to Wave 2A (adapter).\n\nBoundary:\nOwner:\
+      \ software-engineer (isolated worktree, commits to step branch).\nMaterial effects:\
+      \ repository source and offline engine unit tests only; zero paid LLM calls\
+      \ (PI_OFFLINE=1), zero release/policy/manifest edits.\n\nscope.allowed_paths:\n\
+      - src/engine/types.ts\n- src/engine/engine.ts\n- src/engine/request.ts\n- src/engine/calibration.ts\n\
+      - src/engine/policy.ts\n- src/engine/index.ts\n- src/pi/context.ts\n- src/index.ts\n\
+      - tests/engine/**\n\nscope.blocked_paths:\n- plan.yaml\n- policies/default.md\n\
+      - package.json\n- package-lock.json\n- tsconfig.json\n- .github/**\n\nAdmit:\n\
+      - Clean npm run build and passing offline engine unit tests covering all [F-01]..[F-04]\
+      \ and flush policy helper contracts, with rolling tests unchanged and policies/default.md\
+      \ untouched.\n\nRecovery:\n- Fix any strict TypeScript or existing engine test\
+      \ regression in place without weakening assertions; stop and report if an invariant\
+      \ conflicts with docs/RETAIN-NONE-FLUSH.md."
+    verification: env -u NODE_OPTIONS npm run build && env -u NODE_OPTIONS PI_OFFLINE=1
+      PI_SKIP_VERSION_CHECK=1 PI_TELEMETRY=0 node --test dist/tests/engine/*.test.js
+    refs:
+    - docs/RETAIN-NONE-FLUSH.md
+    - src/engine/types.ts
+    - src/engine/engine.ts
+    - src/engine/request.ts
+    - src/engine/calibration.ts
+    - src/engine/policy.ts
+    - src/engine/index.ts
+    - src/pi/context.ts
+    - src/index.ts
+    - tests/engine/calibration.test.ts
+    - tests/engine/compact-for.test.ts
+    - tests/engine/consolidation-context.test.ts
+    - tests/engine/lifecycle.test.ts
+    - tests/engine/policy.test.ts
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-10T08:24:29.635776Z'
+    done_at: '2026-12-10T08:32:50.495288+00:00'
+    evidence: 'Integrated commit f39a11187836e2f6fb7267eb40bc954d73778fda via fast-forward
+      from isolated worktree impl/nunc-retain-none-flush-engine (exact owner software-engineer).
+      Implemented [F-01]..[F-04] and [F-07] retain-none engine mechanism, empty-K
+      extraction framing, mode-isolated calibration & end-cut refusal support, omitted
+      checkpoint calibration on kept.length===0, withTopicBoundaryFlushPolicy helper
+      in src/engine/policy.ts (policies/default.md untouched), and compile-safe Wave
+      1 seam in src/pi/context.ts, src/index.ts, and tests/pi/lifecycle.test.ts:332
+      (authorized non-null assertion). Verification: env -u NODE_OPTIONS npm run build
+      passed; offline node --test dist/tests/engine/*.test.js passed 319/319; targeted
+      rolling lifecycle test passed; frozen files unchanged; zero CJK/local paths.
+      Worktree removed and pruned.'
+  - id: nunc-retain-none-flush.adapter
+    name: Implement /nunc flush adapter lifecycle, unified command intent, and post-settlement
+      handoff
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [F-05] src/index.ts (command-driven compaction state):\n  - Replace\
+      \ scattered command-compaction flags with one mutually exclusive one-shot invocation\
+      \ union (compact-for vs flush) bound to { sessionId, leafId, generation, marker\
+      \ }.\n  - If session_before_compact enters while an invocation is armed without\
+      \ matching (reason, marker, sessionId, leafId, generation), record a hook-owned\
+      \ CANCELLED diagnostic on that invocation and return { cancel: true } immediately\
+      \ without running rolling/default/fallback compaction.\n- [F-06] & [F-07] src/index.ts\
+      \ (registerCommand(\"nunc\"), session_before_compact, matchesCheckpoint, session_compact):\n\
+      \  - Implement /nunc flush [<instructions>] (bare, single-line, and multi-line;\
+      \ unknown spellings like /nunc flushed fail with COMMAND_USAGE) and update the\
+      \ registered /nunc command description.\n  - Require ctx.isIdle() && !ctx.hasPendingMessages(),\
+      \ no concurrent maintenance/UI/command intent, >= 1 user/assistant message on\
+      \ the branch, and an existing on-disk session file before Role B dispatch; do\
+      \ not force toolResults: \"full\" on flush.\n  - On /nunc flush only, apply\
+      \ the CLI topic-boundary flush supplement from src/engine/policy.ts to PolicySnapshot.builtin\
+      \ and compose PolicySnapshot.user from policyFile + non-empty <instructions>\
+      \ (never exposing the internal marker); pass retention: \"none\" into contextView.beginMaintenance\
+      \ and maintain().\n  - Re-verify binding/path/leaf/model/config invariance before\
+      \ any failure calibration append (preserving primary diagnostic on append failure)\
+      \ and before handoff (manager.getLeafId() === binding.leafId); bridge Pi CompactionResult.firstKeptEntryId:\
+      \ string locally when returning firstKeptEntryId: null.\n  - Verify entry.parentId\
+      \ === preFlushLeafId and entry.firstKeptEntryId === (pending.firstKeptEntryId\
+      \ ?? entry.id) in session_compact; keep ConfirmedSaved, CancelledBeforeHandoff,\
+      \ and PersistenceOrOwnershipUnconfirmed distinct; emit post-settlement summary\
+      \ or re-assert PersistenceOrOwnershipUnconfirmed warning across both onComplete\
+      \ and onError (preserving ConfirmedSaved and surfacing any observed onError\
+      \ rejection separately if a synchronous compaction_end listener threw; suppressing\
+      \ generic \"Compaction cancelled\" from clobbering hook-recorded CODE: message\
+      \ diagnostics).\n  - When ctx.compact fails before Nunc hook entry, preserve\
+      \ Pi pre-hook error text without creating LastMaintenanceContext, appending\
+      \ the conditional effective keepRecentTokens: 1 note iff the error is \"Nothing\
+      \ to compact (session too small)\" and effective keepRecentTokens > 1.\n- Tests\
+      \ (tests/pi/flush.test.ts + existing compact-for/lifecycle/calibration suites):\
+      \ cover all docs/RETAIN-NONE-FLUSH.md §3.3 adapter obligations (bare & multi-line\
+      \ flush, bash-only rejection, pre-hook vs unclaimed vs claimed error precedence,\
+      \ nunc:maintenance observations.retention === \"none\", drift calibration suppression,\
+      \ mid-flight leaf cancel, post-handoff parentId mismatch, ConfirmedSaved + throwing\
+      \ compaction_end listener, post-flush [U_next, carrier(M)] & deliverAs: \"nextTurn\"\
+      \ + OpenAI/Anthropic/Google native serializers, /clone & /fork branch copy preservation,\
+      \ nunc_memory_read query/entryIds/originals recovery, and controlled memoryTools:\
+      \ false dependency retention).\n\nImplementation Notes (Non-Binding):\n- Keep\
+      \ CompactionResult.firstKeptEntryId type bridging strictly localized to the\
+      \ session_before_compact return boundary per docs/RETAIN-NONE-FLUSH.md §4.\n\
+      - Do not edit src/pi/context.ts, src/ui/status.ts, or src/ui/context-tree.ts\
+      \ here (owned by parallel Wave 2B step nunc-retain-none-flush.surface); UI formatting\
+      \ and Tab completion assertions uniting both waves land in consolidate.\n\n\
+      Boundary:\nOwner: software-engineer (isolated worktree, commits to step branch).\n\
+      Material effects: adapter source and offline Pi integration tests only; zero\
+      \ paid LLM calls (PI_OFFLINE=1).\n\nscope.allowed_paths:\n- src/index.ts\n-\
+      \ tests/pi/flush.test.ts\n- tests/pi/compact-for.test.ts\n- tests/pi/compact-for-lifecycle.test.ts\n\
+      - tests/pi/lifecycle.test.ts\n- tests/pi/maintenance-calibration.test.ts\n\n\
+      scope.blocked_paths:\n- plan.yaml\n- policies/default.md\n- package.json\n-\
+      \ package-lock.json\n- tsconfig.json\n- .github/**\n\nAdmit:\n- Clean npm run\
+      \ build and passing targeted Pi flush, compact-for, lifecycle, and maintenance-calibration\
+      \ tests.\n\nRecovery:\n- Reconcile any adapter or hook-ordering failure in src/index.ts\
+      \ without weakening assertions; defer cross-wave UI formatting assertions strictly\
+      \ to consolidate via [DEFER_TO_CONSOLIDATE] if needed."
+    verification: env -u NODE_OPTIONS npm run build && env -u NODE_OPTIONS PI_OFFLINE=1
+      PI_SKIP_VERSION_CHECK=1 PI_TELEMETRY=0 node --test dist/tests/pi/flush.test.js
+      dist/tests/pi/compact-for.test.js dist/tests/pi/compact-for-lifecycle.test.js
+      dist/tests/pi/lifecycle.test.js dist/tests/pi/maintenance-calibration.test.js
+    refs:
+    - docs/RETAIN-NONE-FLUSH.md
+    - src/index.ts
+    - tests/pi/compact-for.test.ts
+    - tests/pi/compact-for-lifecycle.test.ts
+    - tests/pi/lifecycle.test.ts
+    - tests/pi/maintenance-calibration.test.ts
+    depends_on:
+    - nunc-retain-none-flush.engine
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-10T08:32:54.102021Z'
+    done_at: '2026-12-10T08:51:09.312735+00:00'
+    evidence: 'Integrated commit a859d4e2679d5981ce712208be19e2857130f9c5 via rebase
+      onto 175cd4b and fast-forward from isolated worktree impl/nunc-retain-none-flush-adapter
+      (original commit 2a223a9, exact owner software-engineer). Implemented [F-05],
+      [F-06], and [F-07] adapter in src/index.ts: unified mutually exclusive command-intent
+      union (compact-for vs flush), /nunc flush [<instructions>] preflight/materialized-session/idle
+      guards, withTopicBoundaryFlushPolicy builtin composition + user instructions
+      composition, narrow CompactionResult.firstKeptEntryId .d.ts bridge, parentId
+      & firstKeptEntryId ?? entry.id verification in session_compact, ConfirmedSaved
+      / CancelledBeforeHandoff / PersistenceOrOwnershipUnconfirmed separation surviving
+      compaction_end listener throws, pre-hook error preservation + conditional keepRecentTokens:
+      1 note, and comprehensive tests in tests/pi/flush.test.ts + compact-for alignment.
+      Build and 104/104 offline Pi tests passed; frozen files unchanged; zero CJK/local
+      paths. Worktree removed and pruned.'
+  - id: nunc-retain-none-flush.surface
+    name: Implement retain-none context health isolation, /nunc flush completions,
+      and symmetric UI formatting
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [F-08] src/pi/context.ts (ContextObserver, captureSentCut, contextHealth):\n\
+      \  - Record retention?: \"rolling\" | \"none\" on MaintenanceStart and LastMaintenanceContext\
+      \ (populated from input.retention and result.observations.retention on both\
+      \ ok: true and ok: false attempts).\n  - In captureSentCut, coalesce keptEntryIds[0]\
+      \ ?? null whenever retiredEntryIds.length > 0 so observed retain-none requests\
+      \ record B > 0, K = 0, firstKeptEntryId: null while pre-authorization failures\
+      \ keep cut undefined.\n  - Exclude retention === \"none\" checkpoints from contextHealth\
+      \ measured headroomAdvisory (retaining static rolling headroom where applicable,\
+      \ and preserving independent post-flush F + M runway advisory).\n- [F-07] &\
+      \ [F-08] src/ui/status.ts & src/ui/context-tree.ts (COMMAND_USAGE, commandCompletions,\
+      \ maintenanceLines, contextMaintenanceEntries):\n  - Update COMMAND_USAGE to\
+      \ \"Usage: /nunc [details | model [<provider/model-id[:thinking]> | session[:thinking]\
+      \ | default] | compact-for <provider/model-id> | flush [<instructions>]]\".\n\
+      \  - Add top-level flush completion in commandCompletions alongside details,\
+      \ model, and compact-for, returning null when the prefix begins with \"flush\
+      \ \" (trailing space or argument text) so free-form instructions are never shadowed.\n\
+      \  - Share consistent retain-none cut/candidate presentation across /nunc details\
+      \ (maintenanceLines) and F7 Context (src/ui/context-tree.ts): unknown when unobserved,\
+      \ \"B <N> · K 0 · firstKept none\" when firstKeptEntryId === null (never literal\
+      \ \"null\"), omit or mark inapplicable rolling \"Normal-trigger headroom\" and\
+      \ reserveTokens advice on retention === \"none\" records, and render After only\
+      \ when native save is confirmed (\"saved\").\n- Caller/test alignment (scripts/observe-ui.mjs,\
+      \ tests/pi/context-view.test.ts, tests/pi/reporting.test.ts, tests/pi/footer.test.ts,\
+      \ tests/pi/config.test.ts, tests/pi/overlay-contract.test.ts):\n  - Update hardcoded\
+      \ commandUsage in scripts/observe-ui.mjs and top-level completion / COMMAND_USAGE\
+      \ expectations in tests/pi/footer.test.ts and tests/pi/config.test.ts; add unit\
+      \ coverage for captureSentCut retain-none, contextHealth measured-headroom exclusion,\
+      \ flush completions (including \"flush \" -> null), and symmetric /nunc details\
+      \ + F7 Context \"B <N> · K 0 · firstKept none\" rendering without literal \"\
+      null\" or rolling headroom advice.\n\nImplementation Notes (Non-Binding):\n\
+      - Keep src/index.ts untouched in this step (owned by parallel Wave 2A step nunc-retain-none-flush.adapter);\
+      \ src/index.ts already delegates \"\", \"f\", \"flush\", and \"flush <text>\"\
+      \ to commandCompletions(prefix).\n- Share a small pure cut/candidate label helper\
+      \ in src/ui/status.ts imported by src/ui/context-tree.ts to guarantee zero formatting\
+      \ drift between /nunc details and F7 Context.\n\nBoundary:\nOwner: software-engineer\
+      \ (isolated worktree, commits to step branch).\nMaterial effects: context observer,\
+      \ UI formatter, observe-ui usage constant, and offline Pi/UI unit tests only;\
+      \ zero paid LLM calls (PI_OFFLINE=1).\n\nscope.allowed_paths:\n- src/pi/context.ts\n\
+      - src/ui/status.ts\n- src/ui/context-tree.ts\n- scripts/observe-ui.mjs\n- tests/pi/context-view.test.ts\n\
+      - tests/pi/reporting.test.ts\n- tests/pi/footer.test.ts\n- tests/pi/config.test.ts\n\
+      - tests/pi/overlay-contract.test.ts\n\nscope.blocked_paths:\n- plan.yaml\n-\
+      \ policies/default.md\n- package.json\n- package-lock.json\n- tsconfig.json\n\
+      - .github/**\n\nAdmit:\n- Clean npm run build and passing context-view, reporting,\
+      \ footer, config, and overlay-contract tests.\n\nRecovery:\n- Fix any type or\
+      \ formatting mismatch in place without weakening existing assertions; leave\
+      \ cross-wave /nunc flush end-to-end assertions to consolidate."
+    verification: env -u NODE_OPTIONS npm run build && env -u NODE_OPTIONS PI_OFFLINE=1
+      PI_SKIP_VERSION_CHECK=1 PI_TELEMETRY=0 node --test dist/tests/pi/context-view.test.js
+      dist/tests/pi/reporting.test.js dist/tests/pi/footer.test.js dist/tests/pi/config.test.js
+      dist/tests/pi/overlay-contract.test.js
+    refs:
+    - docs/RETAIN-NONE-FLUSH.md
+    - src/pi/context.ts
+    - src/ui/status.ts
+    - src/ui/context-tree.ts
+    - scripts/observe-ui.mjs
+    - tests/pi/context-view.test.ts
+    - tests/pi/reporting.test.ts
+    - tests/pi/footer.test.ts
+    - tests/pi/config.test.ts
+    - tests/pi/overlay-contract.test.ts
+    depends_on:
+    - nunc-retain-none-flush.engine
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-10T08:32:54.102191Z'
+    done_at: '2026-12-10T08:51:08.553129+00:00'
+    evidence: 'Integrated commit 175cd4bf545dd55b89e94e4c789bb3cf126614fb via fast-forward
+      from isolated worktree impl/nunc-retain-none-flush-surface (exact owner software-engineer).
+      Implemented [F-07] surface & [F-08]: persisted retention on MaintenanceStart/LastMaintenanceContext
+      and lastCommittedMaintenance in src/pi/context.ts, coalesced captureSentCut
+      firstKeptEntryId to null when kept is empty, excluded retention === ''none''
+      checkpoints from contextHealth measured headroomAdvisory, updated COMMAND_USAGE
+      and commandCompletions (''flush'' top-level + ''flush '' -> null) in src/ui/status.ts
+      and scripts/observe-ui.mjs, shared maintenanceCutLabel across /nunc details
+      and F7 Context (''B <N> · K 0 · firstKept none'', rolling headroom/reserveTokens
+      advice suppressed, After gated on native === ''saved''). Build and 151/151 offline
+      surface/UI tests passed; frozen files unchanged; zero CJK/local paths. Worktree
+      removed and pruned.'
+  - id: nunc-retain-none-flush.consolidate
+    name: Consolidate end-to-end tracer, tarball check, synchronized docs, and dual-host
+      stock smoke
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n\n\
+      Deliver:\n- [F-09] End-to-end Consumer(Producer(x)) tracer closure (tests/pi/flush.test.ts):\n\
+      \  - Extend tests/pi/flush.test.ts to verify the full docs/RETAIN-NONE-FLUSH.md\
+      \ §2.6 unstubbed tracer across merged Wave 2A (adapter) + Wave 2B (surface):\
+      \ /nunc flush command + Tab completion + COMMAND_USAGE, persisted self-retaining\
+      \ CompactionEntry, post-compaction_end summary surviving chat clearing, /nunc\
+      \ details and F7 Context both rendering \"B <N> · K 0 · firstKept none\" with\
+      \ rolling Normal-trigger headroom suppressed and contextHealth measured headroom\
+      \ excluded, next-turn [U_next, carrier(M)] projection, and nunc_memory_read\
+      \ L2 recovery. Close any [DEFER_TO_CONSOLIDATE] seam or dedup between src/index.ts,\
+      \ src/pi/context.ts, src/ui/status.ts, and src/ui/context-tree.ts.\n- [F-09]\
+      \ Packaged tarball smoke (scripts/check.mjs):\n  - Extend checkTarball() in\
+      \ scripts/check.mjs to verify packaged export and CLI flush-policy supplement\
+      \ loading/behavior from the unpacked tarball outside the checkout while preserving\
+      \ the missing policies/default.md CONFIG/ENOENT negative control.\n- [F-09]\
+      \ Synchronized contract documentation (14 files per docs/RETAIN-NONE-FLUSH.md\
+      \ §3.3):\n  - Update docs/RETAIN-NONE-FLUSH.md (Status: Implemented), README.md,\
+      \ and docs/{CONSTITUTION,MAINTENANCE-SCHEMA-AND-FALLBACK,DESIGN,ENGINE,EXTRACTION,POLICY,CAPACITY,TOOL-RESULT-CLEANUP,ACTIVE-MEMORY,STABLE-MEMORY,PI,UI}.md\
+      \ keeping policies/default.md completely unchanged, 100% English (0 CJK, 0 machine-local\
+      \ paths or private hostnames), and all relative Markdown links and #anchor fragments\
+      \ resolving cleanly.\n- Consolidation verification barrier:\n  - Run env -u\
+      \ NODE_OPTIONS npm run check:ci and env -u NODE_OPTIONS PI_OFFLINE=1 PI_SKIP_VERSION_CHECK=1\
+      \ PI_TELEMETRY=0 node scripts/check.mjs all.\n  - Run stock CLI/RPC/TUI smoke\
+      \ (scripts/observe-stock.mjs rpc, scripts/observe-stock.mjs tui, scripts/observe-ui.mjs,\
+      \ and real stock-host /nunc flush RPC/TUI smoke) against both locked 1.7.0 (default)\
+      \ and dynamically resolved installed 1.9.0 via NUNC_STOCK_HOST (resolved dynamically\
+      \ at runtime from command -v pi, never hardcoding user paths).\n\nImplementation\
+      \ Notes (Non-Binding):\n- Resolve an external 1.9.0 Pi host dynamically via\
+      \ node/sh from $(command -v pi) (checking ../install/current-version -> ../install/releases/<ver>/node_modules/@earendil-works/pi-coding-agent\
+      \ and ../lib/node_modules/@earendil-works/pi-coding-agent) rather than hardcoding\
+      \ paths.\n- Verify git diff --quiet 3f15ac4..HEAD -- policies/default.md package.json\
+      \ package-lock.json tsconfig.json .github and check all added lines across src/,\
+      \ docs/, README.md, scripts/, tests/ for zero CJK, zero machine-local home paths,\
+      \ and zero private hostnames.\n\nBoundary:\nOwner: software-engineer (isolated\
+      \ worktree, commits to step branch).\nMaterial effects: repository consolidation\
+      \ edits, tarball check, contract docs, and offline/local-mock stock-host verification\
+      \ only; zero paid LLM calls (PI_OFFLINE=1), zero git tags, zero npm publish.\n\
+      \nscope.allowed_paths:\n- src/index.ts\n- src/pi/context.ts\n- src/ui/status.ts\n\
+      - src/ui/context-tree.ts\n- scripts/check.mjs\n- scripts/observe-ui.mjs\n- tests/pi/flush.test.ts\n\
+      - README.md\n- docs/RETAIN-NONE-FLUSH.md\n- docs/CONSTITUTION.md\n- docs/MAINTENANCE-SCHEMA-AND-FALLBACK.md\n\
+      - docs/DESIGN.md\n- docs/ENGINE.md\n- docs/EXTRACTION.md\n- docs/POLICY.md\n\
+      - docs/CAPACITY.md\n- docs/TOOL-RESULT-CLEANUP.md\n- docs/ACTIVE-MEMORY.md\n\
+      - docs/STABLE-MEMORY.md\n- docs/PI.md\n- docs/UI.md\n\nscope.blocked_paths:\n\
+      - plan.yaml\n- policies/default.md\n- package.json\n- package-lock.json\n- tsconfig.json\n\
+      - .github/**\n\nAdmit:\n- Passing check:ci, scripts/check.mjs all, dual stock-host\
+      \ (1.7.0 + 1.9.0) CLI/RPC/TUI smoke, zero link/anchor errors across all 14 updated\
+      \ docs, clean diff hygiene, and frozen files unchanged.\n\nRecovery:\n- Fix\
+      \ any cross-wave integration seam, doc anchor mismatch, tarball smoke issue,\
+      \ or stock-host regression in place without weakening checks or touching blocked\
+      \ files."
+    verification: env -u NODE_OPTIONS npm run check:ci && env -u NODE_OPTIONS PI_OFFLINE=1
+      PI_SKIP_VERSION_CHECK=1 PI_TELEMETRY=0 node scripts/check.mjs all && git diff
+      --quiet 3f15ac4..HEAD -- policies/default.md package.json package-lock.json
+      tsconfig.json .github
+    refs:
+    - docs/RETAIN-NONE-FLUSH.md
+    - scripts/check.mjs
+    - scripts/observe-ui.mjs
+    - scripts/observe-stock.mjs
+    - scripts/stock-driver.mjs
+    - README.md
+    - docs/CONSTITUTION.md
+    - docs/MAINTENANCE-SCHEMA-AND-FALLBACK.md
+    - docs/DESIGN.md
+    - docs/ENGINE.md
+    - docs/EXTRACTION.md
+    - docs/POLICY.md
+    - docs/CAPACITY.md
+    - docs/TOOL-RESULT-CLEANUP.md
+    - docs/ACTIVE-MEMORY.md
+    - docs/STABLE-MEMORY.md
+    - docs/PI.md
+    - docs/UI.md
+    depends_on:
+    - nunc-retain-none-flush.adapter
+    - nunc-retain-none-flush.surface
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-10T08:51:18.768653Z'
+    done_at: '2026-12-10T09:50:02.942198+00:00'
+    evidence: 'Integrated commit 4359f772a13f6dbfdbcd864cd11bafd501786a51 via fast-forward
+      from isolated worktree impl/nunc-retain-none-flush-consolidate (exact owner
+      software-engineer). Closed [F-09]: extended tests/pi/flush.test.ts with full
+      end-to-end Consumer(Producer(x)) tracer uniting Wave 2A+2B, restored rolling
+      recovery diagnostic precedence in src/index.ts without altering flush failure
+      diagnostics, extended scripts/check.mjs checkTarball() with withTopicBoundaryFlushPolicy
+      + policies/default.md parity + ENOENT negative control, extended scripts/observe-ui.mjs
+      with observeFlush(''rpc'') and observeFlush(''tui''), and synchronized all 14
+      contract docs (docs/RETAIN-NONE-FLUSH.md Status: Implemented; 126 local links/anchors
+      verified). Verification on committed 4359f77: check:ci passed (984/984, 2 skipped,
+      tarball ok), scripts/check.mjs all passed (1301/1301, 2 skipped), stock RPC/TUI/flush
+      smoke passed on locked 1.7.0 and installed 1.9.0, frozen files untouched, zero
+      CJK/local paths. Worktree removed and pruned.'
+  - id: nunc-retain-none-flush.verify-runtime
+    name: Run offline suites, unpacked tarball check, dual stock-host (1.7.0 + 1.9.0)
+      smoke, and hygiene audit
+    status: done
+    description: "step_type: verification\nrepo_change_policy: no_repo_change\n\n\
+      Deliver:\n- Emit verifier.report.v2 on candidate HEAD executing independent\
+      \ offline verification (PI_OFFLINE=1; zero paid external LLM calls; zero repo\
+      \ working-tree or .scratch residue):\n  1. Full offline build, tarball & test\
+      \ suites:\n     - Run env -u NODE_OPTIONS npm run check:ci (verifying build,\
+      \ bundle, unpacked tarball export + flush-policy smoke + missing policies/default.md\
+      \ CONFIG/ENOENT negative control, and engine+pi suites).\n     - Run env -u\
+      \ NODE_OPTIONS PI_OFFLINE=1 PI_SKIP_VERSION_CHECK=1 PI_TELEMETRY=0 node scripts/check.mjs\
+      \ all.\n  2. Dual stock-host CLI/RPC/TUI runtime smoke (locked 1.7.0 + dynamically\
+      \ resolved installed 1.9.0 via NUNC_STOCK_HOST):\n     - Execute scripts/observe-stock.mjs\
+      \ rpc, scripts/observe-stock.mjs tui, and scripts/observe-ui.mjs against both\
+      \ locked 1.7.0 and dynamically resolved 1.9.0 (reporting exact resolved host\
+      \ versions without printing machine-local home paths into tracked files).\n\
+      \     - Execute an isolated os.tmpdir() real stock-host /nunc flush RPC and\
+      \ PTY/TUI probe against both 1.7.0 and 1.9.0 using controlled loopback mocks\
+      \ (PI_OFFLINE=1): verify on-disk self-retaining CompactionEntry (entry.parentId\
+      \ === preFlushLeafId, entry.firstKeptEntryId === entry.id), TUI post-compaction_end\
+      \ summary + chat clearing, symmetric /nunc details & F7 Context \"B <N> · K\
+      \ 0 · firstKept none\" without rolling headroom advice, next-turn zero-prior-R\
+      \ main request, and nunc_memory_read L2 recovery; clean up all temp directories\
+      \ in finally.\n  3. Diff hygiene, link integrity & frozen-file boundary audit\
+      \ on git diff 3f15ac4..HEAD across src/, docs/, README.md, scripts/, tests/,\
+      \ and plan.yaml:\n     - Verify policies/default.md, package.json, package-lock.json,\
+      \ tsconfig.json, and .github/** are unchanged from 3f15ac4; no new git tags\
+      \ or npm publish.\n     - Verify 100% English diff (0 CJK, 0 machine-local home\
+      \ paths, 0 private hostnames) and every relative Markdown link and #anchor fragment\
+      \ across all 14 updated docs resolves cleanly.\n\nImplementation Notes (Non-Binding):\n\
+      - Peer terminal acceptance barrier: verify-runtime and gate share depends_on:\
+      \ [nunc-retain-none-flush.consolidate, nunc-retain-none-flush.repair].\n- Resolve\
+      \ the external 1.9.0 host dynamically via $(command -v pi) realpath and install/current-version\
+      \ (or ../lib/node_modules/@earendil-works/pi-coding-agent) and record only the\
+      \ observed SemVer version (e.g. 1.7.0, 1.9.0) in the verdict summary.\n\nBoundary:\n\
+      Owner: integration-verifier (read-only on repository).\nMaterial effects: strictly\
+      \ read-only on repository; temporary isolated execution under os.tmpdir() with\
+      \ controlled local loopback mocks only (PI_OFFLINE=1), cleaned up before exit.\n\
+      \nscope.allowed_paths: []\n\nscope.blocked_paths:\n- plan.yaml\n- policies/default.md\n\
+      - package.json\n- package-lock.json\n- tsconfig.json\n- .github/**\n\nAdmit:\n\
+      - Complete verifier.report.v2 with passing check:ci, check.mjs all, dual-host\
+      \ (1.7.0 + 1.9.0) stock CLI/RPC/TUI & /nunc flush probes, passing diff/link/frozen-file\
+      \ audit, and clean git status.\n\nRecovery:\n- If the external 1.9.0 host package\
+      \ cannot be located dynamically or any offline/stock probe fails, clean up temp\
+      \ directories and emit FAIL/BLOCKED with exact command/output evidence rather\
+      \ than skipping or substituting."
+    verification: Read-only verifier.report.v2 proving check:ci, scripts/check.mjs
+      all, dual stock-host (1.7.0 + 1.9.0) CLI/RPC/TUI + /nunc flush smoke under PI_OFFLINE=1,
+      frozen-file invariance, and diff/link hygiene with zero repo residue.
+    refs:
+    - docs/RETAIN-NONE-FLUSH.md
+    - scripts/check.mjs
+    - scripts/observe-stock.mjs
+    - scripts/observe-ui.mjs
+    - scripts/stock-driver.mjs
+    depends_on:
+    - nunc-retain-none-flush.consolidate
+    - nunc-retain-none-flush.repair
+    agent: integration-verifier
+    claimed_by: integration-verifier
+    claimed_at: '2026-12-10T10:50:18.072982Z'
+    done_at: '2026-12-10T11:15:58.510349+00:00'
+    evidence: 'Validated verifier.report.v2 (POSITIVE_EVIDENCE, bound to git:0da3feb6ed37b036a84bea2786b1c1921afaaaad)
+      from integration-verifier after repair 01ac541. All [F-01]..[F-09] PROVEN: check:ci
+      passed (985/985, 2 skipped, unpacked tarball export + withTopicBoundaryFlushPolicy
+      + policies/default.md parity + CONFIG/ENOENT negative control); scripts/check.mjs
+      all passed (1302/1302, 2 skipped); dual stock-host (1.7.0 + 1.9.0) observe-stock
+      rpc/tui, observe-ui (flush rpc/tui), and isolated flush+GATE-01+nunc_memory_read
+      L2 probes all passed (exit 0); 14 docs / 126 links / 57 fragments resolved (0
+      unresolved); frozen files unchanged; zero CJK/local paths; clean working tree.'
+  - id: nunc-retain-none-flush.gate
+    name: Phase acceptance gate for Retain-None Topic-Boundary Flush (/nunc flush)
+    status: done
+    description: "step_type: gate\nrepo_change_policy: no_repo_change\n\nDeliver:\n\
+      - Emit gate.report.v2 (gate_kind: PHASE_GATE, mode: FULL) on candidate HEAD\
+      \ verifying end-to-end acceptance against docs/RETAIN-NONE-FLUSH.md and [F-01]..[F-09]:\n\
+      \  - Audit git diff 3f15ac4..HEAD across src/, scripts/, docs/, README.md, tests/,\
+      \ and plan.yaml for D/S/E contract closure and Law II simplicity:\n    - [F-01]..[F-04]\
+      \ engine retention: \"none\" types (candidate.firstKeptEntryId: string | null\
+      \ vs string-only fallbackCandidate/MechanicalFallbackInfo), observations.retention\
+      \ on ok/fail, omitted suggestedReserveTokens, CONFIG rejection for invalid retention\
+      \ or retention: \"none\" + target, active.length >= 1 admission, empty-K framing,\
+      \ unsolicited toolResultEdits skip, no mechanical fallback, 0 <= refusal.cut\
+      \ <= sourceEntryIds.length, mode-isolated limitsDigest preserving rolling v1\
+      \ compatibility, and omitted checkpoint calibration on empty kept.\n    - [F-05]..[F-08]\
+      \ unified mutually exclusive command-intent union, /nunc flush [<instructions>]\
+      \ preflight/materialized-session/idle guards, CLI-only PolicySnapshot.builtin\
+      \ flush supplement (policies/default.md untouched), pre-handoff binding/leaf\
+      \ invariance, narrow CompactionResult .d.ts bridge, parentId & firstKeptEntryId\
+      \ ?? entry.id verification, ConfirmedSaved / CancelledBeforeHandoff / PersistenceOrOwnershipUnconfirmed\
+      \ separation surviving compaction_end listener throws, pre-hook vs hook-entered\
+      \ error precedence + conditional keepRecentTokens: 1 note, captureSentCut null\
+      \ coalescing, contextHealth measured-headroom exclusion, flush completions,\
+      \ COMMAND_USAGE, and symmetric /nunc details + F7 Context \"B <N> · K 0 · firstKept\
+      \ none\" presentation.\n    - [F-09] all 14 docs synchronized (docs/RETAIN-NONE-FLUSH.md\
+      \ Status: Implemented, all relative links & anchors resolving), tarball export\
+      \ + flush-policy smoke in scripts/check.mjs, no patch-named test files, frozen\
+      \ files (policies/default.md, package.json, package-lock.json, tsconfig.json,\
+      \ .github/**) untouched, no git tags or npm publish, and 100% English diff with\
+      \ 0 CJK / 0 machine-local paths.\n  - Reconcile consolidate and repair receipts\
+      \ with peer terminal step nunc-retain-none-flush.verify-runtime verifier.report.v2\
+      \ (check:ci, check.mjs all, dual 1.7.0 + 1.9.0 stock-host CLI/RPC/TUI + /nunc\
+      \ flush smoke under PI_OFFLINE=1) on the identical HEAD.\n\nImplementation Notes\
+      \ (Non-Binding):\n- Peer terminal acceptance barrier: verify-runtime and gate\
+      \ share depends_on: [nunc-retain-none-flush.consolidate, nunc-retain-none-flush.repair]\
+      \ so the orchestrator claims both together, runs verify-runtime first, passes\
+      \ its verifier.report.v2 receipt into gate-reviewer, and completes both only\
+      \ upon gate PASS on the same HEAD (or defers both together on failure).\n\n\
+      Boundary:\nOwner: gate-reviewer (read-only).\n\nscope.allowed_paths: []\n\n\
+      scope.blocked_paths:\n- plan.yaml\n- policies/default.md\n- package.json\n-\
+      \ package-lock.json\n- tsconfig.json\n- .github/**\n\nAdmit:\n- gate.report.v2\
+      \ PASS verdict referencing exact HEAD SHA, verified [F-01]..[F-09] contract\
+      \ and non-goal conformance, hygiene & frozen-file audit, and peer verify-runtime\
+      \ receipts.\n\nRecovery:\n- On any contract, D/S/E, simplicity, doc-link, hygiene,\
+      \ or dual-host verification failure, emit structured FAIL findings with file:symbol\
+      \ evidence so the orchestrator defers both peer terminal steps and schedules\
+      \ targeted repair."
+    verification: Read-only gate.report.v2 (PHASE_GATE, FULL) verifying [F-01]..[F-09]
+      conformance, non-goals, hygiene, frozen-file invariance, offline/tarball receipts,
+      and peer verify-runtime dual-host (1.7.0 + 1.9.0) receipts on identical HEAD.
+    refs:
+    - docs/RETAIN-NONE-FLUSH.md
+    - src/engine/types.ts
+    - src/engine/engine.ts
+    - src/engine/request.ts
+    - src/engine/calibration.ts
+    - src/engine/policy.ts
+    - src/index.ts
+    - src/pi/context.ts
+    - src/ui/status.ts
+    - src/ui/context-tree.ts
+    - scripts/check.mjs
+    - scripts/observe-ui.mjs
+    depends_on:
+    - nunc-retain-none-flush.consolidate
+    - nunc-retain-none-flush.repair
+    agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2026-12-10T10:50:18.073150Z'
+    done_at: '2026-12-10T11:15:59.378259+00:00'
+    evidence: Validated gate.report.v2 (PHASE_GATE DELTA PASS, POSITIVE_GATE_EVIDENCE,
+      bound to git:0da3feb6ed37b036a84bea2786b1c1921afaaaad) from gate-reviewer. Verified
+      GATE-01 (F-06) closed on 01ac541, all [F-01]..[F-09] PROVEN, zero findings,
+      frozen files untouched, 0 CJK/local paths, clean git status, and peer verify-runtime
+      receipts reconciled on identical HEAD.
+  - id: nunc-retain-none-flush.repair
+    name: Fix GATE-01 pre-hook cleanup-setting sync wiping LastMaintenanceContext
+      on /nunc flush and /nunc compact-for
+    status: done
+    description: "[REQUIRES_SKILL: dse-closure]\nstep_type: implementation\nrepo_change_policy:\
+      \ modifies_repo\n\nDeliver:\n- Resolve GATE-01 (F-06 CONTRADICTION from gate-reviewer\
+      \ on HEAD 2eb80507b59c7b31b9de559b35acfd0e4ad2f7bd):\n  1. Fix src/index.ts\
+      \ so /nunc flush and /nunc compact-for do NOT call syncCleanupSetting(ctx) before\
+      \ compactFromCommand(ctx, ...) (ctx.compact()). Defer cleanup-setting synchronization\
+      \ into session_before_compact while preserving cleanup invalidation for actual\
+      \ projection and hook-entry changes.\n  2. Ensure that when session_before_compact\
+      \ synchronizes a changed nunc.toolResultCleanup setting (calling invalidate()\
+      \ and incrementing generation), binding.generation is captured after that synchronization\
+      \ (or kept consistent with it) so a valid entered /nunc flush, /nunc compact-for,\
+      \ or /compact on an unchanged branch observes the updated toolResultCleanup\
+      \ setting and commits instead of self-cancelling on generation mismatch.\n \
+      \ 3. Add public native-session regression tests in tests/pi/flush.test.ts (covering\
+      \ both /nunc flush and /nunc compact-for siblings; extend tests/pi/compact-for.test.ts\
+      \ if appropriate) confirming:\n     - After changing nunc.toolResultCleanup\
+      \ in settings (e.g. true -> false), a pre-hook rejection (\"Already compacted\"\
+      \ or \"Nothing to compact (session too small)\") leaves the exact prior LastMaintenanceContext,\
+      \ native error text, and session bytes unchanged with zero extra model calls.\n\
+      \     - A subsequent entered /nunc flush (and sibling /nunc compact-for) observes\
+      \ the changed toolResultCleanup setting and commits cleanly on a valid unchanged\
+      \ branch.\n  4. Keep policies/default.md, package.json, package-lock.json, tsconfig.json,\
+      \ and .github/** untouched; keep all added code, comments, and tests 100% English\
+      \ with zero CJK characters and zero machine-local paths.\n\nImplementation Notes\
+      \ (Non-Binding):\n- In src/index.ts, lines 1137 and 1141 call syncCleanupSetting(ctx)\
+      \ before compactFromCommand(ctx, ...). When nunc.toolResultCleanup changes,\
+      \ syncCleanupSetting calls contextView.resetPath(), deleting state.lastMaintenance\
+      \ before Pi prepareCompaction decides whether to enter session_before_compact,\
+      \ violating docs/RETAIN-NONE-FLUSH.md Section 2.4.\n- Inside session_before_compact,\
+      \ verify the ordering between syncCleanupSetting(ctx) and capturing binding\
+      \ = { sessionId, leafId, generation: String(generation) }: syncCleanupSetting\
+      \ calls invalidate() (generation++) on change, so capturing binding before syncCleanupSetting\
+      \ would cause verifyFrozen to reject an otherwise unchanged branch.\n\nBoundary:\n\
+      Owner: software-engineer (isolated worktree, commits to step branch).\nMaterial\
+      \ effects: targeted adapter fix and offline Pi integration regression tests\
+      \ only; zero paid LLM calls (PI_OFFLINE=1), zero git tags, zero npm publish.\n\
+      \nscope.allowed_paths:\n- src/index.ts\n- tests/pi/flush.test.ts\n- tests/pi/compact-for.test.ts\n\
+      \nscope.blocked_paths:\n- plan.yaml\n- policies/default.md\n- package.json\n\
+      - package-lock.json\n- tsconfig.json\n- .github/**\n\nAdmit:\n- Clean build\
+      \ and passing targeted Pi test suites (flush, compact-for, compact-for-lifecycle,\
+      \ cleanup-integration, lifecycle, context-view), frozen files unchanged, and\
+      \ clean English-only diff.\n\nRecovery:\n- Reconcile any cleanup-setting invalidation\
+      \ or hook-binding interaction in src/index.ts without weakening assertions or\
+      \ touching blocked files."
+    verification: env -u NODE_OPTIONS npm run build && env -u NODE_OPTIONS PI_OFFLINE=1
+      PI_SKIP_VERSION_CHECK=1 PI_TELEMETRY=0 node --test dist/tests/pi/flush.test.js
+      dist/tests/pi/compact-for.test.js dist/tests/pi/compact-for-lifecycle.test.js
+      dist/tests/pi/cleanup-integration.test.js dist/tests/pi/lifecycle.test.js dist/tests/pi/context-view.test.js
+      && git diff --quiet 3f15ac4..HEAD -- policies/default.md package.json package-lock.json
+      tsconfig.json .github
+    refs:
+    - docs/RETAIN-NONE-FLUSH.md
+    - src/index.ts
+    - tests/pi/flush.test.ts
+    - tests/pi/compact-for.test.ts
+    - tests/pi/cleanup-integration.test.ts
+    - tests/pi/lifecycle.test.ts
+    - tests/pi/context-view.test.ts
+    depends_on:
+    - nunc-retain-none-flush.consolidate
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-10T10:45:57.450562Z'
+    done_at: '2026-12-10T10:50:06.001197+00:00'
+    evidence: 'Integrated commit 01ac54103aeea3dca147459e8e050251ed196886 via fast-forward
+      from isolated worktree impl/nunc-retain-none-flush-repair (exact owner software-engineer).
+      Resolved GATE-01 (F-06): removed pre-ctx.compact() syncCleanupSetting(ctx) calls
+      from /nunc flush and /nunc compact-for in src/index.ts, and moved binding.generation
+      capture in session_before_compact after syncCleanupSetting(ctx) so flipped toolResultCleanup
+      settings neither wipe LastMaintenanceContext on pre-hook rejection nor self-cancel
+      valid entered compactions. Added native-session regressions in tests/pi/flush.test.ts
+      and tests/pi/compact-for.test.ts (both failing before fix, passing after). Build
+      + 135/135 offline tests passed; frozen files untouched; zero CJK/local paths.
+      Worktree removed and pruned.'

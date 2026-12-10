@@ -62,8 +62,12 @@ test("maintenance isolates F and keeps retention policy out of transcript framin
 
 test("extraction planning digests the prompt through the organizing target but not the output suffix", async () => {
   const s = await input();
+  s.policy = { builtin: "Built-in test policy.", user: "User test preference." };
   const plan = () => planExtractionRequest(s, 1, 8192, s.active, s.model.contextWindow);
   const initial = plan();
+  assert.equal(initial.refusal.promptDigest, "15fbb18d1b052739fa755010a0356b42d95be5c60d49e1a0fa934c5b1d51cdd1", "pre-flush rolling digest");
+  s.retention = "rolling";
+  assert.equal(plan().resolved.context.systemPrompt, initial.resolved.context.systemPrompt);
   const prompt = initial.resolved.context.systemPrompt!;
   const split = prompt.lastIndexOf("\n");
   const body = prompt.slice(0, split);

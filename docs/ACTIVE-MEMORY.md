@@ -25,7 +25,7 @@ Returns a detached snapshot of the effective M (core fields shown):
 }
 ```
 
-`writable` means no current commit blocker such as frozen maintenance or an unconfirmed save, not that a particular patch is valid or fits. If a limit is unknown, `null` is neither zero nor infinity; deletion or shortening may still be possible. Read a revision before writing; do not inject the revision or leaf into every carrier. Reads append no entry, call no model, and trigger no compaction. For optional cleanup fields and original-result access, see [Tool-result cleanup](TOOL-RESULT-CLEANUP.md).
+`writable` means no current commit blocker such as frozen maintenance or an unconfirmed save, not that a particular patch is valid or fits. If a limit is unknown, `null` is neither zero nor infinity; deletion or shortening may still be possible. Read a revision before writing; do not inject the revision or leaf into every carrier. Reads append no entry, call no model, and trigger no compaction. With tools enabled, `query` and `entryIds` read bounded text from the selected branch and `originals` retrieves eligible pure-text tool results under the [L2 read contract](ENGINE.md#selected-branch-history-reads). A [retain-none checkpoint](RETAIN-NONE-FLUSH.md) moves the delivered window into retired history without enabling tools or changing lookup rules. Empty K leaves no active cleanup candidates at the checkpoint. See [Tool-result cleanup](TOOL-RESULT-CLEANUP.md) for cleanup fields and eligibility.
 
 ### nunc_memory_patch
 

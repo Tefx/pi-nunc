@@ -48,15 +48,17 @@ test("compact footer keeps unknown, zero-budget, and over-100 honest", () => {
   assert.deepEqual(compactFooter({ unavailable: false, occupied: false, unconfirmed: false, warning: false, slotCount: 8, budget: { tokens: 2840, limit: 2000, unknown: false } }), { text: "🧠 8·142%", tone: "dim" });
 });
 
-test("/nunc completions offer read-only details and explicit targeted compaction", () => {
+test("/nunc completes command names without shadowing flush instructions", () => {
   const details = { value: "details", label: "details", description: "Complete memory, budget, maintenance, and diagnostic report" };
-  assert.deepEqual(commandCompletions("")?.map(c => c.value), ["details", "model", "compact-for"]);
+  assert.deepEqual(commandCompletions("")?.map(c => c.value), ["details", "model", "compact-for", "flush"]);
   assert.deepEqual(commandCompletions("d"), [details]);
+  for (const prefix of ["f", "flush"]) assert.deepEqual(commandCompletions(prefix)?.map(c => c.value), ["flush"]);
+  for (const prefix of ["flush ", "flush Close this topic\nKeep the constraint"]) assert.equal(commandCompletions(prefix), null);
   assert.equal(commandCompletions("st"), null);
   assert.equal(commandCompletions("status"), null);
   assert.equal(commandCompletions("unknown"), null);
   assert.equal(commandCompletions("details "), null);
-  assert.equal(COMMAND_USAGE, "Usage: /nunc [details | model [<provider/model-id[:thinking]> | session[:thinking] | default] | compact-for <provider/model-id>]");
+  assert.equal(COMMAND_USAGE, "Usage: /nunc [details | model [<provider/model-id[:thinking]> | session[:thinking] | default] | compact-for <provider/model-id> | flush [<instructions>]]");
   assert.deepEqual(commandCompletions("model ")?.map(c => c.value), ["model session", "model default"]);
 });
 

@@ -1,8 +1,9 @@
 import { test } from "node:test";
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import assert from "node:assert/strict";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
-import { ModelRegistry, SettingsManager } from "@earendil-works/pi-coding-agent";
+import { ModelRegistry, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { bindHostSettings } from "pi-nunc/pi";
 import { CombinedAutocompleteProvider } from "@earendil-works/pi-tui";
 import { fixture, memoryPatch, preparedSurface } from "./fixtures.js";
@@ -233,10 +234,8 @@ test("a mismatched native marker does not claim or report a compact-for target",
   f.seed();
   const manager = f.runtime.session.sessionManager, before = manager.getEntries();
   await f.runtime.session.prompt("/wrong-marker compact-for nunc-pi-fixture/small");
-  assert(notes.some(note => /Targeted compaction invocation changed or was already consumed/.test(note)));
-  const last = context().read(ctx()).lastMaintenance;
-  assert.equal(last?.code, "CANCELLED");
-  assert.equal(last?.target, undefined);
+  assert.match(notes.at(-1)!, /^CANCELLED: .*before Nunc could claim/);
+  assert.equal(context().read(ctx()).lastMaintenance, undefined);
   assert.deepEqual(manager.getEntries(), before);
   assert.equal(f.calls.length, 0);
 
@@ -279,6 +278,70 @@ test("unknown targets and non-summarizable sessions never send or save", async t
   await f.runtime.session.prompt("/nunc compact-for nunc-pi-fixture/small");
   assert.equal(f.calls.length, 1);
   assert.equal(f.runtime.session.sessionManager.getEntries().filter(e => e.type === "compaction").length, 1);
+});
+
+test("compact-for preserves the prior save on native rejection and syncs cleanup only on hook entry", async t => {
+  const notes: string[] = [];
+  const { f, ctx, context } = await preparedSurface(t, { diskSettings: true,
+    globalSettings: { nunc: { toolResultCleanup: true } },
+    bus: bus => bus.on("nunc:diagnostic", value => notes.push((value as { message: string }).message)) });
+  const { session } = f.runtime;
+  const manager = session.sessionManager;
+  const surface = context();
+  const command = "/nunc compact-for nunc-pi-fixture/small";
+  f.seed();
+  f.respond(memoryPatch);
+  await session.prompt(command);
+  const saved = surface.read(ctx()).lastMaintenance;
+  assert.equal(saved?.native, "saved");
+  const file = session.sessionFile!;
+  const bytes = await readFile(file);
+  const setCleanup = (enabled: boolean) => writeFile(join(f.agentDir, "settings.json"), JSON.stringify({
+    compaction: f.settings.getCompactionSettings(), nunc: { toolResultCleanup: enabled },
+  }));
+  await setCleanup(false);
+  await session.prompt(command);
+  assert.equal(notes.at(-1), "Already compacted");
+  assert.deepEqual(surface.read(ctx()).lastMaintenance, saved);
+  assert.deepEqual(await readFile(file), bytes);
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.events.length, 1);
+
+  for (const mode of ["targeted", "ordinary"] as const) {
+    const targeted = mode === "targeted";
+    if (!targeted) await setCleanup(true);
+    f.seed(mode);
+    const model = f.faux.getModel();
+    manager.appendMessage({ ...answer({}, model), stopReason: "toolUse",
+      content: [{ type: "toolCall", id: mode, name: "read", arguments: {} }] });
+    const tool = manager.appendMessage({ role: "toolResult", toolCallId: mode, toolName: "read", isError: false,
+      content: [{ type: "text", text: "Source evidence for the current turn." }], timestamp: 2 });
+    const leaf = manager.appendMessage(answer({}, model));
+    session.agent.state.messages = manager.buildSessionContext().messages;
+    f.respond(request => {
+      assert(sourceRecords(request).some(record => record.entryId === tool));
+      return fauxAssistantMessage(JSON.stringify({ add: [], remove: [], priority: ["s1"], required: [],
+        toolResultEdits: [{ entryId: tool, messageIndex: 0, action: "omit" }] }));
+    });
+    if (targeted) await session.prompt(command);
+    else await session.compact();
+    const count = targeted ? 2 : 3;
+    assert.equal(f.calls.length, count);
+    assert.equal(f.events.length, count);
+    const result = f.events.at(-1)?.result;
+    assert(result?.ok, JSON.stringify(notes));
+    assert.equal(result.observations.target?.modelId, targeted ? "small" : undefined);
+    assert.deepEqual(result.candidate.toolResultCleanup?.applied, []);
+    assert.equal(result.candidate.toolResultCleanup?.skipped[0]?.reason, targeted ? "not_in_candidate_scope" : "m_unchanged");
+    const checkpoint = SessionManager.open(file, f.sessionDir).getBranch().at(-1);
+    assert(checkpoint?.type === "compaction" && checkpoint.fromHook);
+    assert.equal(checkpoint.parentId, leaf);
+    const last = surface.read(ctx()).lastMaintenance;
+    assert.equal(last?.native, "saved");
+    assert.equal(last.compactionEntryId, checkpoint.id);
+    assert.notEqual(last.compactionEntryId, saved.compactionEntryId);
+    if (targeted) assert.match(notes.at(-1)!, /^Saved compaction for nunc-pi-fixture\/small:/);
+  }
 });
 
 test("model changes while extraction is pending invalidate the targeted candidate without a checkpoint", async t => {

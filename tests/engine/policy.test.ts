@@ -8,7 +8,7 @@ import { cp } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import { extractSharedWritingGuidance, MEMORY_WRITING_GUIDANCE } from "../../src/engine/policy.js";
 import { EngineError } from "../../src/engine/validation.js";
-import { builtinPolicyPath, loadPolicy } from "../../src/engine/index.js";
+import { builtinPolicyPath, loadPolicy, withTopicBoundaryFlushPolicy } from "../../src/engine/index.js";
 
 test("loads actual built-in UTF-8 asset, resolves optional policy against config file and freezes once", async () => {
   const builtin = await loadPolicy();
@@ -31,6 +31,19 @@ test("loads actual built-in UTF-8 asset, resolves optional policy against config
     await assert.rejects(loadPolicy({ policyFile: resolve(dir, "missing") }), /Cannot load/);
     await assert.rejects(loadPolicy({ policyFile: "relative.md" }), /absolute configFile/);
   } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("explicit CLI flush policy appends only the topic-boundary delta at built-in authority", async () => {
+  const policy = Object.freeze({ ...await loadPolicy(), user: "Keep precise units.\nPrefer short notes." });
+  const flushed = withTopicBoundaryFlushPolicy(policy);
+  assert(flushed.builtin.startsWith(policy.builtin));
+  assert.equal(flushed.user, policy.user);
+  assert.equal(extractSharedWritingGuidance(flushed.builtin), MEMORY_WRITING_GUIDANCE);
+  const supplement = flushed.builtin.slice(policy.builtin.length);
+  assert.match(supplement, /invoked \/nunc flush.*with K empty/);
+  assert.match(supplement, /Do not keep an answered standalone topic open merely because it was the most recent turn/);
+  assert.match(supplement, /Before retiring or contracting.*keep in required.*unfinished or paused.*recovery pointers.*K is empty and nunc_memory_read may be disabled\. Then consolidate/s);
+  assert.equal(policy.builtin, (await loadPolicy()).builtin);
 });
 
 test("shared guidance extracts exactly one section and matches the canonical asset", async () => {

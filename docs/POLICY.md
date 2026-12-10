@@ -26,6 +26,12 @@ Reassess `required` on each maintenance: it protects only what active or paused 
 
 Semantic cleanup is offered only for the advertised `semanticCandidateScope`. Shared `eligibleSemanticCandidates` admission requires complete text strictly longer than `Math.max(formatOmitMarker(ref).length, 256)` in UTF-16 units. Compaction advertises the largest 24 eligible bodies (branch-order ties, emission in chronological order); F7 and `nunc_memory_read` are uncapped by that shortlist limit. Dropping the candidate tail sets the semantic scope to `[]` and does not prevent lossless mechanical cleanup of eligible full K. Direct `nunc_memory_patch` is not limited by the extraction request's shortlist. See [cleanup validation](TOOL-RESULT-CLEANUP.md#6-public-interfaces-and-validation).
 
+### Explicit topic-boundary flush
+
+Only `/nunc flush [<instructions>]` applies `withTopicBoundaryFlushPolicy` to append a small supplement to `PolicySnapshot.builtin`; it does not modify `policies/default.md` or its shared writing guidance. With K empty, answering the last turn is not itself reason to keep a standalone closed topic open. Apply continuing-necessity rules first: retain in `required` enduring baselines, unfinished or paused obligations, and the concrete decisions, parameters, constraints, or recovery pointers they still depend on. Then apply the usual merge, optional-retention, and removal rules to closed-topic history. Do not assume history tools are enabled.
+
+Nonempty command instructions go under `Additional user maintenance preferences:` in `PolicySnapshot.user` after any configured preferences, not at built-in authority. Ordinary `/compact`, automatic maintenance, `compact-for`, and direct engine callers specifying `retention: "none"` do not implicitly receive the CLI supplement. Retain-none extraction failure never uses a mechanical roll. See the [flush contract](RETAIN-NONE-FLUSH.md).
+
 ### Optional user policy
 
 A user policy is optional UTF-8 plain text loaded by the consumer, without executing templates or following embedded include instructions. It supplements the built-in semantic policy. No file means built-in behavior. An empty file adds no preferences. A configured unreadable or invalid-text file must produce a clear configuration diagnostic rather than silently claiming its preferences were applied. The adapter documents its chosen path base before exposing `policyFile`; resolving relative to the configuration file's directory is recommended, not implemented by this asset.

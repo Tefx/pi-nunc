@@ -10,12 +10,12 @@ Stock compaction replaces older conversation history with a single flat summary,
 
 ```text
 Normal turn:   F | R_before | M | R_after
-Compaction:    F | M | B | K   -->   updated M + retained K
+Compaction:    F | M | B | K   -->   updated M + retained K (empty K on /nunc flush)
 ```
 
 1. **Verbatim recent history (`R` / `K`):** Recent turns stay verbatim so the model sees exact tool calls, outputs, and immediate context.
 2. **Anchored working memory (`M`):** Information that still matters after older turns age out—goals, constraints, decisions, inputs, and unfinished work—lives in discrete text slots (`{ id, text }`). During normal turns, unchanged `M` stays anchored at the history boundary where it was last sent (`R_before | M | R_after`), keeping the prompt prefix stable for provider caching.
-3. **Incremental maintenance:** When Pi triggers compaction (threshold, overflow recovery, or `/compact`), Nunc splits active history into retiring `B` and retained `K`, then performs one extraction transaction using the current model and thinking by default, or the effective extraction selection described below. Bounded transient transport retries stay on the same route; there is no model-repair loop. The model returns a structured JSON patch (`add`, `update`, `remove`, `priority`, `required`, and optional `toolResultEdits`). All `required` items are kept together. Capacity, cancellation and provider-error failures preserve existing state. Eligible completed-response failures can instead save a mechanical window roll with unchanged `M` and retained `K`, visibly marking that retired history was not extracted. Targeted compaction does not use that fallback.
+3. **Incremental maintenance:** When Pi triggers compaction (threshold, overflow recovery, or `/compact`), Nunc splits active history into retiring `B` and retained `K`, then performs one extraction transaction using the current model and thinking by default, or the effective extraction selection described below. Bounded transient transport retries stay on the same route; there is no model-repair loop. The model returns a structured JSON patch (`add`, `update`, `remove`, `priority`, `required`, and optional `toolResultEdits`). All `required` items are kept together. Capacity, cancellation and provider-error failures preserve existing state. Eligible completed-response failures can instead save a mechanical window roll with unchanged `M` and retained `K`, visibly marking that retired history was not extracted. Targeted compaction and `/nunc flush` do not use that fallback.
 4. **Tool-result cleanup & overflow calibration:** Completed business-tool outputs that have already been distilled into `M` (or duplicated in `K`) can be compacted or summarized in place while keeping raw originals in the session JSONL. If a provider undercounts tokens or rejects a maintenance request for context overflow, Nunc records branch-bound calibration so a later attempt can use a smaller eligible payload or fail without dispatching the same rejected request.
 
 ## Tools and TUI
@@ -25,6 +25,7 @@ Compaction:    F | M | B | K   -->   updated M + retained K
 - **`/nunc` or `F7`:** Opens the Nunc overlay in TUI mode (`Slots` tab to search, preview, edit, or delete memory slots; `Context` tab to inspect the live `F / M / R` layout, token budgets, and last maintenance record). In non-TUI modes, `/nunc` prints the full text report.
 - **`/nunc details`:** Prints the text report (slot occupancy, budgets, last main/maintenance status, and recent diagnostics) without calling a model.
 - **`/nunc model [<selector> | default]`:** With no argument, show the effective maintenance model, thinking, source, and any static headroom advisory. A selector sets a session-only override; `default` clears it if the configured or inherited route resolves. On stock Pi 1.7.0, typing `/nunc model ` opens suggestions; Tab accepts the highlighted item. Neither the command nor its presets switch the main model.
+- **`/nunc flush [<instructions>]`:** Close a completed topic or milestone, consolidate working memory, and retire the entire active conversation without deleting session history. Run it in an idle, materialized persistent session with no pending messages. It sends frozen `F`/`M`, the **entire** delivered active window as retiring `B` (subject to configured tool-result reduction and native image support), and optional instructions to the effective maintenance model (Role B). Check that the route is appropriate for that transfer. If Pi rejects a small session before the hook, setting effective `compaction.keepRecentTokens: 1` can lower the native gate; it also changes the default unconfigured rolling soft target to 15% of the trigger, capped at 32,768 tokens. See [host limits and outcomes](docs/PI.md#topic-boundary-flush).
 - **Footer indicator:** Shows slot count and memory-target occupancy (`🧠 8·42%`, `🧠 0` when empty, `🧠 ↻8` during maintenance/save, `🧠 !8·roll` for a mechanical roll, `🧠 !8` for an operational warning, `🧠 !8·cap` for capacity advice, `🧠 ×` when unavailable).
 
 Nunc checks extraction-route readiness and normal-trigger headroom at startup. A smaller extraction window can warn even before the first turn without blocking fitting main requests or an early `/compact`. Switching to a fitting extraction route can clear the advisory immediately, without another compaction; unrelated runway advice stays active while its evidence still applies. `/nunc details` separates the current warning from diagnostic history. Pi still owns compaction scheduling and recovery: Nunc does not schedule background compaction, rewrite `settings.json`, or reject main requests with `CAPACITY` merely because the extraction window is smaller.
@@ -43,6 +44,8 @@ By default, Nunc manages `M` only during compaction without changing the model's
 | Node | Stable `>=22.19.0` (`.node-version`: `26` for live checks) |
 | npm | Stable `>=11.5.1` |
 | Pi / `@earendil-works/pi-ai` / `@earendil-works/pi-tui` | Runtime & peerDependencies: `^1.7.0`; devDependencies pinned to `1.7.0` |
+
+**TypeScript compatibility (0.x minor update):** `firstKeptEntryId` on a successful maintenance candidate and on the last-maintenance cut/candidate is now `string | null` (`null` for retain-none). Rolling runtime behavior is unchanged, and the mechanical fallback anchor remains a `string`.
 
 Runtime constraints:
 
@@ -169,6 +172,7 @@ Detailed specifications live in `docs/`:
 - [Extraction protocol and required items](docs/EXTRACTION.md)
 - [Pi extension loading, commands, and persistence](docs/PI.md)
 - [Maintenance engine](docs/ENGINE.md)
+- [Retain-none topic-boundary flush](docs/RETAIN-NONE-FLUSH.md)
 - [Capacity ownership and calibration](docs/CAPACITY.md)
 - [Slots/Context UI](docs/UI.md)
 - [Active memory and model tools](docs/ACTIVE-MEMORY.md)
