@@ -21410,7 +21410,7 @@ phases:
       Worktree removed and pruned.'
 - id: nunc-post-compaction-runway-and-tool-prose
   name: Post-Compaction First-Request Observation and Memory-Tool Prose Tightening
-  status: pending
+  status: done
   gate: M1 first post-compaction main-request input binding, P1 distinct details/F7
     reporting and narrow-runway health integration, S1 memory-tool prose tightening
     with schema/contract parity and before/after serialized byte comparison, real
@@ -21422,7 +21422,7 @@ phases:
   - id: nunc-post-compaction-runway-and-tool-prose.implement
     name: Implement M1/P1 Post-Compaction First-Request Observation, S1 Tool Prose
       Tightening, Tests & Docs
-    status: pending
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -21527,9 +21527,25 @@ phases:
     - docs/CAPACITY.md
     - docs/ACTIVE-MEMORY.md
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-13T07:51:17.277767Z'
+    done_at: '2026-12-13T08:05:40.261566+00:00'
+    evidence: 'Integrated rebased candidate commit f560bdb6441ec27389846edbc0474e24298fb9ec
+      (tree-identical outside plan.yaml to worktree commit 0b534584c60885585514e0f4749bafa6de5da017)
+      by fast-forward onto main. Build + affected test cone passed offline: 395/395
+      tests passed across 14 compiled test suites, including 6 real Pi openai-responses
+      loopback smoke cases (bound, model-change, payload-change, still-narrow, no-longer-narrow,
+      virtual-route) and 9 first-post-compaction dispatch-claim modes; zero paid calls.
+      Serialized UTF-8 tool-definition bytes (Buffer.byteLength(JSON.stringify(definition),
+      ''utf8'')): nunc_memory_read 2417 -> 1829 (-588 bytes), nunc_memory_patch 5183
+      -> 5014 (-169 bytes), total 7600 -> 6843 (-757 bytes); schemas, execution bodies,
+      and MEMORY_WRITING_GUIDANCE unchanged. Updated docs: docs/PI.md, docs/UI.md,
+      docs/CAPACITY.md, docs/ENGINE.md, docs/ACTIVE-MEMORY.md, docs/MEMORY-GUIDANCE.md.
+      Real-model judgment remains UNPROVEN absent authorized live evidence. Worktree
+      removed and pruned.'
   - id: nunc-post-compaction-runway-and-tool-prose.gate
     name: Independent FULL Acceptance Gate (Checks, Packaging & Contract Audit)
-    status: pending
+    status: done
     description: 'step_type: gate
 
       repo_change_policy: no_repo_change
@@ -21537,15 +21553,20 @@ phases:
 
       Deliver:
 
-      - Independent FULL acceptance review of M1, P1, S1, coupled domain tests, real
-      Pi host hermetic loopback smoke, and docs against base dafbedd24d1e59e69544d0a1b9d6604a73dc34b2.
+      - Independent FULL acceptance review of M1, P1, S1, G1 dispatch-claim closure,
+      coupled domain tests, real Pi host hermetic loopback smoke, and docs against
+      base dafbedd24d1e59e69544d0a1b9d6604a73dc34b2.
 
-      - Verify M1: confirmed saved normal rolling maintenance binds its first subsequent
-      main request at dispatch (session/path/checkpoint/route); uses existing ownership,
-      generation, payload/response validation, and observeUsage positive contextInput
-      (input+cacheRead+cacheWrite, not observedU); rejects late/reordered, wrong branch/model,
-      cancelled/error, unbound, missing/zero, maintenance, and later-request substitution;
-      unknown retains forecast; no duplicate state or new persistence.
+      - Verify M1 (including G1 closure): confirmed saved normal rolling maintenance
+      binds its first subsequent main request at dispatch (session/path/checkpoint/route),
+      consuming/superseding any armed or unresolved `firstMain` claim before declarative
+      model-header expansion or pre-dispatch abort checks can fail; uses existing
+      ownership, generation, payload/response validation, and observeUsage positive
+      contextInput (input+cacheRead+cacheWrite, not observedU); rejects late/reordered,
+      wrong branch/model, cancelled/error, unbound, missing/zero, maintenance, and
+      later-request substitution; preserves unowned SDK calls, maintenance calls,
+      nested calls, and `lazyStream` error behavior; unknown retains forecast; no
+      duplicate state or new persistence.
 
       - Verify P1: candidate forecast preserved; first-request reported input and
       margin vs applicable effectiveTrigger shown distinctly in shared /nunc details
@@ -21560,9 +21581,9 @@ phases:
 
       - Verify non-goals untouched (no retention/engine/Admission policy, calibration,
       new config/UI panel/ranking, external harness, or release changes), loopback
-      smoke covers completion/invalidations/diagnostics/tool interaction with zero
-      paid calls, and real-model judgment is marked UNPROVEN absent authorized live
-      evidence.
+      smoke covers completion/invalidations/diagnostics/tool interaction plus first-request
+      declarative header failure followed by a later valid request with zero paid
+      calls, and real-model judgment is marked UNPROVEN absent authorized live evidence.
 
 
       Boundary:
@@ -21576,13 +21597,14 @@ phases:
 
       Admit:
 
-      - Full test suite (npm run check) passes once under offline env.
+      - Full test suite (`npm run check`) passes once under offline env (run separately
+      with bash timeout >= 900s to avoid the prior 600s timeout).
 
-      - Canonical CI and unpacked tarball packaging check (npm run check:ci) passes
-      once under offline env.
+      - Canonical CI and unpacked tarball packaging check (`npm run check:ci`) passes
+      once under offline env (run separately with bash timeout >= 900s).
 
-      - Complete diff review verifies all M1/P1/S1 postconditions, non-goals, doc
-      parity, loopback smoke evidence, and serialized byte comparison.
+      - Complete diff review verifies all M1/P1/S1 + G1 postconditions, non-goals,
+      doc parity, loopback smoke evidence, and serialized byte comparison.
 
 
       Recovery:
@@ -21605,5 +21627,100 @@ phases:
     - docs/PI.md
     - docs/UI.md
     depends_on:
-    - nunc-post-compaction-runway-and-tool-prose.implement
+    - nunc-post-compaction-runway-and-tool-prose.repair-dispatch-claim
     agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2026-12-13T08:28:21.269885Z'
+    done_at: '2026-12-13T08:42:09.506436+00:00'
+    evidence: 'DELTA acceptance gate: PASS (POSITIVE_GATE_EVIDENCE, validator exit
+      0, valid=true, binding_checked=true) on e91264b42c1f9d2aa63ad127fed36700e31af2ca;
+      all 8 bound requirements PROVEN (M1, P1, S1, LOOPBACK_SMOKE, DOCS_PARITY, NON_GOALS,
+      CHECK_ALL, CHECK_CI). Offline npm run check: exit 0, 1,325 tests across 107
+      files (1,323 passed, 2 skipped, 0 failed/cancelled/todo). Offline npm run check:ci:
+      exit 0, 1,008 tests across 66 files (1,006 passed, 2 skipped, 0 failed/cancelled/todo)
+      plus unpacked tarball imports and missing policies/default.md negative control
+      passed. G1 closure verified in src/pi/admission.ts (claimFirstMain + dispatchWithHeaders
+      inside owner-matched dispatch; real Pi loopback regression confirms failed first
+      header sends 0 HTTP requests and later 24,063-input prompt leaves firstMainInput=null,
+      forecast unchanged, 0 observed warnings). S1 serialized UTF-8 tool-definition
+      bytes (unchanged across repair): nunc_memory_read 2,417 -> 1,829 (-588), nunc_memory_patch
+      5,183 -> 5,014 (-169), total 7,600 -> 6,843 (-757); non-prose schemas, execution
+      bodies, and MEMORY_WRITING_GUIDANCE unchanged; non-goals untouched; zero paid
+      calls; real-model judgment remains UNPROVEN.'
+  - id: nunc-post-compaction-runway-and-tool-prose.repair-dispatch-claim
+    name: Repair First-Main Dispatch Claim Across Declarative Header and Pre-Dispatch
+      Failures (G1)
+    status: done
+    description: "step_type: implementation\nrepo_change_policy: modifies_repo\n[REQUIRES_SKILL:\
+      \ dse-closure]\n\nDeliver:\n- Resolve Tier-1 gate finding G1 (`gate.report.v2`\
+      \ FAIL / `CONTRADICTION` on `M1`, `P1`, `DOCS_PARITY`):\n  - **Counterexample\
+      \ (G1)**: `src/pi/admission.ts:332-361, 578-627` — `dispatchWithHeaders` runs\
+      \ before `owner.dispatch`/`enter`, so when an owned main dispatch fails during\
+      \ declarative model-header expansion (or pre-dispatch abort) before entering\
+      \ `owner.dispatch`/`enter`, it returns `lazyStream(...)` without consuming `this.firstMain`.\
+      \ In a real Pi loopback probe after a confirmed rolling save, the first prompt\
+      \ failed resolving a declarative header (0 HTTP calls, `firstMainInput=null`),\
+      \ then after fixing the env var without changing model/path/checkpoint, the\
+      \ second prompt (24,063 input at 24,000 trigger) was erroneously recorded as\
+      \ `firstMainInput` and emitted a `-63` warning.\n  - **Closure Condition**:\
+      \ At the owned outer-main dispatch boundary in `src/pi/admission.ts` (and auditing\
+      \ all sibling early-exit / wrapper / `dispatchWithHeaders` / `dispatch` / `enter`\
+      \ seams in `src/pi/admission.ts` and `src/index.ts`), consume/supersede any\
+      \ armed or unresolved `firstMain` claim BEFORE declarative header resolution\
+      \ or pre-dispatch abort checks can fail, while preserving unknown/unowned SDK\
+      \ calls, maintenance calls, nested calls, and existing `lazyStream` error behavior.\n\
+      \  - **Regression Verification**: Add a real Pi host loopback regression covering\
+      \ first-request declarative header failure followed by a later valid request\
+      \ (`firstMainInput` stays `null`, forecast stays advisory basis, zero observed\
+      \ advisory from later usage), plus sibling unit/integration coverage for pre-dispatch\
+      \ abort and unowned/maintenance/nested preservation.\n\nBoundary:\n- Owner:\
+      \ software-engineer. Rollback: clean worktree discard / git revert.\n- scope.allowed_paths:\
+      \ src/pi/admission.ts, src/index.ts, tests/pi/admission-ownership.test.ts, tests/pi/reporting.test.ts,\
+      \ tests/pi/context-view.test.ts.\n- scope.blocked_paths: plan.yaml, package.json,\
+      \ package-lock.json, tsconfig.json.\n- Non-goals: no changes to src/engine/**,\
+      \ policies/default.md, retention/engine/Admission policies, calibration, config\
+      \ keys, UI panels, ranking, bench/**, external harnesses, or releases; no paid\
+      \ calls.\n\nAdmit:\n- `npm run build` and the targeted offline test cone (including\
+      \ the new real Pi host loopback regression for declarative header failure ->\
+      \ subsequent valid prompt) pass with zero failures and zero paid calls.\n- Sibling\
+      \ audit across `src/pi/admission.ts` and `src/index.ts` confirms no other early-exit/wrapper\
+      \ path leaks an armed or unresolved `firstMain` claim on an owned outer-main\
+      \ dispatch, while preserving unowned SDK calls, maintenance calls, nested calls,\
+      \ and `lazyStream` error behavior.\n\nRecovery:\n- If an external caller or\
+      \ test outside `scope.allowed_paths` fails, stop and report exact `path:symbol`\
+      \ evidence without crossing `scope.blocked_paths` or phase non-goals."
+    verification: npm run build && /usr/bin/env -u NODE_OPTIONS PI_OFFLINE=1 PI_SKIP_VERSION_CHECK=1
+      PI_TELEMETRY=0 node --test --test-concurrency=2 dist/tests/pi/admission.test.js
+      dist/tests/pi/admission-ownership.test.js dist/tests/pi/request-receipts.test.js
+      dist/tests/pi/context-view.test.js dist/tests/pi/reporting.test.js dist/tests/pi/lifecycle.test.js
+      dist/tests/pi/flush.test.js
+    evidence_template: Build + targeted test cone & real Pi loopback regression pass
+      counts (first-request declarative header failure + later valid request keeps
+      firstMainInput=null, forecast advisory basis, zero observed advisory); sibling
+      seam audit summary across src/pi/admission.ts and src/index.ts.
+    refs:
+    - src/pi/admission.ts
+    - src/index.ts
+    - tests/pi/admission-ownership.test.ts
+    - tests/pi/reporting.test.ts
+    - tests/pi/context-view.test.ts
+    depends_on:
+    - nunc-post-compaction-runway-and-tool-prose.implement
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-13T08:22:50.181749Z'
+    done_at: '2026-12-13T08:28:20.352982+00:00'
+    evidence: 'Integrated 4b56fdcc7f0635b2b92c86ad5d4b99e0ba1f0263 by fast-forward
+      onto main; worktree removed and pruned. Fix in src/pi/admission.ts: moved declarative
+      header resolution (dispatchWithHeaders) inside owner-matched dispatch and consumed/superseded
+      this.firstMain via claimFirstMain at the owned outer streamSimple dispatch boundary
+      before header expansion or pre-dispatch abort checks can fail, while preserving
+      unowned SDK calls, maintenance calls, nested calls, same-call reentry, and lazyStream
+      error behavior. Sibling seam audit across src/pi/admission.ts and src/index.ts
+      confirmed no other early-exit path leaks an armed/unresolved claim. Verification:
+      npm run build + targeted offline cone passed 243/243 tests (0 failed), including
+      new tests/pi/reporting.test.ts Pi Responses loopback regression (first declarative
+      header failure sends 0 HTTP calls, second prompt 24,063 input at 24,000 trigger
+      keeps firstMainInput=null, forecast advisory basis, 0 observed-margin warnings)
+      and tests/pi/admission-ownership.test.ts (missing/abort/supersede/preserve/same-call
+      reentry). Zero paid calls; real-model judgment remains UNPROVEN.'

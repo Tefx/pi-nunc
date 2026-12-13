@@ -291,6 +291,14 @@ export function maintenanceLines(last: LastMaintenanceContext | undefined): stri
       if (a.planning.after) lines.push(...planningLines(a.planning.after, "Main-after planning"));
     }
   }
+  if (last.firstMainInput !== undefined) {
+    const first = last.firstMainInput;
+    if (first) {
+      const { model, inputTokens, effectiveTrigger } = first;
+      const margin = effectiveTrigger - inputTokens;
+      lines.push(`First post-compaction main request: reported input ${thousands(inputTokens)} / effective trigger ${thousands(effectiveTrigger)} · margin ${thousands(margin)}${isNarrowRunway(margin, effectiveTrigger) ? " · narrow" : ""} (${modelLabel(model)}, ${model.api}; not live headroom)`);
+    } else lines.push("First post-compaction main request: reported input and trigger margin unknown");
+  }
   if (last.code) lines.push(`${last.code}: ${last.message ?? ""}`);
   return lines;
 }

@@ -213,7 +213,8 @@ test("committed headroom and runway survive newer attempts and bind to independe
   const { candidate } = result;
   const checkpoint = manager.appendCompaction(candidate.summary, candidate.firstKeptEntryId, result.observations.accounting!.mainBeforeTokens,
     { nunc: candidate.memory }, true);
-  surface.noteNative("saved");
+  const bindFirst = surface.noteNative("saved");
+  assert(bindFirst);
   const health = (current = ctx) => surface.readHealth(current, memory.read(current));
   const committed = health();
   assert.equal(committed.headroomAdvisory?.source, "measured");
@@ -242,6 +243,12 @@ test("committed headroom and runway survive newer attempts and bind to independe
   assert.equal(health().runwayAdvisory, undefined);
   assert.equal(health().episodeKeys.headroom, committed.episodeKeys.headroom);
 
+  const path = { id: checkpoint, leafId: manager.getLeafId() };
+  assert.equal(bindFirst(ctx, model, config, { ...path, id: "wrong-checkpoint" }), undefined);
+  assert.equal(bindFirst(ctx, model, config, { ...path, leafId: "wrong-leaf" }), undefined);
+  assert.equal(bindFirst(ctx, { ...model, id: "wrong-main" }, config, path), undefined);
+  const pendingFirst = bindFirst(ctx, model, config, path);
+  assert(pendingFirst);
   surface.beginMaintenance({ ...start, memory: candidate.memory });
   surface.noteEngine(failed);
   const fallback = failed.fallbackCandidate;
@@ -252,8 +259,10 @@ test("committed headroom and runway survive newer attempts and bind to independe
     { nunc: fallback.memory, mechanicalFallback: fallbackInfo }, true);
   surface.noteNative("saved");
   assert.equal(health().capacityAdvisory, false, "an older checkpoint cannot advise the active fallback path");
+  pendingFirst(committed.runwayAdvisory.effectiveTrigger + 1);
+  assert.equal(bindFirst(ctx, model, config, path), undefined, "even a matching projection ID cannot bind on another path");
   manager.branch(checkpoint);
-  assert.deepEqual(health(), committed, "a fallback never replaces the last confirmed normal evidence");
+  assert.deepEqual(health(), committed, "the late off-path completion did not replace the forecast");
 });
 
 test("retain-none inspection separates an unsent cut, a delegated cut, and a confirmed save", async t => {

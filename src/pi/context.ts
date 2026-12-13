@@ -5,7 +5,7 @@ import { evaluateTriggerHeadroom, extractionOutputPlan, hardMemoryLimit, hasNati
 import { readSourceRecords } from "../engine/request.js";
 import { engineErrorCode, record } from "../engine/validation.js";
 import { renderMemoryWithFallback } from "../engine/memory.js";
-import type { AdmissionLayoutEvent, AdmissionObservation } from "./admission.js";
+import type { AdmissionLayoutEvent, AdmissionObservation, BindFirstMainInput } from "./admission.js";
 import { parseModelSelector, type ExtractionSelection } from "./config.js";
 import type { MemorySurface, MemoryView } from "./manual.js";
 import type { PayloadObservation } from "./payload.js";
@@ -211,6 +211,8 @@ export interface LastMaintenanceContext extends ExtractionContext {
   candidate?: { memory: Memory; firstKeptEntryId: string | null; cleanup?: MaintenanceCleanup };
   after?: { memory: Memory; keptEntryIds: string[] };
   accounting?: Accounting;
+  /** Null for eligible checkpoints without a usable first-request completion. */
+  firstMainInput?: FirstMainInput | null;
   code?: string;
   message?: string;
 }
@@ -233,7 +235,8 @@ export interface MaintenanceStart {
 export interface ContextHealth {
   routeFault?: string;
   headroomAdvisory?: TriggerBudgetDeficit & { source: "static" | "measured"; summary: string };
-  runwayAdvisory?: { effectiveTrigger: number; mainAfterTokens: number; growthTokens: number; summary: string };
+  runwayAdvisory?: { effectiveTrigger: number; growthTokens: number; summary: string } &
+    ({ mainAfterTokens: number } | { reportedInputTokens: number });
   capacityAdvisory: boolean;
   activeWarningSummary?: string;
   episodeKeys: { routeFault?: string; headroom?: string; runway?: string };
@@ -252,7 +255,7 @@ export interface ContextObserver extends ContextSurface {
   beginMaintenance(input: MaintenanceStart): void;
   noteEngine(result: MaintenanceResult): void;
   noteFallback(fallback: MechanicalFallbackInfo, candidate: MaintenanceCandidate): void;
-  noteNative(status: "saved" | "failed"): void;
+  noteNative(status: "saved" | "failed"): BindFirstMainInput | undefined;
   noteInvalidated(error?: unknown): void;
   resetPath(): void;
 }
@@ -268,6 +271,7 @@ export function createContextSurface(options: {
   extraction?: (ctx: ExtensionContext) => ExtractionContextSelection;
   /** When settings are shared, resolve both sides from one live read. */
   planning?: (ctx: ExtensionContext) => { config?: EngineConfig; extraction: ExtractionContextSelection };
+  onFirstMainInput?: (ctx: ExtensionContext) => void;
 }): ContextObserver {
   const { extraction: resolveExtraction, planning } = options;
   const state: {
@@ -336,10 +340,15 @@ export function createContextSurface(options: {
         layout,
         budget,
       };
+      const { lastMaintenance, lastCommittedMaintenance: committed } = state;
+      const firstMainInput = committed?.compactionEntryId === lastMaintenance?.compactionEntryId &&
+        committed?.compactionEntryId === memory.contextLayout.latestCompactionId ? committed?.firstMainInput : undefined;
       return {
         current,
         ...(applicable(state.lastMain, ctx) ? { lastMain: structuredClone(state.lastMain) } : {}),
-        ...(applicable(state.lastMaintenance, ctx) ? { lastMaintenance: structuredClone(state.lastMaintenance) } : {}),
+        ...(applicable(lastMaintenance, ctx) ? { lastMaintenance: structuredClone({ ...lastMaintenance,
+          ...(firstMainInput === undefined ? {} : { firstMainInput }),
+        }) } : {}),
       };
     },
     readHealth(ctx, memory) {
@@ -446,8 +455,35 @@ export function createContextSurface(options: {
           const checkpoint = confirmedCheckpoint(attempt.manager, current.leafId);
           if (checkpoint) {
             current.compactionEntryId = checkpoint;
-            state.lastCommittedMaintenance = { sessionId: current.sessionId, compactionEntryId: checkpoint,
-              keys: attempt.keys, accounting: current.accounting, target: current.target, retention: current.retention };
+            const rolling = current.target === undefined && current.retention !== "none";
+            const committed: CommittedMaintenance = { sessionId: current.sessionId, compactionEntryId: checkpoint,
+              keys: attempt.keys, accounting: current.accounting, target: current.target, retention: current.retention,
+              ...(rolling ? { firstMainInput: null } : {}) };
+            state.lastCommittedMaintenance = committed;
+            if (rolling) return (ctx, model, config, path) => {
+              const manager = ctx.sessionManager;
+              if (state.lastCommittedMaintenance !== committed || attempt.manager !== manager ||
+                  committed.sessionId !== manager.getSessionId() || path.id !== committed.compactionEntryId) return;
+              const actual = readinessBindings(model, config, ctx.thinkingLevel, {});
+              const selected = ctx.model?.api === "pi-virtual"
+                ? readinessBindings(ctx.model, readPlanning(ctx).config, ctx.thinkingLevel, {}) : actual;
+              if (selected.runway === undefined || selected.runway !== committed.keys.runway || actual.effectiveTrigger === undefined) return;
+              const { effectiveTrigger } = actual;
+              const route = identity(model);
+              const leaf = manager.getLeafId();
+              const file = manager.getSessionFile();
+              const onCheckpointPath = (leafId: string | null) => {
+                const branch = manager.getBranch();
+                return branch.some(entry => entry.id === leafId) && branch.findLast(entry => entry.type === "compaction")?.id === committed.compactionEntryId;
+              };
+              if (!onCheckpointPath(path.leafId)) return;
+              return inputTokens => {
+                if (state.lastCommittedMaintenance !== committed || manager.getSessionId() !== committed.sessionId ||
+                    manager.getSessionFile() !== file || !onCheckpointPath(leaf)) return;
+                committed.firstMainInput = { model: route, inputTokens, effectiveTrigger };
+                options.onFirstMainInput?.(ctx);
+              };
+            };
           }
         }
       }
@@ -641,6 +677,8 @@ interface ReadinessBindings {
   runway?: string;
 }
 
+interface FirstMainInput { model: ModelIdentity; inputTokens: number; effectiveTrigger: number }
+
 interface CommittedMaintenance {
   sessionId: string;
   compactionEntryId: string;
@@ -648,6 +686,7 @@ interface CommittedMaintenance {
   accounting: Accounting;
   target: Observations["target"];
   retention: Observations["retention"];
+  firstMainInput?: FirstMainInput | null;
 }
 
 function confirmedCheckpoint(manager: ExtensionContext["sessionManager"], preLeaf: string | null): string | undefined {
@@ -668,7 +707,7 @@ function readinessBindings(model: Model<Api> | undefined, config: EngineConfig |
   catch { return {}; }
   const roleA = [model.provider, model.id, model.contextWindow, effectiveTrigger, config.main.extraInputTokens, config.imageTokens];
   const { selection } = extraction;
-  return { effectiveTrigger, runway: JSON.stringify([...roleA, thinking]),
+  return { effectiveTrigger, runway: JSON.stringify([...roleA, model.api, thinking]),
     ...(selection && extraction.budget?.extractionInputLimit != null ? {
       headroom: JSON.stringify([...roleA, selection.model.provider, selection.model.id, selection.model.contextWindow,
         extraction.budget.extractionInputLimit, selection.thinking, selection.budget.extraInputTokens]),
@@ -728,11 +767,15 @@ function contextHealth(ctx: ExtensionContext, memory: ContextHealthMemory | unde
   const accounting = checkpoint?.accounting;
   let runwayAdvisory: ContextHealth["runwayAdvisory"];
   if (checkpoint && checkpoint.target === undefined && accounting && memory && keys.runway !== undefined && keys.runway === checkpoint.keys.runway &&
-      accounting.memoryTokens !== null && memory.budget.tokens >= accounting.memoryTokens &&
-      accounting.mainAfterTokens !== null && accounting.growthTokens !== null && isNarrowRunway(accounting.growthTokens, accounting.effectiveTrigger)) {
-    const { effectiveTrigger, mainAfterTokens, growthTokens } = accounting;
-    runwayAdvisory = { effectiveTrigger, mainAfterTokens, growthTokens,
-      summary: `Post-compaction growth runway is narrow (${growthTokens} tokens at trigger ${effectiveTrigger}).` };
+      accounting.memoryTokens !== null && memory.budget.tokens >= accounting.memoryTokens) {
+    const first = checkpoint.firstMainInput;
+    const effectiveTrigger = first?.effectiveTrigger ?? accounting.effectiveTrigger;
+    const inputTokens = first?.inputTokens ?? accounting.mainAfterTokens;
+    const growthTokens = first ? effectiveTrigger - first.inputTokens : accounting.growthTokens;
+    if (inputTokens !== null && growthTokens !== null && isNarrowRunway(growthTokens, effectiveTrigger)) {
+      runwayAdvisory = { effectiveTrigger, growthTokens, ...(first ? { reportedInputTokens: inputTokens } : { mainAfterTokens: inputTokens }),
+        summary: `${first ? "First post-compaction main request margin" : "Candidate post-compaction growth runway"} is narrow (${growthTokens} tokens at trigger ${effectiveTrigger}).` };
+    }
   }
   const routeFault = extractionRouteFault(ctx, extraction, memory);
   const activeWarningSummary = routeFault ?? headroomAdvisory?.summary ?? runwayAdvisory?.summary;

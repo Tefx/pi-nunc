@@ -4,7 +4,7 @@ import { isDeepStrictEqual, types } from "node:util";
 import { createAssistantMessageEventStream, getCurrentSystemPrompt, getCurrentTools, lazyStream, normalizeContext, type Api, type AssistantMessage, type Context, type Model, type Provider, type SimpleStreamOptions, type TranscriptContext } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext, ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { validateInterruptedToolBatch, type MechanicalFallbackInfo, type Complete, type EngineConfig, type Memory } from "../engine/index.js";
-import { estimateContextTokens, inputLimit, isSystemMessage, mainAdmissionLimit, memoryTokens, messageTokens, outputFloor, requestTokens, textTokens, usableAssistantUsageTokens } from "../engine/accounting.js";
+import { estimateContextTokens, inputLimit, isSystemMessage, mainAdmissionLimit, memoryTokens, messageTokens, observeUsage, outputFloor, requestTokens, textTokens, usableAssistantUsageTokens } from "../engine/accounting.js";
 import { renderMemoryWithFallback } from "../engine/memory.js";
 import { carrierIndexIn, isNuncCarrier, peekMemoryAnchor } from "./projection.js";
 import { EngineError, engineErrorCode, integer, record } from "../engine/validation.js";
@@ -53,6 +53,17 @@ function declarativeHeaders(declared: Record<string, string>, options: ProviderO
   return Object.fromEntries(headers.values());
 }
 
+function dispatchWithHeaders(model: Model<Api>, options: ProviderOptions, headers: Record<string, string> | undefined,
+  dispatch: (options: ProviderOptions) => ReturnType<Provider["stream"]>): ReturnType<Provider["stream"]> {
+  if (!headers) return dispatch(options);
+  try {
+    options?.signal?.throwIfAborted();
+    return dispatch({ ...options, headers: declarativeHeaders(headers, options) });
+  } catch (error) {
+    return lazyStream(model, async () => { throw error; }, undefined, options?.signal);
+  }
+}
+
 type CallRecord = {
   context: Context | TranscriptContext;
   effectiveContext?: Context | TranscriptContext | undefined;
@@ -86,7 +97,12 @@ interface MainSnapshot {
   hasM: boolean;
   generation: number;
   payloadBound: boolean;
+  reportFirstInput?: (inputTokens: number) => void;
 }
+
+/** Armed only by confirmed maintenance; a present projection supplies checkpoint provenance. */
+export type BindFirstMainInput = (ctx: ExtensionContext, model: Model<Api>, config: EngineConfig, path: NonNullable<RequestProjectionBinding["checkpoint"]>) =>
+  ((inputTokens: number) => void) | undefined;
 /** In-process bound for completed receipts; not a call or token cap. */
 const MAIN_RECEIPT_LIMIT = 8;
 export type AdmissionEstimateReason = "matching-receipt" | "no-receipt" | "model-mismatch" | "system-mismatch" | "tools-mismatch" | "messages-mismatch" | "payload-unbound" | "usage-unusable" | "lifecycle-reset";
@@ -106,6 +122,7 @@ export interface RequestProjectionBinding {
   /** Messages whose object identity survives Pi's public conversion. */
   identityMessages?: readonly object[];
   memory: Memory;
+  checkpoint?: { id: string; leafId: string | null };
   mechanicalFallback?: MechanicalFallbackInfo;
   memoryIndex?: number;
 }
@@ -187,6 +204,7 @@ export class Admission {
   private readonly installed = new Map<string, Installation>();
   private cancelledRun = false;
   private generation = 0;
+  private firstMain?: { kind: "armed"; bind: BindFirstMainInput } | { kind: "claimed" };
   private receipts: MainReceipt[] = [];
   private lastSentMemory: { sessionId: string; memory: Memory; prefixEntryIds: string[] } | undefined;
   cleanupAnchor(sessionId: string, memory: Memory): string[] | undefined {
@@ -212,7 +230,29 @@ export class Admission {
       }
     }
   }
-  invalidateUsage(): void { this.receipts = []; this.lastSentMemory = undefined; this.generation++; this.activeProjections = new WeakMap(); }
+  afterCompaction(bind: BindFirstMainInput): void { this.firstMain = { kind: "armed", bind }; }
+  private claimFirstMain(signal: AbortSignal | undefined): BindFirstMainInput | undefined {
+    const first = this.firstMain;
+    if (first?.kind !== "armed") {
+      // A later outer dispatch supersedes an unresolved claim, never replaces it.
+      delete this.firstMain;
+      return;
+    }
+    const claim = { kind: "claimed" } as const;
+    this.firstMain = claim;
+    return (ctx, model, config, checkpoint) => {
+      const report = first.bind(ctx, model, config, checkpoint);
+      if (report) return input => {
+        if (this.firstMain !== claim) return;
+        delete this.firstMain;
+        if (!signal?.aborted && !this.cancelledRun) report(input);
+      };
+    };
+  }
+  invalidateUsage(): void {
+    this.receipts = []; this.lastSentMemory = undefined; this.generation++; this.activeProjections = new WeakMap();
+    delete this.firstMain;
+  }
   private takeProjection(ctx: ExtensionContext, model: Model<Api>, context: Context | TranscriptContext, options: SimpleStreamOptions | undefined): BoundProjection | undefined {
     // Unknown/maintenance calls must never consume a prepared main projection.
     if (!ctx.signal || options?.signal !== ctx.signal || options.sessionId !== ctx.sessionManager.getSessionId()) return;
@@ -319,37 +359,30 @@ export class Admission {
     if (!delegate) throw new EngineError("CONFIG", `Provider unavailable: ${id}`);
     const legacy = registry.getRegisteredProviderConfig(id);
     const owners = previous?.owners ?? new Map<Admission, ExtensionContext>();
-    const dispatch = (model: Model<Api>, context: Context | TranscriptContext, options: Parameters<Provider["stream"]>[2], simple: boolean) => {
+    // Native registration removes Pi's declarative per-model header layer.
+    const declared = new Map(legacy?.models?.flatMap(model =>
+      (model.type ?? "chat") === "chat" && model.headers && Object.keys(model.headers).length ? [[model.id, model.headers] as const] : []));
+    const dispatch = (model: Model<Api>, context: Context | TranscriptContext, options: ProviderOptions, simple: boolean) => {
+      const headers = declared.get(model.id);
       const sessionId = options && "sessionId" in options ? options.sessionId : undefined;
       for (const [owner, current] of owners) {
         if (simple ? options?.signal && options.signal === current.signal && sessionId === current.sessionManager.getSessionId()
           : owner.matchesMaintenance(context)) {
-          return owner.dispatch(current, wrapper, delegate, model, context, options, simple, Boolean(legacy?.streamSimple));
+          return owner.dispatch(current, wrapper, delegate, model, context, options, simple, Boolean(legacy?.streamSimple), headers);
         }
       }
       // An independent SDK call (or a wrapper retained after shutdown) has no
       // session ownership. Do not guess which session should admit or log it.
-      const normalized = normalizeContext(context);
-      if (owners.size === 1) owners.keys().next().value?.observe({ kind: "unknown", outcome: "delegate" });
-      return simple ? delegate.streamSimple(model, normalized, options as SimpleStreamOptions) : delegate.stream(model, normalized, options);
-    };
-    // Native registration removes Pi's declarative per-model header layer.
-    const declared = new Map(legacy?.models?.flatMap(model =>
-      (model.type ?? "chat") === "chat" && model.headers && Object.keys(model.headers).length ? [[model.id, model.headers] as const] : []));
-    const dispatchWithHeaders = (model: Model<Api>, context: Context | TranscriptContext, options: ProviderOptions, simple: boolean) => {
-      const headers = declared.get(model.id);
-      if (!headers) return dispatch(model, context, options, simple);
-      try {
-        options?.signal?.throwIfAborted();
-        return dispatch(model, context, { ...options, headers: declarativeHeaders(headers, options) }, simple);
-      } catch (error) {
-        return lazyStream(model, async () => { throw error; }, undefined, options?.signal);
-      }
+      return dispatchWithHeaders(model, options, headers, prepared => {
+        const normalized = normalizeContext(context);
+        if (owners.size === 1) owners.keys().next().value?.observe({ kind: "unknown", outcome: "delegate" });
+        return simple ? delegate.streamSimple(model, normalized, prepared as SimpleStreamOptions) : delegate.stream(model, normalized, prepared);
+      });
     };
     const wrapper: Provider = {
       ...delegate,
-      stream: (model, context, options) => dispatchWithHeaders(model, context, options, false),
-      streamSimple: (model, context, options) => dispatchWithHeaders(model, context, options, true),
+      stream: (model, context, options) => dispatch(model, context, options, false),
+      streamSimple: (model, context, options) => dispatch(model, context, options, true),
     };
     const entry = { wrapper, original, legacy, owners };
     Object.defineProperty(wrapper, interposer, { value: entry });
@@ -539,7 +572,11 @@ export class Admission {
         hasM: snapshot.hasM,
         response,
       });
-    }).catch(() => { /* Failed stream or response view; no receipt. */ });
+      if (snapshot.reportFirstInput) {
+        const input = observeUsage(message.usage).contextInput;
+        if (integer(input, 1)) snapshot.reportFirstInput(input);
+      }
+    }).catch(() => { /* Failed stream, response view or read-only observer. */ });
   }
   private observe(value: AdmissionObservation, detail?: Omit<AdmissionLayoutEvent, "observation">): void {
     try { this.pi.events.emit("nunc:admission", value); } catch { /* Notification-only consumers. */ }
@@ -557,26 +594,25 @@ export class Admission {
       record.signal === options?.signal &&
       record.simple === simple;
   }
-  private dispatch(ctx: ExtensionContext, wrapper: Provider, delegate: Provider, model: Model<Api>, context: Context | TranscriptContext, options: SimpleStreamOptions | Parameters<Provider["stream"]>[2], simple: boolean, legacyStream: boolean) {
+  private dispatch(ctx: ExtensionContext, wrapper: Provider, delegate: Provider, model: Model<Api>, context: Context | TranscriptContext, options: ProviderOptions, simple: boolean, legacyStream: boolean, headers: Record<string, string> | undefined) {
     const entry = this.installed.get(model.provider);
-    if (!entry) {
-      const normalized = normalizeContext(context);
-      return simple ? delegate.streamSimple(model, normalized, options as SimpleStreamOptions) : delegate.stream(model, normalized, options);
-    }
     const record = this.call.getStore();
-    if (this.sameCall(record, model, context, options, simple) && entry.wrapper !== wrapper && !record.seen.has(wrapper)) {
-      record.seen.add(wrapper);
-      const normalized = normalizeContext(context);
-      return simple ? delegate.streamSimple(model, normalized, options as SimpleStreamOptions) : delegate.stream(model, normalized, options);
-    }
-    // Only the first outer main entry can claim a projection. Reentry, held calls
-    // and independent nested Context/model/signal/mode invocations get fresh gates.
-    const binding = !record && simple ? this.takeProjection(ctx, model, context, options as SimpleStreamOptions) : undefined;
-    const next: CallRecord = { context, model, signal: options?.signal, simple, seen: new WeakSet() };
-    next.seen.add(wrapper);
-    return this.call.run(next, () => this.enter(ctx, wrapper, delegate, model, context, options, simple, legacyStream, binding));
+    // install has matched owned streamSimple calls by signal and session ID.
+    // Spend that outer dispatch before header setup can fail, even without a projection.
+    const bindFirst = entry && simple && !record && !this.maintenance.getStore() ? this.claimFirstMain(options?.signal) : undefined;
+    return dispatchWithHeaders(model, options, headers, prepared => {
+      const reentry = entry && this.sameCall(record, model, context, prepared, simple) && entry.wrapper !== wrapper && !record.seen.has(wrapper) ? record : undefined;
+      if (!entry || reentry) {
+        reentry?.seen.add(wrapper);
+        const normalized = normalizeContext(context);
+        return simple ? delegate.streamSimple(model, normalized, prepared as SimpleStreamOptions) : delegate.stream(model, normalized, prepared);
+      }
+      const next: CallRecord = { context, model, signal: prepared?.signal, simple, seen: new WeakSet() };
+      next.seen.add(wrapper);
+      return this.call.run(next, () => this.enter(ctx, wrapper, delegate, model, context, prepared, simple, legacyStream, !record, bindFirst));
+    });
   }
-  private enter(ctx: ExtensionContext, wrapper: Provider, delegate: Provider, model: Model<Api>, context: Context | TranscriptContext, options: SimpleStreamOptions | Parameters<Provider["stream"]>[2], simple: boolean, legacyStream: boolean, binding?: BoundProjection) {
+  private enter(ctx: ExtensionContext, wrapper: Provider, delegate: Provider, model: Model<Api>, context: Context | TranscriptContext, options: ProviderOptions, simple: boolean, legacyStream: boolean, outer: boolean, bindFirst: BindFirstMainInput | undefined) {
     const scope = this.maintenance.getStore();
     const matchesMaintenanceContext = this.matchesMaintenance(context);
     const ownedMaintenance = !simple && scope && !scope.used && matchesMaintenanceContext &&
@@ -606,6 +642,8 @@ export class Admission {
         const normalized = normalizeContext(context);
         return simple ? delegate.streamSimple(model, normalized, options as SimpleStreamOptions) : delegate.stream(model, normalized, options);
       }
+      // Only the outer main entry can claim a projection; nested calls get fresh gates.
+      const binding = kind === "main" && outer ? this.takeProjection(ctx, model, context, options as SimpleStreamOptions) : undefined;
       options?.signal?.throwIfAborted();
       // piComplete supplies no metadata. Do not invent an empty serialized object
       // on maintenance calls whose resolved cap already uses all available room.
@@ -686,6 +724,11 @@ export class Admission {
         if (selected.validAssociation) projection = { memory: structuredClone(binding!.memory), rCount: selected.rMessages.length, ...(deliveredMemoryIndex !== undefined ? { memoryIndex: deliveredMemoryIndex } : {}) };
         if (enforceInputLimit && inputTokens > limit) throw new EngineError("CAPACITY", `Delivered input estimate ${inputTokens} exceeds main input limit ${limit} (${estimator}); native recovery requires automatic compaction and a summarizable prefix. Otherwise compact explicitly, reduce input or select a larger model`);
         if (selected.validAssociation) {
+          let report: ReturnType<BindFirstMainInput>;
+          if (bindFirst && binding?.checkpoint) {
+            try { report = bindFirst(ctx, model, config, binding.checkpoint); }
+            catch { /* Runway evidence cannot veto admission. */ }
+          }
           const snapshotPrompt = getCurrentSystemPrompt(effectiveContext.messages);
           const snapshotTools = getCurrentTools(effectiveContext.messages);
           snapshot = {
@@ -700,6 +743,7 @@ export class Admission {
             hasM: selected.hasM,
             generation: this.generation,
             payloadBound: true,
+            ...(report ? { reportFirstInput: report } : {}),
             ...(binding && deliveredMemoryIndex !== undefined && selected.hasM ? (() => {
               const anchor = peekMemoryAnchor(ctx.sessionManager.getSessionId(), ctx.sessionManager);
               return anchor?.content === renderMemoryWithFallback(binding.memory.slots, binding.mechanicalFallback) && anchor.prefixEntryIds.length
@@ -755,6 +799,7 @@ export class Admission {
               const { observation: payloadObservation, chargedTokens, outputCap, payloadBound } = inspection;
               budgetObservation.outputCapTokens = outputCap ?? null;
               if (snapshot && !payloadBound) snapshot.payloadBound = false;
+              if (snapshot?.reportFirstInput && !isDeepStrictEqual(selected, snapshot.model)) delete snapshot.reportFirstInput;
               observation = payloadObservation;
               layout = { ...layout, payloadGrowth: { chargedTokens } };
               finalInputTokens = inputTokens! + chargedTokens;
@@ -788,6 +833,7 @@ export class Admission {
           this.observe({ kind, outcome: "delegate", ...budgetObservation, inputTokens: finalInputTokens, inputLimit: limit!, outputTokens: outputTokens!, ...(observation ? { payload: observation } : {}) }, layout);
           return clampTo === undefined ? replacement : cloneWithOutputCap(final, clampTo);
         } catch (error) {
+          if (snapshot) delete snapshot.reportFirstInput;
           const code = options?.signal?.aborted ? "CANCELLED" : engineErrorCode(error) ?? "CONFIG";
           const aborted = code === "CANCELLED";
           const capacity = kind === "main" && code === "CAPACITY" && !aborted;

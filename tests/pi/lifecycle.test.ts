@@ -500,7 +500,12 @@ for (const warning of ["headroom", "runway"] as const) test(`native saves retain
   const diagnostics: string[] = [];
   const prefix = warning === "headroom" ? "Normal-trigger extraction estimate" : "Candidate post-compaction growth runway";
   const { f } = await preparedSurface(t, { config: { budget: warning === "headroom" ? { extraExtractionInputTokens: 26000 } : { extraMainInputTokens: 16000 } },
-    bus: bus => bus.on("nunc:diagnostic", value => diagnostics.push((value as { message: string }).message)) });
+    bus: bus => bus.on("nunc:diagnostic", value => diagnostics.push((value as { message: string }).message)),
+    // Exercise forecast dedup when the first main request loses projection provenance.
+    ...(warning === "runway" ? { extras: [{ name: "clone-projection", factory(pi) {
+      pi.on("context", event => ({ messages: structuredClone(event.messages) }));
+    } }] } : {}),
+  });
   f.respond(memoryPatch);
   for (let i = 0; i < 2; i++) {
     if (i === 0) f.seed("warning");
@@ -514,6 +519,7 @@ for (const warning of ["headroom", "runway"] as const) test(`native saves retain
     f.respond(memoryPatch);
     await f.runtime.session.prompt("/nunc details");
     assert(diagnostics.at(-1)!.includes(`Current warning: ${prefix}`));
+    if (warning === "runway") assert.match(diagnostics.at(-1)!, /reported input and trigger margin unknown/);
   }
   assert.equal(diagnostics.filter(message => message.startsWith(prefix)).length, 1, "repeat notification is deduplicated without clearing warning");
   await writeFile(f.configFile, JSON.stringify({ ...f.config, budget: { extraExtractionInputTokens: 0 } }));

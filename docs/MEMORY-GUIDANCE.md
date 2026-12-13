@@ -64,6 +64,8 @@ For this correction's live behavioral tests, the user's selection is **`gpt-5.6-
 Compare native Pi, the actual pre-change Nunc and the candidate under the existing defaults/matched evidence rules; distinguish tools enabled/disabled and unexercised dimensions. Build and verify the loaded `dist/src/index.js` and policy/tool resources before candidate observations. The resumed semantics assignment authorizes local semantic assets and offline checks; deployment and live execution are outside this step. New scenario content and remaining runner work are specified in [POLICY.md](POLICY.md#complete-task-scenario-handoff). Completed Plan and evidence history stay immutable.
 ## 1. Tool Description Refinements
 
+Current tool descriptions retain the full shared writing policy for patches and summarize operational checks without repeating parameter guidance. See [the current tool contract](ACTIVE-MEMORY.md#2-model-tool-contract) for budget, conflicts, and selected-branch recovery (`query`, `entryIds`, `originals`). The wording below is the earlier accepted baseline, not the current schema or serialized text. Real-model judgment of the prose tightening is `UNPROVEN` by hermetic tests.
+
 ### Problem & Motivation
 The active-memory tools (`nunc_memory_read`, `nunc_memory_patch`) provide mechanical primitives for session-local notes. Without explicit operational guidance in tool descriptions, agents risk:
 - Calling `read` or `patch` routinely on ordinary conversational turns.

@@ -172,6 +172,7 @@ for (const mode of ["bare", "multiline", "no memory tools"] as const) test(`flus
   const beforeNext = f.calls.length;
   await session.prompt(nextPrompt);
   assert.equal(requests, 2);
+  assert.equal(surface.read(ctx).lastMaintenance?.firstMainInput, undefined, "a retain-none save never arms a rolling observation");
   const next = f.calls[beforeNext]!.messages.filter(m => m.role !== "system");
   assert.deepEqual(next.map(m => m.role), ["user", "user"]);
   assert.equal(JSON.stringify(next[0]?.content).includes(nextPrompt), true);

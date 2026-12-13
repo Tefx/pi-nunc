@@ -179,12 +179,93 @@ test("native interposition preserves declarative per-model headers through Pi au
   const model = e.registry.find(e.model.provider, id); assert(model);
   const ctx = { ...e.ctx, model };
   e.admission.ensure(ctx);
-  const options = { ...e.options, env: { NUNC_HEADER_ID: "example" } };
+  const options = { ...e.options, apiKey: "mock-key", env: { NUNC_HEADER_ID: "example" } };
   for (const headers of [undefined, { "x-declared-model": "caller-override" }]) {
     const response = await e.registry.streamSimple(model, e.context, { ...options, ...(headers ? { headers } : {}) }).result();
     assert.equal(response.stopReason, "stop", response.errorMessage ?? "");
   }
   assert.deepEqual(received, ["tenant-example", "caller-override"]);
+
+  const provider = e.registry.getProvider(model.provider)!;
+  const later = normalizeContext({ messages: [{ role: "user", content: "Later valid dispatch", timestamp: 2 }] });
+  const bind = (context: TranscriptContext, signal = options.signal) => e.admission.bindProjection({ ...options, signal, model,
+    messages: context.messages, memory: { version: 1, nextId: 1, slots: [] }, checkpoint: { id: "saved", leafId: "leaf" } });
+  const error = /Failed to resolve declarative model header "X-Declared-Model"/;
+  const missing = { ...options, env: { NUNC_HEADER_ID: "" } };
+  // Use a sandboxed SDK env, not a runtime request option that Pi may reject
+  // before it invokes the provider wrapper.
+  const previous = process.env.NUNC_HEADER_ID;
+  delete process.env.NUNC_HEADER_ID;
+  t.after(() => { if (previous !== undefined) process.env.NUNC_HEADER_ID = previous; });
+  for (const mode of ["missing", "abort", "supersede", "preserve"] as const) await t.test(`first-main ownership: ${mode}`, async () => {
+    e.admission.invalidateUsage();
+    const inputs: number[] = [];
+    e.admission.afterCompaction(() => input => { inputs.push(input); });
+    const priorRequests = received.length;
+    const rejectHeader = async (stream: ReturnType<typeof provider.stream>) => {
+      const failure = await stream.result();
+      assert.equal(failure.stopReason, "error");
+      assert.match(failure.errorMessage ?? "", error);
+    };
+    if (mode === "abort") {
+      const signal = AbortSignal.abort(new Error("fixture pre-dispatch abort"));
+      Object.assign(ctx, { signal });
+      try {
+        bind(e.context, signal);
+        const aborted = await provider.streamSimple(model, e.context, { ...missing, signal }).result();
+        assert.equal(aborted.stopReason, "aborted");
+        assert.equal(aborted.errorMessage, "fixture pre-dispatch abort");
+      } finally { Object.assign(ctx, { signal: options.signal }); }
+    } else if (mode === "missing") {
+      bind(e.context);
+      await rejectHeader(provider.streamSimple(model, e.context, missing));
+    } else if (mode === "supersede") {
+      const preparing = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+      bind(e.context);
+      const first = provider.streamSimple(model, e.context, { ...options, onPayload: async () => {
+        preparing.resolve(); await release.promise;
+      } }).result();
+      try {
+        await Promise.race([preparing.promise, first]);
+        await rejectHeader(provider.streamSimple(model, later, missing));
+      } finally { release.resolve(); }
+      assert.equal((await first).stopReason, "stop");
+      assert.deepEqual(inputs, [], "a failed outer dispatch supersedes unresolved evidence");
+    } else {
+      const unrelated = { ...missing, signal: new AbortController().signal };
+      await rejectHeader(provider.streamSimple(model, e.context, unrelated));
+      await rejectHeader(provider.stream(model, e.context, missing));
+      await e.admission.complete(async request => {
+        const context = normalizeContext(request.context);
+        await rejectHeader(provider.stream(model, context, { ...missing, maxTokens: request.outputTokens }));
+        const retry = await provider.stream(model, context, { ...options, maxTokens: request.outputTokens }).result();
+        assert.equal(retry.stopReason, "stop", retry.errorMessage ?? "");
+        return retry;
+      })({ model, context: e.context, signal: options.signal, outputTokens: 128 });
+    }
+    assert.equal(received.length - priorRequests, mode === "supersede" || mode === "preserve" ? 1 : 0);
+    bind(later);
+    const response = await provider.streamSimple(model, later, { ...options, ...(mode === "preserve" ? { onPayload: async () => {
+      await rejectHeader(provider.streamSimple(model, e.context, missing));
+    } } : {}) }).result();
+    assert.equal(response.stopReason, "stop", response.errorMessage ?? "");
+    assert.deepEqual(inputs, mode === "preserve" ? [12] : []);
+  });
+
+  await t.test("same-call reentry through the held wrapper keeps its headers and the outer claim", async () => {
+    e.registry.registerProvider({ ...provider, streamSimple: (m, c, o) => provider.streamSimple(m, c, o) });
+    e.admission.ensure(ctx);
+    const inputs: number[] = [];
+    e.admission.afterCompaction(() => input => { inputs.push(input); });
+    bind(later);
+    const observations = e.observations.length;
+    const requests = received.length;
+    const response = await e.registry.getProvider(model.provider)!.streamSimple(model, later, options).result();
+    assert.equal(response.stopReason, "stop", response.errorMessage ?? "");
+    assert.deepEqual(received.slice(requests), ["tenant-example"]);
+    assert.deepEqual(e.observations.slice(observations).map(o => [o.kind, o.outcome]), [["main", "delegate"]]);
+    assert.deepEqual(inputs, [12]);
+  });
 });
 
 test("the virtual selection admits the routed physical model and uses its receipts", async t => {
@@ -416,6 +497,54 @@ test("receipt U sums real input/cache/output components instead of inconsistent 
   assert.equal((e.observations.filter(o => o.kind === "main").at(-1) as any).receiptBreakdown.observedU, 135);
   e.admission.close(e.ctx);
 });
+
+for (const mode of ["bound", "unbound", "zero-input", "no-usage", "wrong-model", "error", "cancelled", "reordered", "generation"] as const) {
+  test(`first post-compaction claim does not migrate between dispatches: ${mode}`, async t => {
+    const e = await env(); t.after(() => e.admission.close(e.ctx));
+    const pending = Promise.withResolvers<AssistantMessage>();
+    const controller = new AbortController();
+    Object.assign(e.ctx, { signal: controller.signal });
+    const options = { ...e.options, signal: controller.signal };
+    const reply = { ...fauxAssistantMessage("usage"), api: e.model.api, provider: e.model.provider, model: e.model.id,
+      usage: { ...fauxAssistantMessage("").usage, input: 100, cacheRead: 20, cacheWrite: 5, output: 60, totalTokens: 1 } };
+    let sends = 0;
+    e.registry.registerProvider({ ...e.faux.provider, streamSimple() {
+      const stream = createAssistantMessageEventStream();
+      const result = sends++ === 0 ? pending.promise : Promise.resolve(reply);
+      stream.result = () => result;
+      return stream;
+    } });
+    e.admission.ensure(e.ctx);
+    const provider = e.registry.getProvider(e.model.provider)!;
+    const reports: number[] = [];
+    const claims: unknown[] = [];
+    const path = { id: "saved-checkpoint", leafId: "dispatch-leaf" };
+    e.admission.afterCompaction((ctx, model, _config, checkpoint) => {
+      claims.push([ctx, model, checkpoint]);
+      return input => { reports.push(input); };
+    });
+    const extraction = await e.admission.complete(piComplete(e.registry))({ model: e.model, context: e.context, outputTokens: 128, signal: controller.signal }) as AssistantMessage;
+    assert.equal(extraction.stopReason, "stop", "maintenance does not consume the claim");
+    const dispatch = (bound: boolean) => {
+      if (bound) e.admission.bindProjection({ ...options, model: e.model, messages: e.context.messages,
+        memory: { version: 1, nextId: 1, slots: [] }, checkpoint: path });
+      return provider.streamSimple(e.model, e.context, options).result();
+    };
+    const first = dispatch(mode !== "unbound");
+    if (mode === "reordered") await dispatch(true);
+    if (mode === "generation") e.admission.invalidateUsage();
+    if (mode === "cancelled") controller.abort();
+    const zero = { ...reply.usage, input: 0, cacheRead: 0, cacheWrite: 0 };
+    pending.resolve(mode === "wrong-model" ? { ...reply, model: "other" }
+      : mode === "error" ? { ...reply, stopReason: "error" }
+        : mode === "zero-input" ? { ...reply, usage: zero }
+          : mode === "no-usage" ? { ...reply, usage: { ...zero, output: 0, totalTokens: 0 } } : reply);
+    await first;
+    if (mode !== "cancelled" && mode !== "reordered") await dispatch(true);
+    assert.deepEqual(claims, mode === "unbound" ? [] : [[e.ctx, e.model, path]]);
+    assert.deepEqual(reports, mode === "bound" ? [125] : []);
+  });
+}
 
 test("shared assistant usage validation uses component sums", async t => {
   const e = await env(); t.after(() => e.admission.close(e.ctx));

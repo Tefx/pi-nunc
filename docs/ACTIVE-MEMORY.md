@@ -12,6 +12,8 @@ Enable model tools with `--nunc-memory-tools` or Pi's `settings.json` (`{"nunc":
 
 ## 2. Model Tool Contract
 
+The tool descriptions use concise operational guidance; tool names, argument schemas, budgets, authority, and result contracts are unchanged. Patching retains the full shared writing and language guidance, and neither tool requires a call on routine turns.
+
 ### nunc_memory_read
 
 Returns a detached snapshot of the effective M (core fields shown):
@@ -97,7 +99,7 @@ Without a compatible receipt estimate actual whole Context. Diagnostics distingu
 
 M-only commits do not clear all receipts or disqualify a still-valid in-flight request sent with old M. Completion must not reread M. The association belongs to that request, not authority to change a shared cache. Compaction, model, path, and session changes invalidate as applicable; changed R, changed assistant responses, and different tool definitions break matching. Unknown, failed, aborted, and unsent responses do not create receipts.
 
-Non-output payload changes lose Context receipt binding. Cooperative main payload changes still undergo growth, image, model, stream, and output checks. Preserve exact request-local layout/Context, model, signal, and call mode when delegating through wrappers: a first transparent delegate must not repeat injection or admission, and repeated or independent calls do not inherit someone else's budget.
+Non-output payload changes lose Context receipt binding. The same dispatch provenance and completion checks also support the separate, in-process first-main-request input observation after a confirmed ordinary rolling save. That observation excludes output, never falls forward to a later completion, and is not `observedU` or a persisted receipt. Cooperative main payload changes still undergo growth, image, model, stream, and output checks. Preserve exact request-local layout/Context, model, signal, and call mode when delegating through wrappers: a first transparent delegate must not repeat injection or admission, and repeated or independent calls do not inherit someone else's budget.
 
 ## 6. Budgets and Shared State
 

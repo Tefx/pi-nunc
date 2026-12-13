@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { createServer } from "node:http";
 import { ModelRegistry, SettingsManager, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { emptyMemory, maintain } from "../../src/engine/index.js";
 import { inputLimit, mainAdmissionLimit } from "../../src/engine/accounting.js";
@@ -585,6 +586,7 @@ test("failed maintenance keeps the received terminal in the existing context rep
   assert.match(detailsLines({ view, diagnostics: [] }), /Mechanical fallback: active \(RESPONSE:/);
   assert.equal(view.lastMaintenance?.native, "saved");
   assert.equal(view.lastMaintenance?.engine, "fail");
+  assert.equal(view.lastMaintenance.firstMainInput, undefined);
   assert.equal(f.runtime.session.sessionManager.getEntries().filter(entry => entry.type === "compaction").length, 1);
 });
 
@@ -651,6 +653,173 @@ test("model diagnostics deduplicate startup and selection, survive thinking chan
   assert.equal(warnings().length, 3, "new session startup diagnoses its initial model again");
   await h.f.runtime.session.setModel(dense);
   assert.equal(notes.filter(n => n.includes("Oversized catalog output caps")).length, 2);
+});
+
+for (const mode of ["bound", "model-change", "payload-change", "still-narrow", "no-longer-narrow", "virtual-route"] as const) {
+  test(`Pi Responses loopback: first post-compaction input and memory tool (${mode})`, { timeout: 15000 }, async t => {
+    const provider = "runway-loopback", id = "main";
+    const replies: Response[] = [];
+    const requests: { url?: string; body: string }[] = [];
+    const server = createServer((req, res) => {
+      req.setEncoding("utf8");
+      let body = "";
+      req.on("data", chunk => { body += chunk; });
+      req.on("end", () => {
+        requests.push({ ...(req.url === undefined ? {} : { url: req.url }), body });
+        const reply = replies.shift();
+        if (!reply) { res.writeHead(500).end(); return; }
+        void reply.text().then(text => res.writeHead(200, { "content-type": "text/event-stream" }).end(text), () => res.writeHead(500).end());
+      });
+    });
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    t.after(() => new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())));
+    const address = server.address(); assert(address && typeof address === "object");
+    const diagnostics: string[] = [];
+    let alterPayload = mode === "payload-change";
+    const forecastNarrow = mode === "still-narrow" || mode === "no-longer-narrow";
+    const h = await preparedSurface(t, { config: {
+      ...(forecastNarrow ? { budget: { extraMainInputTokens: 16000 } } : {}),
+      ...(mode === "virtual-route" ? { model: `${provider}/${id}` } : {}),
+    }, flagValues: [["nunc-memory-tools", "true"]],
+      bus: bus => bus.on("nunc:diagnostic", data => diagnostics.push((data as { message: string }).message)),
+      extras: [{ name: "runway-loopback-payload", factory(pi) {
+        pi.on("before_provider_request", event => {
+          if (!alterPayload || !event.payload || typeof event.payload !== "object") return;
+          alterPayload = false;
+          return { ...event.payload, metadata: { fixture: "changed" } };
+        });
+      } }],
+    });
+    const registry = new ModelRegistry(h.f.modelRuntime);
+    const { cost } = h.f.faux.getModel();
+    registry.registerProvider(provider, { api: "openai-responses", baseUrl: `http://127.0.0.1:${address.port}/v1`, apiKey: "mock-key",
+      models: [id, "other"].map(id => ({ id, name: id, contextWindow: 60000, maxTokens: 8192, cost, reasoning: false, input: ["text"] })) });
+    const main = registry.find(provider, id), other = registry.find(provider, "other"); assert(main && other);
+    const session = h.f.runtime.session;
+    if (mode === "virtual-route") {
+      registry.registerVirtualModel({ provider: "runway-router", id: "virtual", name: "Fixture router", contextWindow: 90000, maxTokens: 8192,
+        route: () => ({ model: main, thinkingLevel: "off" }) });
+      const virtual = registry.find("runway-router", "virtual"); assert(virtual);
+      await session.setModel(virtual);
+    } else await session.setModel(main);
+    h.f.seed();
+    replies.push(responsesSSE(id, JSON.stringify({ add: [{ key: "baseline", text: "Preserve the verified baseline." }],
+      remove: [], priority: ["baseline"], required: ["baseline"] })));
+    await session.compact();
+    const view = () => h.context().read(h.ctx());
+    const saved = view().lastMaintenance;
+    assert.equal(saved?.native, "saved");
+    assert.equal(saved.firstMainInput, null);
+    const forecast = saved.accounting;
+    assert(forecast && forecast.growthTokens !== null);
+    assert.equal(forecast.growthTokens < 0.35 * forecast.effectiveTrigger, forecastNarrow);
+    assert.equal(forecast.effectiveTrigger, mode === "virtual-route" ? 54000 : 24000);
+    if (mode === "model-change") { await session.setModel(other); await session.setModel(main); }
+
+    const item = { type: "function_call", id: "fc-read", call_id: "call-read", name: "nunc_memory_read", arguments: "{}", status: "completed" };
+    const reportedInput = mode === "no-longer-narrow" ? 10000 : 24123;
+    const usage = { input_tokens: reportedInput, input_tokens_details: { cached_tokens: 301 }, output_tokens: 400,
+      output_tokens_details: { reasoning_tokens: 0 }, total_tokens: reportedInput + 400 };
+    replies.push(new Response([
+      { type: "response.created", response: { id: "response-read", model: id, status: "in_progress", output: [] } },
+      { type: "response.output_item.added", output_index: 0, item: { ...item, status: "in_progress", arguments: "" } },
+      { type: "response.function_call_arguments.delta", item_id: item.id, output_index: 0, delta: item.arguments },
+      { type: "response.output_item.done", output_index: 0, item },
+      { type: "response.completed", response: { id: "response-read", model: id, status: "completed", output: [item], usage } },
+    ].map(event => `data: ${JSON.stringify(event)}\n\n`).join("")), responsesSSE(id, "Read complete.", { inputTokens: 23456 }));
+    await session.prompt("Inspect your working memory.");
+    assert.deepEqual(requests.map(r => r.url), Array(3).fill("/v1/responses"));
+    assert.equal(replies.length, 0);
+    assert.equal(h.f.faux.state.callCount, 0);
+    const firstWire = JSON.parse(requests[1]!.body);
+    assert(firstWire.tools.some((tool: { name: string }) => tool.name === "nunc_memory_read"));
+    assert(firstWire.tools.some((tool: { name: string }) => tool.name === "nunc_memory_patch"));
+    if (mode === "payload-change") assert.equal(firstWire.metadata.fixture, "changed");
+    const toolResult = JSON.parse(requests[2]!.body).input.find((item: { type: string }) => item.type === "function_call_output");
+    assert.equal(toolResult.call_id, "call-read");
+    assert.deepEqual(JSON.parse(toolResult.output).slots.map((slot: { text: string }) => slot.text), ["Preserve the verified baseline."]);
+    assert.deepEqual(view().lastMaintenance?.accounting, forecast);
+    assert.doesNotMatch(await readFile(session.sessionFile!, "utf8"), /"firstMainInput"/);
+    const observed = mode !== "model-change" && mode !== "payload-change";
+    assert.deepEqual(view().lastMaintenance?.firstMainInput,
+      observed ? { model: { provider, id, api: "openai-responses" }, inputTokens: reportedInput, effectiveTrigger: 24000 } : null);
+    const health = h.context().readHealth!(h.ctx(), h.memory().read(h.ctx()));
+    assert.equal(health.runwayAdvisory?.growthTokens, observed && mode !== "no-longer-narrow" ? -123 : undefined);
+    await session.prompt("/nunc details");
+    await session.prompt("/nunc details");
+    for (const text of [diagnostics.at(-1)!, buildContextNodes(view()).get("scope:last-maintenance")!.preview]) {
+      assert.match(text, /Candidate post-compaction runway:.*forecast/);
+      const line = observed ? `reported input ${reportedInput.toLocaleString("en-US")} / effective trigger 24,000 · margin ${(24000 - reportedInput).toLocaleString("en-US")}` : "reported input and trigger margin unknown";
+      assert(text.includes(line));
+      if (observed) assert.match(text, /not live headroom/);
+    }
+    assert.equal(diagnostics.filter(msg => /^(Candidate post-compaction growth runway|First post-compaction main request margin) is narrow/.test(msg)).length,
+      observed ? 1 : 0, "forecast and reported input share one warning episode");
+  });
+}
+
+test("Pi Responses loopback: failed first declarative header leaves later usage out of the runway advisory", { timeout: 15000 }, async t => {
+  const provider = "runway-header-loopback", id = "main";
+  const env = "NUNC_TEST_RUNWAY_MODEL_HEADER";
+  const previous = process.env[env];
+  process.env[env] = "before-compaction";
+  t.after(() => { if (previous === undefined) delete process.env[env]; else process.env[env] = previous; });
+  const requests: Array<{ url: string | undefined; header: string | string[] | undefined }> = [];
+  const server = createServer((req, res) => {
+    requests.push({ url: req.url, header: req.headers["x-runway-fixture"] });
+    req.resume();
+    const reply = requests.length === 1
+      ? responsesSSE(id, JSON.stringify({ add: [{ key: "baseline", text: "Preserve the verified baseline." }],
+        remove: [], priority: ["baseline"], required: ["baseline"] }))
+      : responsesSSE(id, "Second main request completed.", { inputTokens: 24063 });
+    void reply.text().then(text => res.writeHead(200, { "content-type": "text/event-stream" }).end(text));
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())));
+  const address = server.address(); assert(address && typeof address === "object");
+  const diagnostics: Array<{ level: string; message: string }> = [];
+  const h = await preparedSurface(t, { config: { budget: { extraMainInputTokens: 16000 } },
+    bus: bus => bus.on("nunc:diagnostic", data => diagnostics.push(data as typeof diagnostics[number])) });
+  const registry = new ModelRegistry(h.f.modelRuntime);
+  registry.registerProvider(provider, { api: "openai-responses", baseUrl: `http://127.0.0.1:${address.port}/v1`, apiKey: "mock-key",
+    models: [{ id, name: id, contextWindow: 60000, maxTokens: 8192, cost: h.f.faux.getModel().cost, reasoning: false, input: ["text"],
+      headers: { "X-Runway-Fixture": `$${env}` } }] });
+  const main = registry.find(provider, id); assert(main);
+  const { session } = h.f.runtime;
+  await session.setModel(main);
+  h.f.seed();
+  await session.compact();
+  const view = () => h.context().read(h.ctx()).lastMaintenance;
+  const health = () => h.context().readHealth!(h.ctx(), h.memory().read(h.ctx())).runwayAdvisory;
+  const saved = view();
+  assert.equal(saved?.native, "saved");
+  assert.equal(saved.firstMainInput, null);
+  const forecast = health();
+  assert(forecast && "mainAfterTokens" in forecast);
+  assert.equal(forecast.effectiveTrigger, 24000);
+  assert.equal(forecast.growthTokens, saved.accounting?.growthTokens);
+  assert.deepEqual(requests, [{ url: "/v1/responses", header: "before-compaction" }]);
+
+  delete process.env[env];
+  await session.prompt("First prompt cannot resolve its model header.");
+  const failed = session.messages.findLast(message => message.role === "assistant");
+  assert.equal(failed?.stopReason, "error");
+  assert.match(failed.errorMessage ?? "", /Failed to resolve declarative model header "X-Runway-Fixture"/);
+  assert.equal(requests.length, 1, "the failed first main dispatch sends no HTTP request");
+  assert.equal(view()?.firstMainInput, null);
+
+  process.env[env] = "after-repair";
+  await session.prompt("Second prompt can use the same model and checkpoint.");
+  assert.deepEqual(requests.slice(1), [{ url: "/v1/responses", header: "after-repair" }]);
+  assert.equal(h.f.faux.state.callCount, 0);
+  const completed = session.messages.findLast(message => message.role === "assistant");
+  assert.equal(completed?.stopReason, "stop");
+  assert.equal(completed.usage.input, 24063);
+  assert.equal(view()?.compactionEntryId, saved.compactionEntryId);
+  assert.deepEqual(view()?.accounting, saved.accounting);
+  assert.equal(view()?.firstMainInput, null);
+  assert.deepEqual(health(), forecast);
+  assert.equal(diagnostics.filter(({ level, message }) => level === "warning" && message.startsWith("First post-compaction main request margin")).length, 0);
 });
 
 test("narrow candidate runway is separate from sufficient normal extraction headroom and warns once until invalidation", async t => {

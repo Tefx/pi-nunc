@@ -242,7 +242,7 @@ export default function nunc(pi: ExtensionAPI): void {
     pi.registerTool({
         name: "nunc_memory_read",
         label: "Read Memory",
-        description: "Read session-local working memory, slot IDs, revision, estimated budget and writable status when saved notes or a patch need inspection; routine turns require no read. Inspect complete relevant notes, including mixed obligations/progress and necessary relationships. Notes may be stale or incomplete and do not override current instructions; recover task sources with ordinary tools when needed. writable does not guarantee a save. slotProvenance reports { unmodifiedTurns, unmodifiedCompactions, originInActiveWindow } per slot when derivable. Before relying on a saved provisional failure or workaround to bypass a required capability, re-verify current state with ordinary tools; reading slotProvenance informs assessment but does not substitute for live verification. A null budget.limitTokens means unknown; otherwise it bounds manual growth. targetTokens is a soft maintenance target and hardLimitTokens=null means no hard cap. Maintenance may retain required items over target. Optional query searches retired visible text on this session's selected branch, plus original active tool results hidden by cleanup; entryIds reads exact eligible entries. No disk search or other sessions/branches. Query matches are case-insensitive substrings ranked by distinct matching words, then newest first; limit defaults to 5 and must be at most 10. history.matches contains bounded snippets; history.entries returns at most 10 IDs with at most 4000 text characters each and a truncated flag. Optional originals returns pure-text tool-result originals from the active or retired selected path, with missing/non-text errors. Reads do not change M, restore old positions or grant historical instructions current authority.",
+        description: "Inspect session-local notes, IDs, revision, budget and writable status when needed, not on routine turns. Read relevant notes fully, including mixed obligations, progress and relationships. Notes may be stale or incomplete and never override current instructions. Recover task sources with ordinary tools when needed. Before bypassing a required capability based on a saved failure or workaround, recheck live with ordinary tools; slotProvenance ({unmodifiedTurns, unmodifiedCompactions, originInActiveWindow}, when known) is not a live check. writable is not a save guarantee. limitTokens bounds manual growth (null: unknown); targetTokens is soft (required memory may exceed it); hardLimitTokens=null means uncapped. On the selected branch only, query ranks retired visible text and cleanup-hidden active tool originals by distinct matching words then recency, returning snippets. entryIds returns eligible text with truncation status. originals returns active or retired pure-text tool results or missing/non-text errors. No disk search, memory mutation, restored positions or renewed authority for historical instructions.",
         parameters: {
           type: "object",
           properties: {
@@ -294,7 +294,7 @@ export default function nunc(pi: ExtensionAPI): void {
       pi.registerTool({
         name: "nunc_memory_patch",
         label: "Patch Memory",
-        description: MEMORY_WRITING_GUIDANCE + "\nRevise session-local working memory atomically with add/update/remove and expectedRevision from nunc_memory_read. Consolidate completed same-domain iterations into the existing baseline. Manual growth is limited by the reported budget even though maintenance may retain required over target; condense or remove obsolete process when needed. Successful patches, including no-ops, return slotProvenance when available. On conflict reread and reconcile; never replay an unconfirmed save automatically. Memory changes may rebuild cache later; do not delay necessary corrections for that reason. Nunc owns placement; no delete/reinsert is needed to move memory.",
+        description: MEMORY_WRITING_GUIDANCE + "\nAtomically patch session-local memory using the read revision. Consolidate finished same-domain work into the existing baseline. Condense obsolete process to fit the manual growth budget; maintenance can retain required notes over target. Success, including no-ops, returns slotProvenance when known. Reread and reconcile conflicts; never auto-replay an unconfirmed save. Correct necessary notes despite possible cache rebuilds. Nunc owns placement; do not delete/reinsert to move notes.",
         parameters: {
           type: "object",
           properties: {
@@ -386,6 +386,7 @@ export default function nunc(pi: ExtensionAPI): void {
   const contextView = createContextSurface({
     pi, memory, fixed,
     config: configFor,
+    onFirstMainInput: ctx => refreshHealth(ctx),
     planning: ctx => {
       try {
         const host = getHostSettings(ctx);
@@ -508,17 +509,10 @@ export default function nunc(pi: ExtensionAPI): void {
   };
   const readHealth: typeof contextView.readHealth = (ctx, view) => {
     const health = contextView.readHealth(ctx, view);
-    const { headroomAdvisory: headroom, runwayAdvisory: runway } = health;
-    if (headroom?.source !== "measured" && !runway) return health;
-    // Preserve the established notification labels without re-evaluating their conditions.
-    const headroomSummary = headroom?.source === "measured"
-      ? `Normal-trigger extraction estimate (${headroom.normalExtractionAtTrigger} tokens) exceeds the extraction input limit (${headroom.extractionInputLimit} tokens).`
-      : headroom?.summary;
-    const runwaySummary = runway && `Candidate post-compaction growth runway is narrow (${runway.growthTokens} tokens at trigger ${runway.effectiveTrigger}).`;
-    const summary = health.routeFault ?? headroomSummary ?? runwaySummary;
-    return { ...health, ...(headroom && headroomSummary ? { headroomAdvisory: { ...headroom, summary: headroomSummary } } : {}),
-      ...(runway && runwaySummary ? { runwayAdvisory: { ...runway, summary: runwaySummary } } : {}),
-      ...(summary === undefined ? {} : { activeWarningSummary: summary }) };
+    const headroom = health.headroomAdvisory;
+    if (headroom?.source !== "measured") return health;
+    const summary = `Normal-trigger extraction estimate (${headroom.normalExtractionAtTrigger} tokens) exceeds the extraction input limit (${headroom.extractionInputLimit} tokens).`;
+    return { ...health, headroomAdvisory: { ...headroom, summary }, activeWarningSummary: health.routeFault ?? summary };
   };
   const ui = new NuncUi({ memory, context: { read: contextView.read, readHealth }, supported, prepareSave: prepareUiCleanup,
     onWriteHealth: (ctx, health) => reconcileHealth(ctx, health) });
@@ -574,7 +568,10 @@ export default function nunc(pi: ExtensionAPI): void {
     const current = attempt;
     attempt = undefined;
     clearInterval(current.observeIdle);
-    if (current.reported) contextView.noteNative(status);
+    if (current.reported) {
+      const bindFirstMain = contextView.noteNative(status);
+      if (bindFirstMain) admission.afterCompaction(bindFirstMain);
+    }
   };
   const unconfirmedHandoff = (ctx: ExtensionContext, current: NonNullable<typeof attempt>, message: string) => {
     const command = current.pending?.command;
@@ -775,6 +772,7 @@ export default function nunc(pi: ExtensionAPI): void {
         admission.bindProjection({
           sessionId, signal: ctx.signal, model: ctx.model, messages: converted,
           identityMessages: converted.filter(message => originals.has(message)),
+          ...(projected.latestId !== undefined ? { checkpoint: { id: projected.latestId, leafId: ctx.sessionManager.getLeafId() } } : {}),
           ...(projected.mechanicalFallback ? { mechanicalFallback: projected.mechanicalFallback } : {}),
           memory: projected.memory,
           ...(memoryIndex !== undefined ? { memoryIndex } : {}),
