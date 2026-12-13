@@ -21408,3 +21408,202 @@ phases:
       and tests/pi/compact-for.test.ts (both failing before fix, passing after). Build
       + 135/135 offline tests passed; frozen files untouched; zero CJK/local paths.
       Worktree removed and pruned.'
+- id: nunc-post-compaction-runway-and-tool-prose
+  name: Post-Compaction First-Request Observation and Memory-Tool Prose Tightening
+  status: pending
+  gate: M1 first post-compaction main-request input binding, P1 distinct details/F7
+    reporting and narrow-runway health integration, S1 memory-tool prose tightening
+    with schema/contract parity and before/after serialized byte comparison, real
+    Pi host hermetic loopback smoke, docs parity, zero non-goal drift, and passing
+    FULL npm run check plus npm run check:ci tarball packaging verification.
+  depends_on:
+  - nunc-retain-none-flush
+  steps:
+  - id: nunc-post-compaction-runway-and-tool-prose.implement
+    name: Implement M1/P1 Post-Compaction First-Request Observation, S1 Tool Prose
+      Tightening, Tests & Docs
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver:
+
+      - [M1] src/pi/admission.ts:watchCompletion, src/index.ts:session_compact/context,
+      src/pi/context.ts:noteNative/contextHealth — For confirmed saved normal rolling
+      maintenance (engine=ok, no fallback, retention!=none, no compact-for target),
+      bind its first subsequent main request at dispatch to active session, path/checkpoint,
+      and actual route; reuse existing ownership, generation, payload/response validation,
+      and observeUsage positive contextInput (input+cacheRead+cacheWrite, not observedU
+      with output). Reject late/reordered, wrong branch/model, cancelled/error, unbound,
+      missing/zero, and maintenance calls; never substitute a later request for a
+      missing/unusable first; retain forecast when unknown; no duplicate state or
+      new persistence.
+
+      - [P1] src/pi/context.ts, src/index.ts:readHealth/reconcileHealth, src/ui/status.ts:maintenanceLines
+      — Preserve candidate forecast; show first-request reported input and margin
+      vs applicable effectiveTrigger distinctly in shared /nunc details and F7 (not
+      live Pi headroom or measured F). Feed eligible observations to existing narrow-runway
+      threshold and dedup with no new alert system; retain target, flush, fallback,
+      invalidation, and headroom semantics.
+
+      - [S1] src/index.ts:registerMemoryTools — Shorten repeated description prose
+      for nunc_memory_read/nunc_memory_patch; preserve non-prose schema, runtime contracts,
+      shared MEMORY_WRITING_GUIDANCE, language, task fidelity/qualifiers, authority,
+      live recheck, revision/conflict/unconfirmed, budget, and cleanup/history/originals
+      recovery; report serialized bytes before/after (no hard size target).
+
+      - [Tests & Docs] Update existing domain tests and relevant docs alongside, plus
+      a real Pi host hermetic loopback smoke (completion, invalidations, diagnostics,
+      tool interaction; zero paid calls); mark real-model judgment UNPROVEN absent
+      authorized live evidence.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Keep M1 binding on existing committed-maintenance/admission seams without
+      duplicating checkpoint state or adding JSONL persistence.
+
+      - Check coupled narrow-runway tests in tests/pi/lifecycle.test.ts and tests/pi/reporting.test.ts
+      that issue main turns after compaction or assert warning prefixes.
+
+      - tests/pi/admission-ownership.test.ts provides an existing 127.0.0.1 loopback
+      openai-responses HTTP server pattern for real Pi host verification.
+
+      - Capture exact UTF-8 byte lengths of serialized nunc_memory_read and nunc_memory_patch
+      tool definitions before and after S1.
+
+
+      Boundary:
+
+      - Owner: software-engineer. Rollback: clean worktree discard / git revert.
+
+      - scope.allowed_paths: src/pi/admission.ts, src/index.ts, src/pi/context.ts,
+      src/ui/status.ts, tests/pi/admission.test.ts, tests/pi/admission-ownership.test.ts,
+      tests/pi/request-receipts.test.ts, tests/pi/context-view.test.ts, tests/pi/reporting.test.ts,
+      tests/pi/lifecycle.test.ts, tests/pi/active-memory.test.ts, tests/pi/cleanup-integration.test.ts,
+      tests/pi/flush.test.ts, tests/pi/overlay-contract.test.ts, tests/pi/overlay.test.ts,
+      docs/PI.md, docs/UI.md, docs/CAPACITY.md, docs/ENGINE.md, docs/ACTIVE-MEMORY.md,
+      docs/MEMORY-GUIDANCE.md.
+
+      - scope.blocked_paths: plan.yaml, package.json, package-lock.json, tsconfig.json.
+
+      - Non-goals: no changes to src/engine/**, policies/default.md, retention/engine/Admission
+      policies, calibration, config keys, UI panels, ranking, bench/**, external harnesses,
+      or releases; no paid calls.
+
+
+      Admit:
+
+      - npm run build succeeds and fast affected domain tests plus real Pi host hermetic
+      loopback smoke pass offline.
+
+      - Evidence reports before/after serialized tool-definition bytes and marks model
+      judgment UNPROVEN absent authorized live evidence.
+
+
+      Recovery:
+
+      - If an external caller or test outside allowed_paths fails, stop and report
+      exact path:symbol evidence without crossing blocked_paths or non-goals.'
+    verification: npm run build && /usr/bin/env -u NODE_OPTIONS PI_OFFLINE=1 PI_SKIP_VERSION_CHECK=1
+      PI_TELEMETRY=0 node --test --test-concurrency=2 dist/tests/pi/admission.test.js
+      dist/tests/pi/admission-ownership.test.js dist/tests/pi/request-receipts.test.js
+      dist/tests/pi/context-view.test.js dist/tests/pi/reporting.test.js dist/tests/pi/lifecycle.test.js
+      dist/tests/pi/active-memory.test.js dist/tests/pi/cleanup-integration.test.js
+      dist/tests/pi/flush.test.js dist/tests/pi/overlay-contract.test.js dist/tests/pi/overlay.test.js
+      dist/tests/engine/policy.test.js dist/tests/engine/budget.test.js dist/tests/engine/consolidation-context.test.js
+    evidence_template: Build + affected test cone & loopback smoke pass counts; serialized
+      bytes before/after (nunc_memory_read, nunc_memory_patch, total); updated docs
+      list; model judgment marked UNPROVEN.
+    refs:
+    - src/pi/admission.ts
+    - src/index.ts
+    - src/pi/context.ts
+    - src/ui/status.ts
+    - docs/PI.md
+    - docs/UI.md
+    - docs/CAPACITY.md
+    - docs/ACTIVE-MEMORY.md
+    agent: software-engineer
+  - id: nunc-post-compaction-runway-and-tool-prose.gate
+    name: Independent FULL Acceptance Gate (Checks, Packaging & Contract Audit)
+    status: pending
+    description: 'step_type: gate
+
+      repo_change_policy: no_repo_change
+
+
+      Deliver:
+
+      - Independent FULL acceptance review of M1, P1, S1, coupled domain tests, real
+      Pi host hermetic loopback smoke, and docs against base dafbedd24d1e59e69544d0a1b9d6604a73dc34b2.
+
+      - Verify M1: confirmed saved normal rolling maintenance binds its first subsequent
+      main request at dispatch (session/path/checkpoint/route); uses existing ownership,
+      generation, payload/response validation, and observeUsage positive contextInput
+      (input+cacheRead+cacheWrite, not observedU); rejects late/reordered, wrong branch/model,
+      cancelled/error, unbound, missing/zero, maintenance, and later-request substitution;
+      unknown retains forecast; no duplicate state or new persistence.
+
+      - Verify P1: candidate forecast preserved; first-request reported input and
+      margin vs applicable effectiveTrigger shown distinctly in shared /nunc details
+      and F7 (not live Pi headroom or measured F); eligible observations feed existing
+      narrow-runway threshold and dedup with no new alert system; target, flush, fallback,
+      invalidation, and headroom semantics preserved.
+
+      - Verify S1: repeated description prose shortened in src/index.ts:registerMemoryTools;
+      non-prose schema, runtime contracts, shared MEMORY_WRITING_GUIDANCE, and all
+      substantive guidance rules preserved; before/after serialized byte comparison
+      witnessed (no hard size target).
+
+      - Verify non-goals untouched (no retention/engine/Admission policy, calibration,
+      new config/UI panel/ranking, external harness, or release changes), loopback
+      smoke covers completion/invalidations/diagnostics/tool interaction with zero
+      paid calls, and real-model judgment is marked UNPROVEN absent authorized live
+      evidence.
+
+
+      Boundary:
+
+      - Owner: gate-reviewer (read-only; no repository edits, no git commits, no paid
+      live calls).
+
+      - scope.blocked_paths: plan.yaml, src/**, tests/**, docs/**, policies/**, package.json,
+      package-lock.json, tsconfig.json.
+
+
+      Admit:
+
+      - Full test suite (npm run check) passes once under offline env.
+
+      - Canonical CI and unpacked tarball packaging check (npm run check:ci) passes
+      once under offline env.
+
+      - Complete diff review verifies all M1/P1/S1 postconditions, non-goals, doc
+      parity, loopback smoke evidence, and serialized byte comparison.
+
+
+      Recovery:
+
+      - On any blocking contract, regression, or packaging failure, fail the gate
+      with exact file:line counterexamples and minimal repair scope without editing
+      the repo.'
+    verification: /usr/bin/env -u NODE_OPTIONS PI_OFFLINE=1 PI_SKIP_VERSION_CHECK=1
+      PI_TELEMETRY=0 npm run check && /usr/bin/env -u NODE_OPTIONS PI_OFFLINE=1 PI_SKIP_VERSION_CHECK=1
+      PI_TELEMETRY=0 npm run check:ci
+    evidence_template: FULL gate verdict (PASS/FAIL); npm run check receipt; npm run
+      check:ci (including checkTarball) receipt; M1/P1/S1 + non-goal diff audit summary;
+      serialized byte delta & UNPROVEN model-judgment confirmation.
+    refs:
+    - src/pi/admission.ts
+    - src/index.ts
+    - src/pi/context.ts
+    - src/ui/status.ts
+    - scripts/check.mjs
+    - docs/PI.md
+    - docs/UI.md
+    depends_on:
+    - nunc-post-compaction-runway-and-tool-prose.implement
+    agent: gate-reviewer
