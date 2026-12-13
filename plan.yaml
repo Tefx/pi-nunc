@@ -21724,3 +21724,178 @@ phases:
       keeps firstMainInput=null, forecast advisory basis, 0 observed-margin warnings)
       and tests/pi/admission-ownership.test.ts (missing/abort/supersede/preserve/same-call
       reentry). Zero paid calls; real-model judgment remains UNPROVEN.'
+- id: nunc-shared-memory-prose-tightening
+  name: Shared Memory & Tool Prose Tightening
+  status: pending
+  gate: 'Prose-only tightening of policies/default.md:4-12 and src/index.ts:registerMemoryTools
+    passes independent FULL gate: one exact nonempty Shared writing and applicability
+    policy section consumed by both maintenance and MEMORY_WRITING_GUIDANCE; exact
+    non-description JSON equivalence on {name,label,description,parameters} for nunc_memory_read
+    and nunc_memory_patch; toolResultEdits contract intact; before/after registered
+    JSON UTF-8 byte sum reported vs 6843 B baseline (~5000 B soft aim, not hard);
+    npm run check and real Pi offline package/host smoke on both paths pass with zero
+    weakened tests; no structure/runtime/schema/config/release changes; real-model
+    judgment explicitly marked UNPROVEN absent authorized matched local evidence.'
+  depends_on:
+  - nunc-post-compaction-runway-and-tool-prose
+  steps:
+  - id: nunc-shared-memory-prose-tightening.tighten-prose
+    name: Tighten shared writing policy and memory tool prose
+    status: pending
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver:
+
+      - [SIMPLIFY_SURFACE] policies/default.md:4-12 — keep one exact nonempty `##
+      Shared writing and applicability policy` section consumed by both maintenance
+      and `MEMORY_WRITING_GUIDANCE`; compress shared prose (other sections untouched).
+
+      - [SIMPLIFY_SURFACE] src/index.ts:registerMemoryTools — compress `nunc_memory_read`
+      & `nunc_memory_patch` top and redundant field descriptions (incl. `add`/`update`/`remove`)
+      in concise English; no new mechanisms.
+
+      - Preserve shared rules: substantive language default, preference & document
+      exceptions; verbatim identifiers; scope/relationships; readable real newlines;
+      exact units/qualifiers/negations; decision-affecting uncertainty; recovery pointers
+      vs logs; transient failures & live recheck; all-slot inspection & in-place repairs;
+      mixed obligations/goals/completion conditions; order/permissions/dependencies;
+      reuse; confirmed UI verbatim & cleanup isolation.
+
+      - Preserve tool rules: on-demand read, stale non-authority, provenance/budget,
+      selected-branch `query` (incl. hidden active results) vs `entryIds` vs `originals`;
+      atomic read revision/conflicts/unconfirmed, `add` order, full `update`/`remove`
+      semantics; keep `toolResultEdits` intact.
+
+      - No structure/runtime/schema/config/release changes, no guidance moved to results,
+      no new prompts/runners, no weakened tests. Soft aim ~5000 B combined (not hard);
+      compare actual registered JSON UTF-8 `{name,label,description,parameters}` sum
+      vs 6843 B baseline; prove non-description equivalence & shared injection.
+
+
+      Implementation Notes (Non-Binding):
+
+      - Verify `src/engine/policy.ts:10-16` extraction, `tests/engine/consolidation-context.test.ts:46`
+      single injection, and `tests/pi/cleanup-integration.test.ts:196` `toolResultEdits`
+      description assertion.
+
+      - Add proportional tests only if helpful; never weaken existing assertions.
+
+
+      Boundary:
+
+      - scope.allowed_paths: ["policies/default.md", "src/index.ts", "tests/engine/policy.test.ts",
+      "tests/pi/active-memory.test.ts", "tests/pi/manual-memory.test.ts", "tests/pi/cleanup-integration.test.ts"]
+
+      - scope.blocked_paths: ["plan.yaml", "package.json", "package-lock.json", "tsconfig.json"]
+
+      - Local repo prose change only; no paid API/credentials, no release/tag.
+
+
+      Admit:
+
+      - Before/after registered `{name,label,description,parameters}` JSON UTF-8 sum
+      vs 6843 B baseline, recursive non-description equivalence, and shared injection
+      verified.
+
+      - Fast affected engine & pi checks pass without weakening tests; model judgment
+      marked `UNPROVEN` absent local matched evidence.
+
+
+      Recovery:
+
+      - Repair prose or non-weakening assertions within allowed_paths on failure;
+      stop `BLOCKED` rather than altering schemas/runtime.'
+    verification: npm run build && npm run check:engine && node --test dist/tests/pi/active-memory.test.js
+      dist/tests/pi/manual-memory.test.js dist/tests/pi/cleanup-integration.test.js
+      dist/tests/pi/slot-provenance.test.js dist/tests/pi/settings-memory-tools.test.js
+      dist/tests/pi/compat.test.js && compare registered {name,label,description,parameters}
+      JSON UTF-8 sum vs 6843 B baseline + non-description equivalence + shared injection
+    evidence_template: before_bytes=6843; after_bytes=<N>; non_desc_equal=true; shared_injection=verified;
+      checks=<pass>; model_judgment=UNPROVEN
+    refs:
+    - policies/default.md
+    - src/index.ts
+    - src/engine/policy.ts
+    - tests/engine/policy.test.ts
+    - tests/engine/consolidation-context.test.ts
+    - tests/pi/active-memory.test.ts
+    - tests/pi/cleanup-integration.test.ts
+    - tests/pi/manual-memory.test.ts
+    - tests/pi/slot-provenance.test.ts
+    agent: software-engineer
+  - id: nunc-shared-memory-prose-tightening.gate
+    name: Independent FULL gate for shared memory and tool prose tightening
+    status: pending
+    description: 'step_type: gate
+
+      repo_change_policy: no_repo_change
+
+
+      Deliver:
+
+      - Independent FULL gate once against baseline `e7c2a29064d02534c646044c4596b3609261adc3`
+      (read-only).
+
+      - Verify prose-only scope: `policies/default.md:4-12` (one exact nonempty `##
+      Shared writing and applicability policy` section) and `src/index.ts:registerMemoryTools`
+      descriptions (plus any non-weakening test additions); `toolResultEdits` contract
+      intact; zero structure/runtime/schema/config/release changes, zero guidance
+      moved to tool results, zero new prompts/runners.
+
+      - Audit semantic preservation across all shared writing/applicability and `nunc_memory_read`/`nunc_memory_patch`
+      requirements (language/preference/document exceptions, verbatim identifiers,
+      scope/relationships, readable real newlines, exact units/qualifiers/negations,
+      uncertainty, recovery pointers vs logs, transient failures & live recheck, all-slot
+      in-place repair, mixed obligations/goals/completion conditions, order/permissions/dependencies,
+      reuse, confirmed UI verbatim & cleanup isolation; on-demand read, stale non-authority,
+      provenance/budget, selected-branch query incl. hidden active results vs entryIds
+      vs originals, atomic read revision/conflicts/unconfirmed, add order, full update/remove
+      semantics).
+
+      - Verify before/after actual registered `{name,label,description,parameters}`
+      JSON UTF-8 sum vs 6843 B baseline (~5000 B soft aim, not hard), recursive non-description
+      equivalence, and shared injection into both maintenance and `nunc_memory_patch`.
+
+      - Run `npm run check`, unpacked package smoke (`npm run check:ci`), and real
+      Pi offline package/host smoke on both paths (maintenance policy + registered
+      memory tools); verify zero weakened tests; record model judgment explicitly
+      as `UNPROVEN` (no paid API/credentials authorized; absent local matched evidence).
+
+
+      Boundary:
+
+      - Read-only gate; no repo edits, no paid API/network calls, no release actions.
+
+
+      Admit:
+
+      - PASS only when scope, semantics, non-description equivalence, shared injection,
+      `npm run check`, unpacked package smoke, and real Pi offline package/host smoke
+      (both paths) pass with explicit `UNPROVEN` model-judgment status.
+
+
+      Recovery:
+
+      - Report concrete counterexamples (`path:line` or command output) without editing
+      files.'
+    verification: git diff e7c2a29064d02534c646044c4596b3609261adc3..HEAD --stat &&
+      npm run check && npm run check:ci && real Pi offline package/host smoke (both
+      maintenance and registered memory-tool paths) + before/after registered JSON
+      UTF-8 sum vs 6843 B + non-description equivalence
+    evidence_template: verdict=<PASS|FAIL>; before_bytes=6843; after_bytes=<N>; non_desc_equal=<bool>;
+      shared_injection=<bool>; npm_check=<pass>; smoke_both_paths=<pass>; model_judgment=UNPROVEN
+    refs:
+    - policies/default.md
+    - src/index.ts
+    - src/engine/policy.ts
+    - scripts/check.mjs
+    - tests/engine/policy.test.ts
+    - tests/engine/consolidation-context.test.ts
+    - tests/pi/active-memory.test.ts
+    - tests/pi/cleanup-integration.test.ts
+    depends_on:
+    - nunc-shared-memory-prose-tightening.tighten-prose
+    agent: gate-reviewer
