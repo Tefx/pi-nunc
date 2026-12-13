@@ -22,10 +22,10 @@ async function branch(variant: Selection["variant"], controlledOpportunity = fal
   const stateRoot = join(f.state, "worker"); await mkdir(stateRoot);
   const selection: Selection = { id: scoped ? "g3" : "g4", variant: variant!, config: { compaction: { enabled: false, reserveTokens: 36000, keepRecentTokens: 1 },
     nunc: { memory: { maxTokens: 600 }, extraction: { outputTokens: 2048, headTailChars: 40, ...(sourceLoss ? { toolResults: "auto" as const } : {}) }, ...(sourceLoss ? { budget: {
-      // With the 1024-token safety reserve, 9626 sits near the midpoint
-      // between the larger Stage 1 request (9269) and smaller full request (9990).
-      // Either variant has room for checkout-path length differences.
-      inputLimit: 10650 } } : {}) },
+      // After the 1024-token safety reserve, 9250 is near the midpoint between
+      // the larger Stage 1 request (8887) and the smaller full request (9612).
+      // Both variants have room for checkout-path length differences.
+      inputLimit: 10274 } } : {}) },
     retentionCalibration: { minFraction: 0.000001, maxFraction: 0.999999 } } };
   const scenario = (await loadScenario(repository, selection)).input;
   const input: RunInput = { version: 1, mode: "controlled", target: { repository, stateRoot, cleanup: "retain" }, models: [model], resolvedModels: [model],

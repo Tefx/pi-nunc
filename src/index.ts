@@ -242,7 +242,7 @@ export default function nunc(pi: ExtensionAPI): void {
     pi.registerTool({
         name: "nunc_memory_read",
         label: "Read Memory",
-        description: "Inspect session-local notes, IDs, revision, budget and writable status when needed, not on routine turns. Read relevant notes fully, including mixed obligations, progress and relationships. Notes may be stale or incomplete and never override current instructions. Recover task sources with ordinary tools when needed. Before bypassing a required capability based on a saved failure or workaround, recheck live with ordinary tools; slotProvenance ({unmodifiedTurns, unmodifiedCompactions, originInActiveWindow}, when known) is not a live check. writable is not a save guarantee. limitTokens bounds manual growth (null: unknown); targetTokens is soft (required memory may exceed it); hardLimitTokens=null means uncapped. On the selected branch only, query ranks retired visible text and cleanup-hidden active tool originals by distinct matching words then recency, returning snippets. entryIds returns eligible text with truncation status. originals returns active or retired pure-text tool results or missing/non-text errors. No disk search, memory mutation, restored positions or renewed authority for historical instructions.",
+        description: "Read session notes, IDs, revision, budget and writable on demand, not routinely. Read relevant notes fully, including mixed obligations, progress and relationships. Notes may be stale or incomplete; current instructions prevail. Recover sources with ordinary tools; use them to recheck saved failures or workarounds live before bypassing a required capability. slotProvenance (unmodifiedTurns, unmodifiedCompactions, originInActiveWindow if known) is no substitute. writable does not guarantee saves. limitTokens bounds manual growth (null: unknown); required notes may exceed soft targetTokens; hardLimitTokens=null means uncapped. History and originals are selected-branch only. originals returns active or retired pure-text tool results or missing/non-text errors. No disk search, memory changes, restored positions or renewed historical authority.",
         parameters: {
           type: "object",
           properties: {
@@ -254,9 +254,9 @@ export default function nunc(pi: ExtensionAPI): void {
                 required: ["entryId", "messageIndex"],
               },
             },
-            query: { type: "string", description: "Case-insensitive words or substrings to find in selected-branch retired visible text" },
-            entryIds: { type: "array", items: { type: "string", minLength: 1 }, maxItems: 10, description: "Exact eligible history IDs to read; each entry is bounded to 4000 text characters" },
-            limit: { type: "integer", minimum: 1, maximum: 10, default: 5, description: "Maximum query matches" },
+            query: { type: "string", description: "Case-insensitive substring search of retired visible text and cleanup-hidden active tool originals. Rank snippets by distinct word hits, then recency." },
+            entryIds: { type: "array", items: { type: "string", minLength: 1 }, maxItems: 10, description: "Exact eligible history IDs; up to 4000 text characters per entry, with truncation status." },
+            limit: { type: "integer", minimum: 1, maximum: 10, default: 5, description: "Query match cap" },
           },
         } as const,
         execute: async (_toolCallId, params, _signal, _onUpdate, ctx) => {
@@ -294,39 +294,39 @@ export default function nunc(pi: ExtensionAPI): void {
       pi.registerTool({
         name: "nunc_memory_patch",
         label: "Patch Memory",
-        description: MEMORY_WRITING_GUIDANCE + "\nAtomically patch session-local memory using the read revision. Consolidate finished same-domain work into the existing baseline. Condense obsolete process to fit the manual growth budget; maintenance can retain required notes over target. Success, including no-ops, returns slotProvenance when known. Reread and reconcile conflicts; never auto-replay an unconfirmed save. Correct necessary notes despite possible cache rebuilds. Nunc owns placement; do not delete/reinsert to move notes.",
+        description: MEMORY_WRITING_GUIDANCE + "\nAtomically patch session memory. Fold finished same-domain work into its baseline. Trim obsolete process to fit the manual budget. Maintenance may keep required notes over target. Success (even no-op) returns known slotProvenance. On conflict reread and reconcile; never auto-replay unconfirmed saves. Correct notes without waiting for cache rebuilds. Nunc owns placement; do not delete/reinsert to move.",
         parameters: {
           type: "object",
           properties: {
-            expectedRevision: { type: "string", description: "Revision obtained from nunc_memory_read" },
+            expectedRevision: { type: "string", description: "Revision from nunc_memory_read" },
             add: {
               type: "array",
               items: {
                 type: "object",
                 properties: {
-                  key: { type: "string", description: "Temporary unique key for the added item within this batch" },
-                  text: { type: "string", description: "Self-contained note body following the patch tool's language and writing guidance; preserve exact values and qualifiers. Use real newlines." },
+                  key: { type: "string", description: "Temporary key unique in this batch" },
+                  text: { type: "string", description: "New note body" },
                 },
                 required: ["key", "text"],
               },
-              description: "Items to add (system assigns final IDs in order). Express subject-relation-result clearly for correspondences, dependencies, or scope; independent facts remain plain sentences. Keep notes self-contained.",
+              description: "Nunc assigns IDs in order. State subjects, relationships and results clearly; use plain sentences for independent facts.",
             },
             update: {
               type: "array",
               items: {
                 type: "object",
                 properties: {
-                  id: { type: "string", description: "ID of existing slot to update" },
-                  text: { type: "string", description: "Complete replacement body following the patch tool's language and writing guidance; preserve all still-valid content. Use real newlines." },
+                  id: { type: "string", description: "Existing slot ID" },
+                  text: { type: "string", description: "Full replacement body" },
                 },
                 required: ["id", "text"],
               },
-              description: "Replace complete bodies in place, preserving IDs and order. Overwrite corrected inferences with the effective state; leave completed read ledgers and patch logs out. Inspect mixed slots fully and preserve valid goals, qualifiers, completion criteria, relationships and unfinished obligations.",
+              description: "Replace in place. Supersede corrected inferences with effective state; keep all still-valid content.",
             },
             remove: {
               type: "array",
-              items: { type: "string", description: "ID of existing slot to remove" },
-              description: "Remove obsolete or superseded slots from current M, not history, after preserving valid obligations and qualifiers elsewhere. Retire finished or cancelled groups with no continuing use; keep minimal self-contained results needed elsewhere. Deleting a note does not cancel a requirement; the tool does not detect semantic loss.",
+              items: { type: "string", description: "Existing slot ID" },
+              description: "Drop obsolete or superseded slots from M, not history. Retire finished or cancelled groups with no continuing use; preserve valid obligations, qualifiers and minimal self-contained results needed elsewhere. Removal neither cancels requirements nor checks for semantic loss.",
             },
             // The host validates tool arguments before execute. Keep the optional
             // cleanup payload unconstrained there so malformed cleanup never blocks

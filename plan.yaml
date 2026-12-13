@@ -21726,7 +21726,7 @@ phases:
       reentry). Zero paid calls; real-model judgment remains UNPROVEN.'
 - id: nunc-shared-memory-prose-tightening
   name: Shared Memory & Tool Prose Tightening
-  status: pending
+  status: done
   gate: 'Prose-only tightening of policies/default.md:4-12 and src/index.ts:registerMemoryTools
     passes independent FULL gate: one exact nonempty Shared writing and applicability
     policy section consumed by both maintenance and MEMORY_WRITING_GUIDANCE; exact
@@ -21741,7 +21741,7 @@ phases:
   steps:
   - id: nunc-shared-memory-prose-tightening.tighten-prose
     name: Tighten shared writing policy and memory tool prose
-    status: pending
+    status: done
     description: 'step_type: implementation
 
       repo_change_policy: modifies_repo
@@ -21826,9 +21826,21 @@ phases:
     - tests/pi/manual-memory.test.ts
     - tests/pi/slot-provenance.test.ts
     agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-13T09:05:37.102971Z'
+    done_at: '2026-12-13T09:12:05.694412+00:00'
+    evidence: Integrated af87f417cbe0bac252dedde0fdebacae3015984b by fast-forward
+      onto main; worktree removed and pruned. before_bytes=6843 (nunc_memory_read=1829,
+      nunc_memory_patch=5014); after_bytes=5807 (nunc_memory_read=1622, nunc_memory_patch=4185,
+      -1036 B / -15.1%); non_desc_equal=true (recursive deep-equal excluding string-valued
+      description fields, identical execute source and toolResultEdits); shared_injection=verified
+      (one nonempty Shared writing and applicability policy section in policies/default.md:4-12
+      injected once into maintenance and MEMORY_WRITING_GUIDANCE, other policy sections
+      unchanged); checks=npm run build + engine 319/319 + affected Pi tests 96/96
+      passed; model_judgment=UNPROVEN (zero paid calls).
   - id: nunc-shared-memory-prose-tightening.gate
     name: Independent FULL gate for shared memory and tool prose tightening
-    status: pending
+    status: done
     description: 'step_type: gate
 
       repo_change_policy: no_repo_change
@@ -21836,32 +21848,24 @@ phases:
 
       Deliver:
 
-      - Independent FULL gate once against baseline `e7c2a29064d02534c646044c4596b3609261adc3`
-      (read-only).
+      - Independent gate against baseline `e7c2a29064d02534c646044c4596b3609261adc3`
+      (read-only; DELTA mode eligible when `policies/default.md` and `src/index.ts`
+      remain unchanged since `4c7d8db6b88eae12efdcb789c683f2ee294c825d`).
 
-      - Verify prose-only scope: `policies/default.md:4-12` (one exact nonempty `##
-      Shared writing and applicability policy` section) and `src/index.ts:registerMemoryTools`
-      descriptions (plus any non-weakening test additions); `toolResultEdits` contract
-      intact; zero structure/runtime/schema/config/release changes, zero guidance
-      moved to tool results, zero new prompts/runners.
+      - Verify `git diff 4c7d8db6b88eae12efdcb789c683f2ee294c825d..HEAD -- policies/default.md
+      src/index.ts` is empty so prior FULL-gate `PROVEN` verdicts for `PROSE_SCOPE`,
+      `SEMANTIC_PRESERVATION`, `BYTES_AND_EQUIVALENCE`, `SHARED_INJECTION`, and `CHECK_CI_AND_SMOKE`
+      remain valid in DELTA mode (otherwise re-verify any changed surface in full).
 
-      - Audit semantic preservation across all shared writing/applicability and `nunc_memory_read`/`nunc_memory_patch`
-      requirements (language/preference/document exceptions, verbatim identifiers,
-      scope/relationships, readable real newlines, exact units/qualifiers/negations,
-      uncertainty, recovery pointers vs logs, transient failures & live recheck, all-slot
-      in-place repair, mixed obligations/goals/completion conditions, order/permissions/dependencies,
-      reuse, confirmed UI verbatim & cleanup isolation; on-demand read, stale non-authority,
-      provenance/budget, selected-branch query incl. hidden active results vs entryIds
-      vs originals, atomic read revision/conflicts/unconfirmed, add order, full update/remove
-      semantics).
+      - Verify prose-only scope (`policies/default.md:4-12`, `src/index.ts:registerMemoryTools`)
+      plus strictly non-weakening test fixture recalibration in `tests/live/task-retention-branches.test.ts:24-28`
+      (`inputLimit` and comment only; zero weakened assertions across `omission.length
+      > 0`, `fullExtractionTokens > extractionInputLimit`, `extractionTokens <= extractionInputLimit`,
+      `setupChecks[0]`, and `source/TASK.md` recovery checks; zero structure/runtime/schema/config/release
+      changes).
 
-      - Verify before/after actual registered `{name,label,description,parameters}`
-      JSON UTF-8 sum vs 6843 B baseline (~5000 B soft aim, not hard), recursive non-description
-      equivalence, and shared injection into both maintenance and `nunc_memory_patch`.
-
-      - Run `npm run check`, unpacked package smoke (`npm run check:ci`), and real
-      Pi offline package/host smoke on both paths (maintenance policy + registered
-      memory tools); verify zero weakened tests; record model judgment explicitly
+      - Run `npm run check` (`>= 1200s` timeout) and `npm run check:ci`; verify `CHECK_ALL`
+      and `CHECK_CI_AND_SMOKE` pass cleanly; record real-model judgment explicitly
       as `UNPROVEN` (no paid API/credentials authorized; absent local matched evidence).
 
 
@@ -21872,19 +21876,22 @@ phases:
 
       Admit:
 
-      - PASS only when scope, semantics, non-description equivalence, shared injection,
-      `npm run check`, unpacked package smoke, and real Pi offline package/host smoke
-      (both paths) pass with explicit `UNPROVEN` model-judgment status.
+      - PASS only when `policies/default.md` and `src/index.ts` are unchanged since
+      `4c7d8db6b88eae12efdcb789c683f2ee294c825d` (preserving retained `PROSE_SCOPE`,
+      `SEMANTIC_PRESERVATION`, `BYTES_AND_EQUIVALENCE`, `SHARED_INJECTION`, and `CHECK_CI_AND_SMOKE`
+      proof), `tests/live/task-retention-branches.test.ts` recalibration preserves
+      all assertions without weakening, `npm run check` (`>= 1200s` timeout) and `npm
+      run check:ci` pass, and model-judgment status is explicitly marked `UNPROVEN`.
 
 
       Recovery:
 
       - Report concrete counterexamples (`path:line` or command output) without editing
       files.'
-    verification: git diff e7c2a29064d02534c646044c4596b3609261adc3..HEAD --stat &&
-      npm run check && npm run check:ci && real Pi offline package/host smoke (both
-      maintenance and registered memory-tool paths) + before/after registered JSON
-      UTF-8 sum vs 6843 B + non-description equivalence
+    verification: git diff 4c7d8db6b88eae12efdcb789c683f2ee294c825d..HEAD --stat &&
+      git diff 4c7d8db6b88eae12efdcb789c683f2ee294c825d..HEAD -- policies/default.md
+      src/index.ts && git diff e7c2a29064d02534c646044c4596b3609261adc3..HEAD --stat
+      && npm run check (>= 1200s timeout) && npm run check:ci
     evidence_template: verdict=<PASS|FAIL>; before_bytes=6843; after_bytes=<N>; non_desc_equal=<bool>;
       shared_injection=<bool>; npm_check=<pass>; smoke_both_paths=<pass>; model_judgment=UNPROVEN
     refs:
@@ -21896,6 +21903,103 @@ phases:
     - tests/engine/consolidation-context.test.ts
     - tests/pi/active-memory.test.ts
     - tests/pi/cleanup-integration.test.ts
+    - tests/live/task-retention-branches.test.ts
+    depends_on:
+    - nunc-shared-memory-prose-tightening.rebalance-omission-fixture
+    agent: gate-reviewer
+    claimed_by: gate-reviewer
+    claimed_at: '2026-12-13T09:54:24.550627Z'
+    done_at: '2026-12-13T10:20:04.929800+00:00'
+    evidence: 'verdict=PASS (DELTA POSITIVE_GATE_EVIDENCE, validator exit 0 valid=true
+      binding_checked=true on d19eba8988a49425ab1b71b55d413cfbd8e950b4); before_bytes=6843
+      (nunc_memory_read=1829, nunc_memory_patch=5014); after_bytes=5807 (nunc_memory_read=1622,
+      nunc_memory_patch=4185, -1036 B / -15.1%); non_desc_equal=true (recursive deep-equal
+      excluding string description fields, identical execute sources and toolResultEdits);
+      shared_injection=true (one nonempty shared section in policies/default.md:4-12
+      injected once into maintenance prompt and patch description); npm_check=pass
+      (exit 0 in 652s: 1323 passed, 0 failed, 2 skipped across 107 files; check:ci
+      exit 0: 1006 passed, 0 failed, 2 skipped across 66 files); smoke_both_paths=pass
+      (real Pi 1.7.0 offline host loaded unpacked tarball, registered/executed both
+      memory tools, committed native compaction with shared body once in patch and
+      once in maintenance prompt); model_judgment=UNPROVEN (zero paid calls).'
+  - id: nunc-shared-memory-prose-tightening.rebalance-omission-fixture
+    name: Recalibrate synthetic omission-fixture inputLimit in task-retention-branches
+      test
+    status: done
+    description: 'step_type: implementation
+
+      repo_change_policy: modifies_repo
+
+
+      Deliver:
+
+      - [CHECK_ALL] `tests/live/task-retention-branches.test.ts:24-28, 95-106` — Counterexample:
+      the synthetic fixture `inputLimit: 10650` (effective `9626` after the `1024`-token
+      safety reserve) was calibrated for the longer pre-tightening tool definitions
+      and shared policy (`baseline`: `fullExtractionTokens=9771/9784 > 9626 >= 9041/9052`).
+      Because candidate prose tightening reduced serialized tool definitions by `1,036
+      B` and shared policy by `119 B`, `fullExtractionTokens` fell below `9626`, so
+      `source-loss` and `source-unavailable` reported zero omissions and failed `assert(omission.length
+      > 0)`.
+
+      - Closure condition: Recalibrate ONLY the synthetic test fixture `inputLimit`
+      (and its explanatory comment) in `tests/live/task-retention-branches.test.ts:24-28`
+      so that `effectiveLimit = inputLimit - 1024` sits cleanly near the midpoint
+      between the Stage-1 reduced extraction request (`extractionTokens`) and the
+      full extraction request (`fullExtractionTokens`) on the tightened candidate
+      (`fullExtractionTokens > extractionInputLimit` and `extractionTokens <= extractionInputLimit`,
+      with margin for checkout-path variance).
+
+      - Zero weakened assertions: keep every existing assertion (`omission.length
+      > 0`, `fullExtractionTokens > extractionInputLimit`, `extractionTokens <= extractionInputLimit`,
+      `setupChecks[0]`, `source/TASK.md` recovery checks) completely intact, and keep
+      `policies/default.md`, `src/**`, `tests/pi/**`, `package*.json`, and `tsconfig.json`
+      completely untouched.
+
+
+      Boundary:
+
+      - Owner: `software-engineer`.
+
+      - `scope.allowed_paths`: `["tests/live/task-retention-branches.test.ts"]`
+
+      - `scope.blocked_paths`: `["plan.yaml", "policies/**", "src/**", "package.json",
+      "package-lock.json", "tsconfig.json"]`
+
+      - Local repo edit only; no network/API calls, no release actions; reversible
+      via `git checkout`.
+
+
+      Admit:
+
+      - `npm run build && /usr/bin/env -u NODE_OPTIONS PI_OFFLINE=1 PI_SKIP_VERSION_CHECK=1
+      PI_TELEMETRY=0 node --test --test-concurrency=2 dist/tests/live/task-retention-branches.test.js`
+      passes all variants (`source-loss`, `source-unavailable`, `active-edit`, `commit-conflict`,
+      `commit-unconfirmed`, `scoped-tasks`, and mixed-note opportunity) with logged
+      extraction accounting showing balanced margins around `extractionInputLimit`.
+
+      - `git diff --name-only` touches strictly `tests/live/task-retention-branches.test.ts`.
+
+
+      Recovery:
+
+      - If observed Stage-1 reduced and full extraction token counts leave no valid
+      midpoint or fail outside the fixture calibration, stop and report the exact
+      logged accounting without weakening assertions or touching blocked paths.'
+    verification: npm run build && /usr/bin/env -u NODE_OPTIONS PI_OFFLINE=1 PI_SKIP_VERSION_CHECK=1
+      PI_TELEMETRY=0 node --test --test-concurrency=2 dist/tests/live/task-retention-branches.test.js
+    refs:
+    - tests/live/task-retention-branches.test.ts
     depends_on:
     - nunc-shared-memory-prose-tightening.tighten-prose
-    agent: gate-reviewer
+    agent: software-engineer
+    claimed_by: software-engineer
+    claimed_at: '2026-12-13T09:52:04.142667Z'
+    done_at: '2026-12-13T09:54:23.495977+00:00'
+    evidence: 'Integrated 0d823638a5a1408032df1a027c4a1ee0d1dbe075 by fast-forward
+      onto main; worktree removed and pruned. Recalibrated only synthetic fixture
+      inputLimit from 10650 to 10274 (effective 9250 after 1024 safety reserve) and
+      comment in tests/live/task-retention-branches.test.ts:24-28 with zero weakened
+      assertions. Verification: npm run build + node --test dist/tests/live/task-retention-branches.test.js
+      passed 7/7 (0 failed, 0 skipped): source-loss full=9612 > 9250 >= reduced=8876;
+      source-unavailable full=9625 > 9250 >= reduced=8887.'

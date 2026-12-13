@@ -5,6 +5,7 @@ import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { bindHostSettings, MANUAL_MEMORY_TYPE, memorySurface, type MemorySurface } from "pi-nunc/pi";
+import { MEMORY_WRITING_GUIDANCE } from "../../src/engine/policy.js";
 import { createMemorySurface, markUnconfirmed } from "../../src/pi/manual.js";
 import { isManualMemoryEntry, project, type BranchHistoryResult } from "../../src/pi/projection.js";
 import type { AdmissionObservation } from "../../src/pi/admission.js";
@@ -57,6 +58,8 @@ for (const mode of ["media", "scoped", "direct"] as const) test(`manual cleanup 
   } else {
     const patch = h.f.runtime.session.getToolDefinition("nunc_memory_patch");
     assert(patch);
+    assert(patch.description.startsWith(`${MEMORY_WRITING_GUIDANCE}\n`));
+    assert.equal(patch.description.split(MEMORY_WRITING_GUIDANCE).length - 1, 1);
     const result = await patch.execute("direct-patch", params, undefined, undefined, toolCtx);
     assert.deepEqual(project(manager.buildContextEntries()).cleanup.map(decision => decision.entryId), [ref.entryId], JSON.stringify(result.details));
   }
