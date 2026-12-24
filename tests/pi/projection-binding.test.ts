@@ -9,6 +9,7 @@ import { requestTokens, memoryTokens, textTokens } from "../../src/engine/accoun
 import { isNuncCarrier } from "../../src/pi/projection.js";
 import { carrierIndexIn, clearMemoryAnchors, currentMemoryIndex, peekMemoryAnchor, project, withEffectiveMemory } from "pi-nunc/pi";
 import { contextSurface, type ContextSurface } from "../../src/pi/context.js";
+import { answer } from "../engine/fixtures.js";
 import { fixture } from "./fixtures.js";
 
 // Only transport is controlled: the loader, context hooks, Provider and native
@@ -171,6 +172,49 @@ test("bundled extension and standalone Pi entrypoint share carrier and anchor au
   assert.equal(peekMemoryAnchor(sessionId)!.prefixLength, firstIndex);
   await n.f.runtime.session.prompt("third shared boundary");
   assert.equal(carrierIndexIn(projections[2]!), firstIndex, "bundled projection reuses the standalone anchor");
+});
+
+test("native cleanup uses the projected prefix when a later context hook relocates the anchor", async t => {
+  let relocate = false;
+  const n = await nativeFixture(t, pi => {
+    pi.on("context", (event, ctx) => {
+      if (!relocate) return;
+      const { sessionManager } = ctx;
+      const sessionId = sessionManager.getSessionId();
+      const projected = peekMemoryAnchor(sessionId, sessionManager);
+      assert(projected?.prefixEntryIds.length);
+      clearMemoryAnchors(sessionId, sessionManager);
+      withEffectiveMemory(event.messages, n.surface().read(ctx).memory, { sessionId, sessionManager, entries: sessionManager.buildContextEntries() });
+      const drifted = peekMemoryAnchor(sessionId, sessionManager);
+      assert(drifted && drifted.prefixEntryIds.length > projected.prefixEntryIds.length);
+      assert(drifted.prefixEntryIds.includes(olderResult));
+      assert(!projected.prefixEntryIds.includes(olderResult));
+      // Leave the original projected messages in place for provider dispatch.
+    });
+  });
+  n.note("Keep the pending investigation in memory.");
+  await n.f.runtime.session.prompt("Establish the original boundary");
+  const manager = n.f.runtime.session.sessionManager;
+  const appendResult = (id: string) => {
+    manager.appendMessage({ ...answer({}, n.model), stopReason: "toolUse",
+      content: [{ type: "toolCall", id, name: "read", arguments: { path: id } }] });
+    return manager.appendMessage({ role: "toolResult", toolCallId: id, toolName: "read", isError: false,
+      content: [{ type: "text", text: `${id} diagnostic result. `.repeat(60) }], timestamp: 2 });
+  };
+  const olderResult = appendResult("older");
+  appendResult("newest");
+  n.f.runtime.session.agent.state.messages = manager.buildSessionContext().messages;
+  relocate = true;
+  await n.f.runtime.session.prompt("Send the original projection despite anchor drift");
+  assert.equal(n.bodies.length, 2);
+  const view = n.surface().read(n.ctx());
+  const patch = n.surface().patch(n.ctx(), { expectedRevision: view.revision,
+    update: [{ id: view.memory.slots[0]!.id, text: "The older diagnostic is now accounted for." }],
+    toolResultEdits: [{ entryId: olderResult, messageIndex: 0, action: "replace", text: "Older diagnostic consumed." }],
+  });
+  assert(patch.ok, JSON.stringify(patch));
+  assert.deepEqual(patch.cleanup?.applied.map(ref => ref.entryId), [olderResult],
+    "the older result is after the sent prefix, not inside it");
 });
 
 test("current M indices and anchor clears stay isolated for two managers with the same session ID", async t => {

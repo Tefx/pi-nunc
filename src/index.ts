@@ -16,7 +16,7 @@ import { MEMORY_WRITING_GUIDANCE } from "./engine/policy.js";
 import { EngineError, engineErrorCode, record } from "./engine/validation.js";
 import { inputLimit, mainAdmissionLimit, mainContext, observeUsage, outputFloor, requestTokens } from "./engine/accounting.js";
 import { clearSessionModelOverride, engineConfig, getSessionModelOverride, loadSettingsManager, parseConfig, parseModelSelector, readConfig, resolveExtractionSelection, resolveMemoryTools, resolveToolResultCleanup, setSessionModelOverride, validateNuncSettings, type NuncConfig } from "./pi/config.js";
-import { MAINTENANCE_CALIBRATION_TYPE, projectMaintenanceCalibration, branchCalibrationRecords, deriveSlotProvenance, carrierIndexIn, clearMemoryAnchors, effectiveActive, eligibleCleanupScope, compactionCleanupScope, eligibleStarts, eligibleUsageEntryIds, originalResults, searchBranchHistory, project, sealDecisions, withEffectiveMemory, memoryRevision, revisionApplies } from "./pi/projection.js";
+import { MAINTENANCE_CALIBRATION_TYPE, projectMaintenanceCalibration, branchCalibrationRecords, deriveSlotProvenance, carrierIndexIn, clearMemoryAnchors, peekMemoryAnchor, effectiveActive, eligibleCleanupScope, compactionCleanupScope, eligibleStarts, eligibleUsageEntryIds, originalResults, searchBranchHistory, project, sealDecisions, withEffectiveMemory, memoryRevision, revisionApplies } from "./pi/projection.js";
 import { assertPiContextCompatibility, assertSupportedPiVersion } from "./pi/compat.js";
 import { createMemorySurface, markUnconfirmed, sessionUnconfirmed } from "./pi/manual.js";
 import { createContextSurface, type ContextHealth, type ExtractionContextSelection } from "./pi/context.js";
@@ -769,6 +769,9 @@ export default function nunc(pi: ExtensionAPI): void {
       const originals = new Set<object>(messages);
       if (ctx.model) {
         const memoryIndex = carrierIndexIn(converted);
+        const anchor = memoryIndex === undefined ? undefined : peekMemoryAnchor(sessionId, ctx.sessionManager);
+        const prefixEntryIds = anchor && anchor.content === renderMemoryWithFallback(projected.memory.slots, projected.mechanicalFallback)
+          ? anchor.prefixEntryIds : undefined;
         admission.bindProjection({
           sessionId, signal: ctx.signal, model: ctx.model, messages: converted,
           identityMessages: converted.filter(message => originals.has(message)),
@@ -776,6 +779,7 @@ export default function nunc(pi: ExtensionAPI): void {
           ...(projected.mechanicalFallback ? { mechanicalFallback: projected.mechanicalFallback } : {}),
           memory: projected.memory,
           ...(memoryIndex !== undefined ? { memoryIndex } : {}),
+          ...(prefixEntryIds?.length ? { prefixEntryIds } : {}),
         });
       }
       return { messages };

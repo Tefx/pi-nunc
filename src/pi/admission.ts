@@ -6,7 +6,7 @@ import type { ExtensionAPI, ExtensionContext, ModelRegistry } from "@earendil-wo
 import { validateInterruptedToolBatch, type MechanicalFallbackInfo, type Complete, type EngineConfig, type Memory } from "../engine/index.js";
 import { estimateContextTokens, inputLimit, isSystemMessage, mainAdmissionLimit, memoryTokens, messageTokens, observeUsage, outputFloor, requestTokens, textTokens, usableAssistantUsageTokens } from "../engine/accounting.js";
 import { renderMemoryWithFallback } from "../engine/memory.js";
-import { carrierIndexIn, isNuncCarrier, peekMemoryAnchor } from "./projection.js";
+import { carrierIndexIn, isNuncCarrier } from "./projection.js";
 import { EngineError, engineErrorCode, integer, record } from "../engine/validation.js";
 import { omitsRouteOutputCap, recordMaintenanceWireOutputCap } from "../engine/pi-model.js";
 import { authorizePayload, hasCoupledThinkingBudget, jsonView, outputCapPaths, type PayloadObservation } from "./payload.js";
@@ -85,7 +85,7 @@ interface MainReceipt {
   response: unknown;
 }
 interface MainSnapshot {
-  cleanupAnchor?: { sessionId: string; memory: Memory; prefixEntryIds: string[] };
+  cleanupAnchor?: { sessionId: string; memory: Memory; prefixEntryIds: readonly string[] };
   model: Model<Api>;
   systemPrompt: string | undefined;
   tools: unknown;
@@ -122,11 +122,13 @@ export interface RequestProjectionBinding {
   /** Messages whose object identity survives Pi's public conversion. */
   identityMessages?: readonly object[];
   memory: Memory;
+  /** Source prefix of the matching memory carrier at projection time. */
+  prefixEntryIds?: readonly string[];
   checkpoint?: { id: string; leafId: string | null };
   mechanicalFallback?: MechanicalFallbackInfo;
   memoryIndex?: number;
 }
-type BoundProjection = RequestProjectionBinding & { identities: ReadonlySet<object>; convertedSnapshots: unknown[]; carrierSnapshot: unknown; memoryIndex?: number };
+type BoundProjection = RequestProjectionBinding & { identities: ReadonlySet<object>; convertedSnapshots: unknown[]; carrierSnapshot: unknown };
 function systemHistory(context: Context): unknown {
   let after = 0;
   return jsonView(context.messages.flatMap(message => {
@@ -206,7 +208,7 @@ export class Admission {
   private generation = 0;
   private firstMain?: { kind: "armed"; bind: BindFirstMainInput } | { kind: "claimed" };
   private receipts: MainReceipt[] = [];
-  private lastSentMemory: { sessionId: string; memory: Memory; prefixEntryIds: string[] } | undefined;
+  private lastSentMemory: MainSnapshot["cleanupAnchor"];
   cleanupAnchor(sessionId: string, memory: Memory): string[] | undefined {
     const anchor = this.lastSentMemory;
     return anchor?.sessionId === sessionId && isDeepStrictEqual(anchor.memory.slots, memory.slots) ? [...anchor.prefixEntryIds] : undefined;
@@ -217,6 +219,7 @@ export class Admission {
     if (!binding.messages.some(message => !isSystemMessage(message) && identities.has(message))) return; // No surviving object provenance: fresh accounting, no receipt.
     const bound: BoundProjection = {
       ...binding, identities,
+      ...(binding.prefixEntryIds ? { prefixEntryIds: [...binding.prefixEntryIds] } : {}),
       convertedSnapshots: binding.messages.map(message => identities.has(message) ? undefined : jsonView(message)),
       model: structuredClone(binding.model),
       messages: [...binding.messages],
@@ -559,7 +562,7 @@ export class Admission {
       if (snapshot.generation !== this.generation || !snapshot.payloadBound || !stillOwned()) return;
       if (!this.assistantUsageUsable(message, snapshot.model)) return;
       const response = this.responseView(message);
-      if (snapshot.cleanupAnchor) this.lastSentMemory = snapshot.cleanupAnchor;
+      this.lastSentMemory = snapshot.cleanupAnchor;
       this.remember({
         model: snapshot.model,
         systemPrompt: snapshot.systemPrompt,
@@ -744,12 +747,9 @@ export class Admission {
             generation: this.generation,
             payloadBound: true,
             ...(report ? { reportFirstInput: report } : {}),
-            ...(binding && deliveredMemoryIndex !== undefined && selected.hasM ? (() => {
-              const anchor = peekMemoryAnchor(ctx.sessionManager.getSessionId(), ctx.sessionManager);
-              return anchor?.content === renderMemoryWithFallback(binding.memory.slots, binding.mechanicalFallback) && anchor.prefixEntryIds.length
-                ? { cleanupAnchor: { sessionId: ctx.sessionManager.getSessionId(), memory: structuredClone(binding.memory), prefixEntryIds: anchor.prefixEntryIds } }
-                : {};
-            })() : {}),
+            ...(deliveredMemoryIndex !== undefined && binding?.prefixEntryIds?.length
+              ? { cleanupAnchor: { sessionId: binding.sessionId, memory: binding.memory, prefixEntryIds: binding.prefixEntryIds } }
+              : {}),
           };
         }
       }

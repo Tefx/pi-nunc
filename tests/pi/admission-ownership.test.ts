@@ -3,11 +3,13 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { setImmediate } from "node:timers/promises";
 import { createAssistantMessageEventStream, fauxAssistantMessage, fauxProvider, InMemoryCredentialStore, normalizeContext, type AssistantMessage, type Context, type TranscriptContext } from "@earendil-works/pi-ai";
-import { ModelRegistry, ModelRuntime, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { convertToLlm, ModelRegistry, ModelRuntime, SessionManager, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Admission } from "../../src/pi/admission.js";
 import { engineConfig } from "../../src/pi/config.js";
 import { usableAssistantUsageTokens } from "../../src/engine/accounting.js";
 import { piComplete } from "../../src/engine/pi-model.js";
+import { emptyMemory } from "../../src/engine/memory.js";
+import { carrierIndexIn, clearMemoryAnchors, peekMemoryAnchor, withEffectiveMemory } from "../../src/pi/projection.js";
 import { fixture, responsesSSE } from "./fixtures.js";
 
 async function env() {
@@ -117,6 +119,36 @@ test("provider replacement prevents an in-flight completion from restoring an ol
   e.admission.bindProjection({ ...e.options, model: e.model, messages: follow.messages, memory: { version: 1, nextId: 1, slots: [] } });
   await e.registry.getProvider(e.model.provider)!.streamSimple(e.model, follow, e.options).result();
   assert.equal((e.observations.at(-1) as { estimateReason?: string }).estimateReason, "no-receipt");
+});
+
+test("a usable main completion with empty M clears the previous cleanup anchor", async t => {
+  const e = await env(); t.after(() => e.admission.close(e.ctx));
+  const manager = SessionManager.inMemory();
+  const { sessionId } = e.options;
+  const session = { sessionId, sessionManager: e.ctx.sessionManager };
+  t.after(() => clearMemoryAnchors(sessionId, session.sessionManager));
+  const entryId = manager.appendMessage({ role: "user", content: "Establish a source prefix", timestamp: 1 });
+  const memory = { ...emptyMemory(), nextId: 2, slots: [{ id: "s1", text: "First sent memory" }] };
+  const send = async (m: typeof memory) => {
+    const messages = withEffectiveMemory(manager.buildSessionContext().messages, m, { ...session, entries: manager.buildContextEntries() });
+    const context = normalizeContext({ messages: convertToLlm(messages) });
+    const memoryIndex = carrierIndexIn(context.messages);
+    const prefixEntryIds = peekMemoryAnchor(sessionId, session.sessionManager)?.prefixEntryIds;
+    e.admission.bindProjection({ ...e.options, model: e.model, messages: context.messages, memory: m,
+      ...(memoryIndex !== undefined ? { memoryIndex } : {}),
+      ...(prefixEntryIds ? { prefixEntryIds } : {}),
+    });
+    prefixEntryIds?.splice(0, 1, "caller mutation");
+    const response = await e.held.streamSimple(e.model, context, e.options).result();
+    assert.notEqual(usableAssistantUsageTokens(response), undefined);
+  };
+
+  await send(memory);
+  assert.deepEqual(peekMemoryAnchor(sessionId, session.sessionManager)?.prefixEntryIds, [entryId]);
+  assert.deepEqual(e.admission.cleanupAnchor(sessionId, memory), [entryId], "binding owns an independent copy of the sent prefix");
+  manager.appendMessage({ role: "user", content: "Continue without memory", timestamp: 2 });
+  await send(emptyMemory());
+  assert.equal(e.admission.cleanupAnchor(sessionId, memory), undefined);
 });
 
 test("maintenance admission carries its measured correction through native input checks without charging main requests", async t => {
