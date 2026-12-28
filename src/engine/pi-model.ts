@@ -145,14 +145,21 @@ export function maintenanceThinkingOptions(model: Model<Api>, thinking: ModelThi
     return { thinkingEnabled: true, effort, thinkingBudgetTokens };
   }
   if (google) {
+    const compat = model.compat;
+    const thinkingConfig = record(compat) && "thinkingConfig" in compat ? compat.thinkingConfig : undefined;
+    if (thinkingConfig !== undefined) {
+      requireThat(thinkingConfig === "level" || thinkingConfig === "budget", "CONFIG",
+        `Google compat.thinkingConfig must be "level" or "budget" for ${model.provider}/${model.id}`);
+    }
     if (thinking === "off") return { thinking: { enabled: false } };
     const level = (model.thinkingLevelMap?.[thinking] ?? thinking).toLowerCase();
     if (level !== "minimal" && level !== "low" && level !== "medium" && level !== "high" && level !== "xhigh") {
       throw new EngineError("CONFIG", `Unsupported Google thinking level mapping for ${model.provider}/${model.id}: ${thinking}`);
     }
     const major = Number(/gemini(?:-live)?-(\d+)/.exec(id)?.[1]);
-    const usesLevel = /gemini-3(?:\.\d+)?-(?:pro|flash)|gemma-?4/.test(id) || major >= 4 ||
+    const usesLevelById = /gemini-3(?:\.\d+)?-(?:pro|flash)|gemma-?4/.test(id) || major >= 4 ||
       id === "gemini-flash-latest" || id === "gemini-flash-lite-latest";
+    const usesLevel = thinkingConfig !== undefined ? thinkingConfig === "level" : usesLevelById;
     if (usesLevel) return { thinking: { enabled: true, level: level.toUpperCase() } };
     const budgets = { minimal: id.includes("2.5-flash-lite") ? 512 : 128, low: 2048, medium: 8192, high: id.includes("2.5-flash") ? 24576 : 32768 };
     let budgetTokens = /2\.5-(?:pro|flash)/.test(id) ? budgets[level === "xhigh" ? "high" : level] : -1;

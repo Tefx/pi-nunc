@@ -8,7 +8,8 @@ import { fauxAssistantMessage, fauxProvider, getCurrentTools, InMemoryCredential
 import { ModelRegistry, ModelRuntime, convertToLlm } from "@earendil-works/pi-coding-agent";
 import { maintain, memoryMessage, piComplete, renderMemory } from "pi-nunc/engine";
 import { semanticEvidence } from "../../bench/live/scenarios.js";
-import { answer, input, noChange, sourceRecords } from "./fixtures.js";
+import { answer, input, model as fixtureModel, noChange, sourceRecords } from "./fixtures.js";
+import { EngineError } from "../../src/engine/validation.js";
 import { maintenanceThinkingOptions, omitsRouteOutputCap, payloadThinking, rateLimited, retryMaintenanceComplete, subscriptionBilling } from "../../src/engine/pi-model.js";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { clampThinkingBudgetToAnswerRoom, thinkingBudgetForLevel } from "@earendil-works/pi-ai/api/simple-options";
@@ -268,6 +269,41 @@ test("loader-safe maintenance thinking translation matches native SDK mappings a
   assert.deepEqual(maintenanceThinkingOptions(mappedLegacy, "low", 32769).thinking, { enabled: true, budgetTokens: 32768 });
   assert.throws(() => maintenanceThinkingOptions(mappedLegacy, "low", 32768, "explicit"), /thinkingBudget.*below maxOutputTokens/);
   assert.deepEqual(maintenanceThinkingOptions(mappedLegacy, "low", 32768).thinking, { enabled: true, budgetTokens: 31744 });
+});
+
+test("Google maintenance uses the model's thinking format before falling back to its ID", async t => {
+  const vertex = { ...fixtureModel, api: "google-vertex" as const, provider: "google-vertex", id: "gemini-helium", reasoning: true };
+  // Keep a known Google compat field so this fixture also type-checks against Pi 1.7.
+  const withThinkingConfig = (id: string, thinkingConfig: unknown) => ({
+    ...vertex, id, compat: { supportsStrictMode: false, thinkingConfig },
+  });
+  const model = withThinkingConfig(vertex.id, "level");
+  const outputTokens = 4096;
+  for (const level of ["low", "medium", "high"] as const) {
+    assert.deepEqual(maintenanceThinkingOptions(model, level, outputTokens), { thinking: { enabled: true, level: level.toUpperCase() } });
+  }
+  assert.deepEqual(maintenanceThinkingOptions(model, "off", outputTokens), { thinking: { enabled: false } });
+  const complete = t.mock.fn<Parameters<typeof piComplete>[0]["complete"]>(async (_model, _context, options) => {
+    assert(options && "thinking" in options);
+    assert.deepEqual(options.thinking, { enabled: true, level: "LOW" });
+    return answer(noChange, model);
+  });
+  await piComplete({ complete }, "low")({ model, context: { messages: [] }, outputTokens, signal: new AbortController().signal });
+  assert.equal(complete.mock.callCount(), 1);
+
+  const budget = { thinking: { enabled: true, budgetTokens: -1 } };
+  assert.deepEqual(maintenanceThinkingOptions(vertex, "low", outputTokens), budget);
+  assert.deepEqual(maintenanceThinkingOptions(withThinkingConfig(vertex.id, undefined), "low", outputTokens), budget);
+  const numbered = { ...vertex, id: "gemini-3-pro" };
+  assert.deepEqual(maintenanceThinkingOptions(numbered, "low", outputTokens), { thinking: { enabled: true, level: "LOW" } });
+  assert.deepEqual(maintenanceThinkingOptions(withThinkingConfig(numbered.id, "budget"), "low", outputTokens), budget);
+
+  for (const invalid of ["invalid", 42, null]) {
+    for (const level of ["low", "off"] as const) {
+      assert.throws(() => maintenanceThinkingOptions(withThinkingConfig(vertex.id, invalid), level, outputTokens),
+        error => error instanceof EngineError && error.code === "CONFIG" && /thinkingConfig/.test(error.message));
+    }
+  }
 });
 
 test("explicit maintenance thinking rejects unsupported levels, raw APIs and mandatory-budget off", async () => {
