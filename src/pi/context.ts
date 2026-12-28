@@ -714,9 +714,11 @@ function readinessBindings(model: Model<Api> | undefined, config: EngineConfig |
     } : {}) };
 }
 
-function triggerDeficit({ effectiveTrigger, normalExtractionAtTrigger, extractionInputLimit, suggestedReserveTokens,
-  normalHeadroomSufficient }: TriggerHeadroom | Accounting): TriggerBudgetDeficit | undefined {
+function triggerDeficit(value: TriggerHeadroom | Accounting): TriggerBudgetDeficit | undefined {
+  const { effectiveTrigger, normalExtractionAtTrigger, normalHeadroomSufficient, suggestedReserveTokens } = value;
   if (normalHeadroomSufficient) return;
+  const extractionInputLimit = "triggerExtractionInputLimit" in value && value.triggerExtractionInputLimit !== undefined
+    ? value.triggerExtractionInputLimit : value.extractionInputLimit;
   return { effectiveTrigger, normalExtractionAtTrigger, extractionInputLimit,
     ...(suggestedReserveTokens === undefined ? {} : { suggestedReserveTokens }) };
 }

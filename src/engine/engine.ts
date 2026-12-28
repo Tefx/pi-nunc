@@ -158,9 +158,9 @@ export async function maintain(frozen: MaintenanceInput, complete: Complete): Pr
     observations.omissions = extraction.omissions;
     // The trigger already uses provider tokens; shared main/extraction error cancels here.
     const triggerExtraUndercount = Math.max(0, feedback.maintenanceUndercountTokens - feedback.activeUndercountTokens);
-    // Sustainable-trigger advice must never veto an executable current request.
+    // Auto output can shrink to the planning floor at the trigger; the current request may reserve more.
     const { normalExtractionAtTrigger, normalHeadroomSufficient, suggestedReserveTokens } = evaluateTriggerHeadroom(
-      effectiveTrigger, fullExtractionTokens + triggerExtraUndercount - mainBeforeVisibleTokens, plan.extractionInputLimit,
+      effectiveTrigger, fullExtractionTokens + triggerExtraUndercount - mainBeforeVisibleTokens, extractionInputLimit,
       retainNone ? undefined : { model: frozen.model, config, fixedTokens, currentMemoryTokens: memoryTokens(frozen.memory.slots, config.imageTokens) });
     observations.accounting = {
       estimator: "pi-heuristic", outputReserveTokens: plan.outputTokens, outputCapTokens: plan.outputCapTokens,
@@ -169,6 +169,7 @@ export async function maintain(frozen: MaintenanceInput, complete: Complete): Pr
       ...(suggestedReserveTokens === undefined ? {} : { suggestedReserveTokens }),
       inputExceededPlan: false, outputExceededPlan: false,
       fixedTokens, mainBeforeTokens, mainInputLimit, extractionInputLimit: plan.extractionInputLimit,
+      triggerExtractionInputLimit: extractionInputLimit,
       effectiveTrigger, memoryLimit, memoryReserveTokens, organizingTarget, memoryHardLimit: hardMemoryLimit(config), memoryTargetExceeded: false,
       keepTarget, keptTokens: keptPlan.tokens, planning: { before: beforePlan, kept: keptPlan, after: null },
       fullExtractionTokens, extractionTokens: plan.extractionTokens,

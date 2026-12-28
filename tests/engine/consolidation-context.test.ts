@@ -79,26 +79,45 @@ test("extraction planning digests the prompt through the organizing target but n
   assert(resized.resolved.context.systemPrompt?.startsWith(body + "\nPlanned output reserve: 2048 tokens."));
   assert.equal(resized.refusal.promptDigest, initial.refusal.promptDigest);
 });
-test("measured headroom uses the resolved extraction limit without changing the full-source forecast", async () => {
+test("automatic output uses the floor for trigger headroom and the resolved reserve for request accounting", async () => {
   const s = await input();
-  s.config.triggerTokens = 40000;
-  s.model.maxTokens = s.model.contextWindow * 2;
+  s.model.maxTokens = 40000;
   s.config.extraction.outputAuto = true;
-  const result = await maintain(s, async request => answer(undefined, request.model));
-  assert(result.ok, result.ok ? "" : result.message);
-  const a = result.observations.accounting!;
-  assert.equal(a.extractionInputLimit, s.model.contextWindow - a.outputReserveTokens - s.config.extraction.safetyTokens);
-  assert.equal(a.normalExtractionAtTrigger, a.fullExtractionTokens - a.planning!.before.visibleTokens + a.effectiveTrigger);
-  assert(a.normalExtractionAtTrigger <= s.model.contextWindow - 8192 - s.config.extraction.safetyTokens);
-  assert(a.normalExtractionAtTrigger > a.extractionInputLimit);
-  assert.equal(a.normalHeadroomSufficient, false);
-  const { suggestedReserveTokens } = a;
-  assert(suggestedReserveTokens !== undefined);
-  const last = { scope: "last-maintenance" as const, model: s.model, native: "pending" as const, observedAt: 0,
-    sessionId: s.binding.sessionId, leafId: s.binding.leafId,
-    before: { memory: s.memory, entries: [], messages: [], system: { text: "", tokens: 0 },
-      tools: { count: 0, names: [], tokens: 0, unknown: false, definitions: [] } }, accounting: a };
-  assert(maintenanceLines(last).includes(`Normal-trigger headroom: insufficient; suggest reserveTokens ≥ ${suggestedReserveTokens.toLocaleString("en-US")}`));
+  const { contextWindow } = s.model;
+  const { safetyTokens } = s.config.extraction;
+  const triggerLimit = contextWindow - 8192 - safetyTokens;
+
+  for (const [trigger, sufficient] of [[40000, true], [52000, false]] as const) {
+    s.config.triggerTokens = trigger;
+    const result = await maintain(s, async request => {
+      const response = answer(undefined, request.model);
+      // Report usage just over the request plan, but safely below the trigger plan.
+      response.usage.input = contextWindow - request.outputTokens - safetyTokens + 1 - response.usage.cacheRead - response.usage.cacheWrite;
+      response.usage.totalTokens = response.usage.input + response.usage.cacheRead + response.usage.cacheWrite + response.usage.output;
+      return response;
+    });
+    assert(result.ok, result.ok ? "" : result.message);
+    const a = result.observations.accounting!;
+    assert.equal(a.outputReserveTokens, 32768, "the small request gets the desired output reserve");
+    assert.equal(a.extractionInputLimit, contextWindow - a.outputReserveTokens - safetyTokens);
+    assert.equal(result.observations.usage.contextInput, a.extractionInputLimit + 1);
+    assert.equal(a.inputExceededPlan, true);
+    const overhead = a.fullExtractionTokens - a.planning!.before.visibleTokens;
+    assert.equal(a.normalExtractionAtTrigger, overhead + a.effectiveTrigger);
+    assert(a.normalExtractionAtTrigger > a.extractionInputLimit);
+    assert.equal(a.normalExtractionAtTrigger <= triggerLimit, sufficient);
+    assert.equal(a.normalHeadroomSufficient, sufficient);
+    assert.equal(a.triggerExtractionInputLimit, triggerLimit);
+
+    const expectedReserve = contextWindow - triggerLimit + overhead;
+    assert.equal(a.suggestedReserveTokens, sufficient ? undefined : expectedReserve);
+    const lines = maintenanceLines({ scope: "last-maintenance", model: s.model, native: "pending", observedAt: 0,
+      sessionId: s.binding.sessionId, leafId: s.binding.leafId,
+      before: { memory: s.memory, entries: [], messages: [], system: { text: "", tokens: 0 },
+        tools: { count: 0, names: [], tokens: 0, unknown: false, definitions: [] } }, accounting: a });
+    assert(lines.includes(`Last-maintenance input plan: ${a.extractionInputLimit.toLocaleString("en-US")}`));
+    assert(lines.includes(`Normal-trigger headroom: ${sufficient ? "sufficient" : `insufficient; suggest reserveTokens ≥ ${expectedReserve.toLocaleString("en-US")}`}`));
+  }
 });
 test("reserve advice compares A's window to B's minimum-reserve input limit and omits impossible settings", async () => {
   const s = await input();

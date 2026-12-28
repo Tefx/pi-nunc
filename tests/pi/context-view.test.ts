@@ -186,6 +186,63 @@ test("readHealth shares one live settings read without cloning or building a lay
   } finally { clones.mock.restore(); builds.mock.restore(); }
 });
 
+test("confirmed small compactions on automatic output routes advise against the trigger limit, not the request limit", async t => {
+  for (const [contextWindow, deficit] of [[52000, false], [38000, true]] as const) {
+    await t.test(deficit ? "real trigger deficit" : "fits at the trigger", async t => {
+      const h = await prepared(t);
+      const ctx = h.ctx();
+      const manager = h.f.runtime.session.sessionManager;
+      const model = ctx.model!;
+      const config = engineConfig({}, model, { reserveTokens: 36000, keepRecentTokens: 1 });
+      const sample = await input();
+      manager.appendMessage({ role: "user", content: "Previous work", timestamp: 1 });
+      manager.appendMessage({ role: "user", content: "Continue", timestamp: 2 });
+      const { active, memory } = project(manager.buildContextEntries());
+      const selected = resolveExtractionSelection({}, ctx);
+      const extraction = { ...selected, model: { ...selected.model, id: "auto-extraction", contextWindow, maxTokens: 40000 } };
+      assert.equal(extraction.budget.outputAuto, true);
+      const memorySurface = h.memory();
+      const surface = createContextSurface({ pi: h.pi(), memory: memorySurface, fixed: () => sample.fixed,
+        config: () => config, extraction: () => extraction });
+      const health = () => surface.readHealth(ctx, memorySurface.read(ctx));
+      assert.equal(health().headroomAdvisory, undefined, "no deficit from the static estimate alone");
+      const triggerLimit = surface.read(ctx).current.budget.extractionInputLimit;
+      assert.equal(triggerLimit, contextWindow - 8192 - extraction.budget.safetyTokens);
+      const start = { ctx, model, config, fixed: sample.fixed, active, memory, reason: "manual", extraction };
+      surface.beginMaintenance(start);
+      const result = await maintain({ ...sample, ...start }, async request => answer(undefined, request.model));
+      assert(result.ok, result.ok ? "" : result.message);
+      const a = result.observations.accounting!;
+      assert(a.outputReserveTokens > 8192, "the current request reserves more than the floor");
+      assert(a.normalExtractionAtTrigger > a.extractionInputLimit);
+      assert.equal(a.normalExtractionAtTrigger > triggerLimit, deficit);
+      surface.noteEngine(result);
+      assert.equal(health().headroomAdvisory, undefined, "unconfirmed observations do not advise");
+      const { candidate } = result;
+      const checkpoint = manager.appendCompaction(candidate.summary, candidate.firstKeptEntryId, a.mainBeforeTokens,
+        { nunc: candidate.memory }, true);
+      assert(surface.noteNative("saved"));
+      assert.equal(memorySurface.read(ctx).contextLayout.latestCompactionId, checkpoint);
+
+      const committed = health();
+      assert.equal(committed.runwayAdvisory, undefined);
+      assert.equal(committed.capacityAdvisory, deficit);
+      if (deficit) {
+        const advisory = committed.headroomAdvisory;
+        assert.equal(advisory?.source, "measured");
+        assert.equal(advisory.normalExtractionAtTrigger, a.normalExtractionAtTrigger);
+        assert.equal(advisory.extractionInputLimit, a.triggerExtractionInputLimit);
+        assert.equal(advisory.extractionInputLimit, triggerLimit);
+        assert(advisory.extractionInputLimit > a.extractionInputLimit);
+        assert(advisory.summary.includes(`extraction input limit (${triggerLimit} tokens)`));
+        assert.equal(committed.activeWarningSummary, advisory.summary);
+      } else {
+        assert.equal(committed.headroomAdvisory, undefined);
+      }
+    });
+  }
+});
+
 test("committed headroom and runway survive newer attempts and bind to independent live inputs", async t => {
   const h = await prepared(t);
   const ctx = h.ctx();
@@ -209,15 +266,20 @@ test("committed headroom and runway survive newer attempts and bind to independe
     priority: ["fact"], required: ["fact"], remove: [], add: [{ key: "fact", text: "Retain this important constraint." }],
   }, request.model));
   assert(result.ok, result.ok ? "" : result.message);
-  surface.noteEngine(result);
+  const accounting = result.observations.accounting!;
+  assert.equal(accounting.triggerExtractionInputLimit, accounting.extractionInputLimit, "fixed-output limits coincide");
+  // An older observation carries only the resolved limit.
+  const { triggerExtractionInputLimit: _triggerLimit, ...legacyAccounting } = accounting;
+  surface.noteEngine({ ...result, observations: { ...result.observations, accounting: legacyAccounting } });
   const { candidate } = result;
-  const checkpoint = manager.appendCompaction(candidate.summary, candidate.firstKeptEntryId, result.observations.accounting!.mainBeforeTokens,
+  const checkpoint = manager.appendCompaction(candidate.summary, candidate.firstKeptEntryId, accounting.mainBeforeTokens,
     { nunc: candidate.memory }, true);
   const bindFirst = surface.noteNative("saved");
   assert(bindFirst);
   const health = (current = ctx) => surface.readHealth(current, memory.read(current));
   const committed = health();
   assert.equal(committed.headroomAdvisory?.source, "measured");
+  assert.equal(committed.headroomAdvisory.extractionInputLimit, accounting.extractionInputLimit);
   assert(committed.runwayAdvisory);
   assert(committed.episodeKeys.headroom && committed.episodeKeys.runway);
   assert.equal(committed.activeWarningSummary, committed.headroomAdvisory?.summary);

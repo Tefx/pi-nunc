@@ -187,7 +187,10 @@ export interface Accounting {
   fixedTokens: number;
   mainBeforeTokens: number;
   mainInputLimit: number;
+  /** Resolved input limit for this extraction request. */
   extractionInputLimit: number;
+  /** Floor-based extraction input limit for rolling normal-trigger headroom. */
+  triggerExtractionInputLimit?: number;
   effectiveTrigger: number;
   memoryLimit: number;
   /** Soft whole-slot selection target, distinct from the retention budget memoryLimit. */
